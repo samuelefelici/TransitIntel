@@ -41,6 +41,16 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+# Lanciato come script (il lavoratore dei calcoli fa `python3
+# crew_scheduler_v4.py`) questo modulo si chiama __main__. I moduli che lo
+# importano per nome (crew_assorbimento) ne caricherebbero una SECONDA copia,
+# con le regole di default: niente vincoli globali dell'operatore, niente
+# shiftRules della config, il tetto auto di riserva. La fase di assorbimento
+# girava così in produzione: «solo turni interi» non la toccava e creava
+# spezzati. Con l'alias, ogni `import crew_scheduler_v4` è questo modulo.
+if __name__ == "__main__":
+    sys.modules.setdefault("crew_scheduler_v4", sys.modules[__name__])
+
 from ortools.sat.python import cp_model
 
 from optimizer_common import (
