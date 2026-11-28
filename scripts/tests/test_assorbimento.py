@@ -150,6 +150,31 @@ def test_lo_sforo_dei_vincoli_si_misura_in_turni():
     assert ca.sforo_vincoli_globali(v4, duties) == 0
 
 
+def test_lanciato_come_script_l_assorbimento_vede_la_config_dell_operatore():
+    """Il lavoratore lancia `python3 crew_scheduler_v4.py`: il modulo è
+    __main__, e crew_assorbimento che lo importa per nome ne caricava una
+    seconda copia con le regole di default. La fase non vedeva i vincoli
+    globali (né le shiftRules della config): in produzione «solo turni
+    interi» non la toccava. Qui si lancia proprio come il lavoratore."""
+    import subprocess
+    scripts = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    vs = [{"vehicleId": "V1", "vehicleType": "12m", "category": "urbano", "trips": _anelli("V1", 420, 1140)}]
+    cfg = json.loads(json.dumps(CFG))
+    cfg["bds"].update(SOLO_INTERI["bds"])
+    cfg["assorbimento"] = {"secondi": 5}
+    out = subprocess.run([sys.executable, os.path.join(scripts, "crew_scheduler_v4.py"), "20"],
+                         input=json.dumps({"vehicleShifts": vs, "config": cfg}), capture_output=True,
+                         text=True, cwd=scripts, timeout=180,
+                         env={**os.environ, "PYTHONPATH": scripts + os.pathsep + os.environ.get("PYTHONPATH", "")})
+    assert out.returncode == 0, out.stderr[-2000:]
+    ris = json.loads(out.stdout[out.stdout.index("{"):])
+    ass = ris["optimizationAnalysis"]["assorbimento"]
+    assert ass.get("attiva"), ass
+    # la fase ha visto il vincolo dell'operatore: con la copia di default qui non c'era niente
+    assert "sforoVincoliPrima" in ass, ass
+    assert all(d["type"] == "intero" for d in ris["driverShifts"]), [d["type"] for d in ris["driverShifts"]]
+
+
 def _anelli(vid, t0, t1, passo=30, durata=25):
     trips, k, t = [], 0, t0
     while t + durata <= t1:
