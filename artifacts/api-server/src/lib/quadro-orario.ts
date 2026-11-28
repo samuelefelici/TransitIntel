@@ -135,6 +135,22 @@ export function quadroDiScenario(
   };
 }
 
+/** Il pacchetto dati (feed materializzato dell'UDP) vale ancora per un giro?
+ *  Sì se è stato sincronizzato dopo l'ultima modifica al quadro orario
+ *  (registro attività + timestamp delle tabelle, ultimaModificaDelQuadro);
+ *  senza nessuna modifica nota vale, senza data di sincronizzazione no.
+ *  Prima il giro guardava solo `ps_trips.updated_at` e i calendari: uno
+ *  spostamento di corsa non li muove, e il giro girava sugli orari vecchi. */
+export function feedAncoraValido(sincronizzatoIl: string | null | undefined,
+                                 modificatoIl: string | null | undefined): boolean {
+  if (!sincronizzatoIl) return false;
+  const s = new Date(sincronizzatoIl).getTime();
+  if (!Number.isFinite(s)) return false;
+  if (!modificatoIl) return true;
+  const m = new Date(modificatoIl).getTime();
+  return !Number.isFinite(m) || s >= m;
+}
+
 /** Il più recente fra più istanti ISO (null se nessuno è valido). */
 export function piuRecente(...istanti: (string | null | undefined)[]): string | null {
   let best = -Infinity;
