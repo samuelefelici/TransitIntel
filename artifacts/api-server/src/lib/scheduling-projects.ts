@@ -213,8 +213,9 @@ async function psProjectIdDi(row: any): Promise<string | null> {
 }
 
 /** L'ultima modifica al quadro orario del progetto Planning e l'azione che
- *  l'ha causata (se è il registro la fonte più recente). */
-async function ultimaModificaDelQuadro(psProjectId: string): Promise<{ at: string | null; ultimaAzione: string | null }> {
+ *  l'ha causata (se è il registro la fonte più recente). La usa anche il giro
+ *  (service-program) per decidere se il feed dell'UDP va rifatto. */
+export async function ultimaModificaDelQuadro(psProjectId: string): Promise<{ at: string | null; ultimaAzione: string | null }> {
   try {
     const r: any = await db.execute(sql`
       SELECT

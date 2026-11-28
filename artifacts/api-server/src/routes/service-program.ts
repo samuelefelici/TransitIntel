@@ -58,6 +58,8 @@ import { arresto } from "../lib/arresto";
 import { attendiEsito, rispostaDi, FINITI, STATO_PUBBLICO, MESSAGGIO_RIAVVIO, type RigaLavoro } from "../lib/facciata-lavori";
 import { budgetVsp, corsiaVeicoli, tempoMassimoVeicoli, CORSIA_GIRO, TEMPO_MASSIMO_GIRO } from "../lib/ottimizza-veicoli/tempi";
 import { prontoPerScheduler } from "../lib/pronto-scheduler-db";
+import { ultimaModificaDelQuadro } from "../lib/scheduling-projects";
+import { feedAncoraValido } from "../lib/quadro-orario";
 import { applicaProfili, profiliDelGiro } from "../lib/profili-regole";
 import { messaggioRifiuto } from "../lib/pronto-scheduler";
 const router: IRouter = Router();
@@ -579,15 +581,11 @@ async function resolveProjectFeedForRead(psProjectId: string): Promise<{
     if (row?.feed_id) {
       let staleAfter: string | null = null;
       try {
-        const st = await db.execute<any>(sql`
-          SELECT GREATEST(
-                   COALESCE((SELECT max(updated_at) FROM ps_trips     WHERE project_id = ${psProjectId}::uuid), 'epoch'),
-                   COALESCE((SELECT max(updated_at) FROM ps_calendars WHERE project_id = ${psProjectId}::uuid), 'epoch')
-                 ) AS changed`);
-        const changed = st.rows?.[0]?.changed;
-        if (changed && row.uploaded_at && new Date(changed).getTime() > new Date(row.uploaded_at).getTime()) {
-          staleAfter = new Date(changed).toISOString();
-        }
+        // Il registro attività vede anche gli spostamenti di corsa, che non
+        // muovono ps_trips.updated_at (lo stesso giudizio di «Dati superati»).
+        const { at: changed } = await ultimaModificaDelQuadro(psProjectId);
+        const synced = row.uploaded_at ? new Date(row.uploaded_at).toISOString() : null;
+        if (changed && synced && !feedAncoraValido(synced, changed)) staleAfter = changed;
       } catch { /* senza confronto: il feed vale */ }
       return { feedId: String(row.feed_id), feedSource: "udp",
                syncedAt: row.uploaded_at ? new Date(row.uploaded_at).toISOString() : null, staleAfter };
@@ -1488,13 +1486,16 @@ router.post("/service-program/agent-optimize", async (req, res) => {
             if (sp.feed_id && !udpRefresh?.changed) {
               try {
                 const st = await db.execute<any>(sql`
-                  SELECT (SELECT uploaded_at FROM gtfs_feeds WHERE id = ${sp.feed_id}::uuid) AS synced,
-                         GREATEST(
-                           COALESCE((SELECT max(updated_at) FROM ps_trips     WHERE project_id = ${psProjectId}::uuid), 'epoch'),
-                           COALESCE((SELECT max(updated_at) FROM ps_calendars WHERE project_id = ${psProjectId}::uuid), 'epoch')
-                         ) AS changed`);
-                const s = st.rows?.[0] ?? {};
-                fresh = !!s.synced && new Date(s.synced).getTime() >= new Date(s.changed).getTime();
+                  SELECT uploaded_at AS synced FROM gtfs_feeds WHERE id = ${sp.feed_id}::uuid`);
+                const synced = st.rows?.[0]?.synced;
+                // Il registro attività vede anche gli spostamenti di corsa
+                // (trip.shift), che non muovono ps_trips.updated_at: senza, il
+                // giro girava sugli orari di prima dello spostamento.
+                const { at: changed } = await ultimaModificaDelQuadro(psProjectId);
+                fresh = feedAncoraValido(synced ? new Date(synced).toISOString() : null, changed);
+                if (!fresh && synced) {
+                  req.log.info(`agent-optimize: feed UDP sincronizzato ${new Date(synced).toISOString()}, quadro modificato ${changed} → ri-materializzo`);
+                }
               } catch { fresh = true; /* senza confronto: fidati del feed esistente */ }
               // Un feed "fresco" per timestamp ma i cui calendari NON coprono
               // la data richiesta è comunque da rifare: coprirebbe il caso del

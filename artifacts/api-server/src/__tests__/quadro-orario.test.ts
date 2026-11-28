@@ -9,7 +9,7 @@
  * attività riceve ogni scrittura: qui si prova che venga letto bene.
  */
 import { describe, it, expect } from "vitest";
-import { quadroDiScenario, eModificaDelQuadro, famigliaDi, piuRecente } from "../lib/quadro-orario";
+import { quadroDiScenario, eModificaDelQuadro, famigliaDi, piuRecente, feedAncoraValido } from "../lib/quadro-orario";
 
 const T0 = "2026-09-27T10:00:00.000Z";
 const prima = (min: number) => new Date(Date.parse(T0) - min * 60_000).toISOString();
@@ -110,5 +110,25 @@ describe("il più recente fra più istanti", () => {
   it("ignora i vuoti e i non validi", () => {
     expect(piuRecente(null, undefined, "boh")).toBeNull();
     expect(piuRecente(prima(1), null, dopo(3), dopo(2))).toBe(dopo(3));
+  });
+});
+
+describe("il feed dell'UDP vale ancora per il giro?", () => {
+  // Il difetto: il giro rifaceva il feed solo se ps_trips.updated_at o un
+  // calendario erano più recenti. Uno spostamento di corsa (trip.shift) non li
+  // muove: il giro della domenica di Ancona è girato sugli orari di prima.
+  // Ora l'ultima modifica viene da ultimaModificaDelQuadro, registro compreso.
+  it("sincronizzato prima di uno spostamento di corsa: va rifatto", () => {
+    const modificato = piuRecente(prima(60), dopo(5));   // timestamp tabelle vecchi, registro: trip.shift dopo
+    expect(feedAncoraValido(T0, modificato)).toBe(false);
+  });
+  it("sincronizzato dopo l'ultima modifica, o nello stesso istante: vale", () => {
+    expect(feedAncoraValido(dopo(10), dopo(5))).toBe(true);
+    expect(feedAncoraValido(T0, T0)).toBe(true);
+  });
+  it("nessuna modifica nota: vale; nessuna data di sincronizzazione: no", () => {
+    expect(feedAncoraValido(T0, null)).toBe(true);
+    expect(feedAncoraValido(null, prima(1))).toBe(false);
+    expect(feedAncoraValido("non-una-data", null)).toBe(false);
   });
 });
