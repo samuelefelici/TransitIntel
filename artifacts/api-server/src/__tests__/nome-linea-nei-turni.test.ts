@@ -6,7 +6,7 @@
  * dalla sonda (tripId + routeName), un avviso in prosa.
  */
 import { describe, it, expect } from "vitest";
-import { rinominaLinea, sommaDove, leggiRichiestaRinomina } from "../lib/nome-linea-nei-turni";
+import { rinominaLinea, sommaDove, leggiRichiestaRinomina, nominaComeParola } from "../lib/nome-linea-nei-turni";
 
 const LINEA = "5152d863-0000-4000-8000-000000000001";
 const ALTRA = "5152d863-0000-4000-8000-000000000002";
@@ -92,6 +92,17 @@ describe("rinominaLinea", () => {
   it("sommaDove somma per percorso, dal più frequente", () => {
     expect(sommaDove([{ dove: { a: 1, b: 3 } }, { dove: { a: 4 } }])).toEqual({ a: 5, b: 3 });
     expect(Object.keys(sommaDove([{ dove: { a: 1, b: 3 } }]))).toEqual(["b", "a"]);
+  });
+});
+
+describe("nominaComeParola", () => {
+  it("il nome come parola a sé, non dentro un altro nome", () => {
+    expect(nominaComeParola("Corse di linea 12 con un 10m", "12")).toBe(true);
+    expect(nominaComeParola("12 corse", "12")).toBe(true);
+    expect(nominaComeParola("linee 30, 12", "12")).toBe(true);
+    expect(nominaComeParola("linea 112 e 12/3", "12")).toBe(false);
+    expect(nominaComeParola("la linea c.d. al mattino", "C.D.")).toBe(true);
+    expect(nominaComeParola("niente", "")).toBe(false);
   });
 });
 
