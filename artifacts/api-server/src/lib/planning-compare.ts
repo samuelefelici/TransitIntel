@@ -126,20 +126,97 @@ const EMPTY_PLANNING: PlanningMetrics = {
   populationIntermodalAccess: 0, interchangeStops: 0,
 };
 
-async function computePlanning(feedId: string): Promise<PlanningMetrics> {
-  const m: PlanningMetrics = { ...EMPTY_PLANNING };
+/** La rete da misurare: conteggi, fermate (coordinate), km sviluppati, fermate di interscambio. */
+interface BaseRete { routes: number; trips: number; stops: Pt[]; networkKm: number; interchangeStops: number }
 
-  /* conteggi rete */
+/** Il territorio, letto una volta per richiesta: sezioni di censimento, traffico, nodi di scambio. */
+interface Territorio {
+  census: Array<{ istat: string; lat: number; lng: number; pop: number }>;
+  segGrid: Grid;
+  nodi: Array<{ lat: number; lng: number }>;
+}
+
+async function caricaTerritorio(): Promise<Territorio> {
+  const censusR = await db.execute(sql`
+    SELECT istat_code, centroid_lat AS lat, centroid_lng AS lng, population
+      FROM census_sections WHERE population > 0`);
+  const census = ((censusR as any).rows ?? [])
+    .filter((r: any) => Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng)))
+    .map((r: any) => ({ istat: String(r.istat_code ?? ""), lat: Number(r.lat), lng: Number(r.lng), pop: Number(r.population) || 0 }));
+  /* traffico: l'ultimo snapshot per segmento */
+  const trafficR = await db.execute(sql`
+    SELECT DISTINCT ON (segment_id) segment_id, lat, lng, congestion_level
+      FROM traffic_snapshots
+     ORDER BY segment_id, captured_at DESC`);
+  const segGrid = new Grid(0.01);
+  for (const r of ((trafficR as any).rows ?? [])) {
+    const lat = Number(r.lat), lng = Number(r.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) segGrid.add({ lat, lng, cong: Number(r.congestion_level) || 0 });
+  }
+  const nodi = (await hubDeiNodi()).map((h: any) => ({ lat: Number(h.lat), lng: Number(h.lng) }));
+  return { census, segGrid, nodi };
+}
+
+/** Le metriche di pianificazione di una rete: territorio, traffico, intermodalità. */
+function metricheDellaRete(b: BaseRete, t: Territorio): PlanningMetrics {
+  const m: PlanningMetrics = { ...EMPTY_PLANNING };
+  m.routes = b.routes;
+  m.trips = b.trips;
+  m.stops = b.stops.length;
+  m.networkKm = Math.round(b.networkKm * 10) / 10;
+  m.interchangeStops = b.interchangeStops;
+  const stopGrid = new Grid(0.01); // ~1.1 km celle
+  for (const s of b.stops) stopGrid.add(s);
+
+  /* territorio & domanda: popolazione coperta + comuni serviti */
+  let totalPop = 0, coveredPop = 0;
+  const comuniServed = new Set<string>();
+  for (const s of t.census) {
+    totalPop += s.pop;
+    if (b.stops.length && hasWithin(stopGrid, s.lat, s.lng, COVERAGE_RADIUS_KM)) {
+      coveredPop += s.pop;
+      if (s.istat) comuniServed.add(s.istat.slice(0, 6)); // primi 6 char ≈ codice comune ISTAT
+    }
+  }
+  m.population = totalPop;
+  m.coveredPopulation = coveredPop;
+  m.coveragePct = totalPop > 0 ? Math.round((coveredPop / totalPop) * 1000) / 10 : 0;
+  m.comuniServed = comuniServed.size;
+
+  /* traffico & rete: esposizione media al traffico delle fermate */
+  let measured = 0, congSum = 0, congHi = 0;
+  for (const s of b.stops) {
+    const seg = nearestWithin(t.segGrid, s.lat, s.lng, TRAFFIC_NEAR_KM);
+    if (seg) { measured++; congSum += seg.cong as number; if ((seg.cong as number) >= CONGESTION_HI) congHi++; }
+  }
+  m.trafficStopsMeasured = measured;
+  m.avgCongestion = measured > 0 ? Math.round((congSum / measured) * 1000) / 1000 : 0;
+  m.stopsInCongestionPct = measured > 0 ? Math.round((congHi / measured) * 1000) / 10 : 0;
+
+  /* intermodale: nodi serviti e popolazione entro HUB_POP_RADIUS_KM da un nodo servito */
+  m.intermodalHubsTotal = t.nodi.length;
+  const servedHubs: Pt[] = [];
+  for (const hub of t.nodi) {
+    if (b.stops.length && hasWithin(stopGrid, hub.lat, hub.lng, HUB_STOP_RADIUS_KM)) servedHubs.push({ lat: hub.lat, lng: hub.lng });
+  }
+  m.intermodalHubsServed = servedHubs.length;
+  if (servedHubs.length > 0) {
+    const hubGrid = new Grid(0.01);
+    for (const h of servedHubs) hubGrid.add(h);
+    let popIntermodal = 0;
+    for (const s of t.census) if (hasWithin(hubGrid, s.lat, s.lng, HUB_POP_RADIUS_KM)) popIntermodal += s.pop;
+    m.populationIntermodalAccess = popIntermodal;
+  }
+  return m;
+}
+
+/** La rete di un feed GTFS materializzato (confronto fra progetti). */
+async function computePlanning(feedId: string, territorio?: Territorio): Promise<PlanningMetrics> {
   const cnt = await db.execute(sql`
     SELECT
       (SELECT COUNT(*) FROM gtfs_routes WHERE feed_id = ${feedId}::uuid)::int AS routes,
-      (SELECT COUNT(*) FROM gtfs_trips  WHERE feed_id = ${feedId}::uuid)::int AS trips,
-      (SELECT COUNT(*) FROM gtfs_stops  WHERE feed_id = ${feedId}::uuid)::int AS stops`);
+      (SELECT COUNT(*) FROM gtfs_trips  WHERE feed_id = ${feedId}::uuid)::int AS trips`);
   const c = (cnt as any).rows?.[0] ?? {};
-  m.routes = Number(c.routes) || 0;
-  m.trips = Number(c.trips) || 0;
-  m.stops = Number(c.stops) || 0;
-
   /* km di rete: somma lunghezze delle shape (una volta per shape) */
   const shapesR = await db.execute(sql`
     SELECT geojson FROM gtfs_shapes WHERE feed_id = ${feedId}::uuid`);
@@ -155,80 +232,11 @@ async function computePlanning(feedId: string): Promise<PlanningMetrics> {
       networkKm += haversineKm(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0]);
     }
   }
-  m.networkKm = Math.round(networkKm * 10) / 10;
-
-  /* fermate del feed (per copertura, traffico, intermodale) */
   const stopsR = await db.execute(sql`
     SELECT stop_id, stop_lat AS lat, stop_lon AS lng FROM gtfs_stops WHERE feed_id = ${feedId}::uuid`);
   const stops: Pt[] = ((stopsR as any).rows ?? [])
     .filter((s: any) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
     .map((s: any) => ({ stopId: s.stop_id, lat: Number(s.lat), lng: Number(s.lng) }));
-  const stopGrid = new Grid(0.01); // ~1.1 km celle
-  for (const s of stops) stopGrid.add(s);
-
-  /* territorio & domanda: popolazione coperta + comuni serviti */
-  const censusR = await db.execute(sql`
-    SELECT istat_code, centroid_lat AS lat, centroid_lng AS lng, population
-      FROM census_sections WHERE population > 0`);
-  const census: Array<{ istat: string; lat: number; lng: number; pop: number }> =
-    ((censusR as any).rows ?? [])
-      .filter((r: any) => Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lng)))
-      .map((r: any) => ({ istat: String(r.istat_code ?? ""), lat: Number(r.lat), lng: Number(r.lng), pop: Number(r.population) || 0 }));
-  let totalPop = 0, coveredPop = 0;
-  const comuniServed = new Set<string>();
-  for (const s of census) {
-    totalPop += s.pop;
-    if (hasWithin(stopGrid, s.lat, s.lng, COVERAGE_RADIUS_KM)) {
-      coveredPop += s.pop;
-      if (s.istat) comuniServed.add(s.istat.slice(0, 6)); // primi 6 char ≈ codice comune ISTAT
-    }
-  }
-  m.population = totalPop;
-  m.coveredPopulation = coveredPop;
-  m.coveragePct = totalPop > 0 ? Math.round((coveredPop / totalPop) * 1000) / 10 : 0;
-  m.comuniServed = comuniServed.size;
-
-  /* traffico & rete: esposizione media al traffico delle fermate.
-     Uso l'ultimo snapshot per segmento. */
-  const trafficR = await db.execute(sql`
-    SELECT DISTINCT ON (segment_id) segment_id, lat, lng, congestion_level
-      FROM traffic_snapshots
-     ORDER BY segment_id, captured_at DESC`);
-  const segGrid = new Grid(0.01);
-  for (const r of ((trafficR as any).rows ?? [])) {
-    const lat = Number(r.lat), lng = Number(r.lng);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) segGrid.add({ lat, lng, cong: Number(r.congestion_level) || 0 });
-  }
-  let measured = 0, congSum = 0, congHi = 0;
-  for (const s of stops) {
-    const seg = nearestWithin(segGrid, s.lat, s.lng, TRAFFIC_NEAR_KM);
-    if (seg) { measured++; congSum += seg.cong as number; if ((seg.cong as number) >= CONGESTION_HI) congHi++; }
-  }
-  m.trafficStopsMeasured = measured;
-  m.avgCongestion = measured > 0 ? Math.round((congSum / measured) * 1000) / 1000 : 0;
-  m.stopsInCongestionPct = measured > 0 ? Math.round((congHi / measured) * 1000) / 10 : 0;
-
-  /* zone di coincidenza + intermodale */
-  let hubsServed = 0;
-  const servedHubs: Pt[] = [];
-  const nodi = await hubDeiNodi();
-  m.intermodalHubsTotal = nodi.length;
-  for (const hub of nodi) {
-    if (hasWithin(stopGrid, hub.lat, hub.lng, HUB_STOP_RADIUS_KM)) {
-      hubsServed++;
-      servedHubs.push({ lat: hub.lat, lng: hub.lng });
-    }
-  }
-  m.intermodalHubsServed = hubsServed;
-  // popolazione con accesso intermodale: entro HUB_POP_RADIUS_KM da un nodo servito
-  if (servedHubs.length > 0) {
-    const hubGrid = new Grid(0.01);
-    for (const h of servedHubs) hubGrid.add(h);
-    let popIntermodal = 0;
-    for (const s of census) if (hasWithin(hubGrid, s.lat, s.lng, HUB_POP_RADIUS_KM)) popIntermodal += s.pop;
-    m.populationIntermodalAccess = popIntermodal;
-  }
-
   /* fermate di interscambio: servite da ≥2 linee distinte */
   const interR = await db.execute(sql`
     SELECT COUNT(*)::int AS n FROM (
@@ -239,9 +247,48 @@ async function computePlanning(feedId: string): Promise<PlanningMetrics> {
        GROUP BY st.stop_id
       HAVING COUNT(DISTINCT t.route_id) >= 2
     ) q`);
-  m.interchangeStops = Number((interR as any).rows?.[0]?.n) || 0;
+  return metricheDellaRete({
+    routes: Number(c.routes) || 0, trips: Number(c.trips) || 0, stops, networkKm,
+    interchangeStops: Number((interR as any).rows?.[0]?.n) || 0,
+  }, territorio ?? await caricaTerritorio());
+}
 
-  return m;
+/**
+ * La rete DI UN PIANO, dalle corse dei suoi turni in Planning Studio: le linee
+ * e le fermate che quelle corse servono, i km sviluppati dei loro percorsi (una
+ * volta per percorso), le fermate dove passano almeno due linee. Non serve il
+ * feed GTFS del progetto, e due piani dello stesso progetto che fanno servizi
+ * diversi danno numeri diversi.
+ */
+async function pianificazioneDelleCorse(
+  psId: string, tripIds: string[], lunghezze: Map<string, number>, territorio: Territorio,
+): Promise<PlanningMetrics | null> {
+  if (tripIds.length === 0) return null;
+  const ids = `{${tripIds.join(",")}}`;
+  const corse = ((await db.execute(sql`
+    SELECT id::text, route_id::text AS route, variant_id::text AS variant FROM ps_trips
+     WHERE project_id = ${psId}::uuid AND id = ANY(${ids}::uuid[])`)) as any).rows ?? [];
+  if (corse.length === 0) return null;
+  const varianti = new Set<string>(corse.map((c: any) => c.variant).filter(Boolean));
+  let networkKm = 0;
+  for (const v of varianti) networkKm += (lunghezze.get(v) ?? 0) / 1000;
+  const fermate = ((await db.execute(sql`
+    SELECT DISTINCT s.id::text AS id, s.lat, s.lon
+      FROM ps_stop_times st JOIN ps_stops s ON s.id = st.stop_id
+     WHERE st.trip_id = ANY(${ids}::uuid[]) AND s.project_id = ${psId}::uuid`)) as any).rows ?? [];
+  const inter = ((await db.execute(sql`
+    SELECT COUNT(*)::int AS n FROM (
+      SELECT st.stop_id FROM ps_stop_times st JOIN ps_trips t ON t.id = st.trip_id
+       WHERE st.trip_id = ANY(${ids}::uuid[]) AND t.project_id = ${psId}::uuid
+       GROUP BY st.stop_id HAVING COUNT(DISTINCT t.route_id) >= 2) q`)) as any).rows?.[0];
+  return metricheDellaRete({
+    routes: new Set(corse.map((c: any) => c.route).filter(Boolean)).size,
+    trips: corse.length,
+    stops: fermate.filter((f: any) => Number.isFinite(Number(f.lat)) && Number.isFinite(Number(f.lon)))
+      .map((f: any) => ({ stopId: f.id, lat: Number(f.lat), lng: Number(f.lon) })),
+    networkKm,
+    interchangeStops: Number(inter?.n) || 0,
+  }, territorio);
 }
 
 /* ════════════════════════ SCHEDULING (nativo per progetto) ════════════════════════ */
@@ -453,16 +500,14 @@ router.get("/planning/compare-piani", async (req: Request, res: Response): Promi
   try {
     await rileggiReti().catch(() => {});
     const progetti = new Map<string, any>();
-    const planning = new Map<string, any>();
     const km = new Map<string, Map<string, number>>();
+    let territorio: Territorio | null = null;
     const out: any[] = [];
     for (const piano of piani as { ps: string; scenario: string; dss: string | null }[]) {
       if (!progetti.has(piano.ps)) {
         const p = await loadComparableProject(piano.ps, userId);
         if (!p) { res.status(404).json({ error: "progetto non trovato o non accessibile" }); return; }
         progetti.set(piano.ps, p);
-        planning.set(piano.ps, p.feedId ? await computePlanning(p.feedId)
-          : { ...EMPTY_PLANNING, intermodalHubsTotal: (await hubDeiNodi()).length });
         km.set(piano.ps, await lunghezzePercorsi(piano.ps).catch(() => new Map<string, number>()));
       }
       const p = progetti.get(piano.ps);
@@ -489,13 +534,18 @@ router.get("/planning/compare-piani", async (req: Request, res: Response): Promi
         const lung = km.get(piano.ps)!;
         for (const r of vr) { const m = lung.get(String(r.variant_id)); if (m && m > 0) kmPerCorsa.set(String(r.id), m / 1000); }
       }
+      // la pianificazione del piano: dalle corse dei suoi turni (il feed del progetto non serve)
+      territorio ??= await caricaTerritorio();
+      const pian = await pianificazioneDelleCorse(piano.ps, tripIds, km.get(piano.ps)!, territorio);
       out.push({
         chiave: `${piano.ps}:${piano.scenario}:${piano.dss ?? ""}`,
         nome: dss?.name ?? sc.name,
         progetto: { id: p.id, name: p.name }, turniMacchina: { id: sc.id, name: sc.name },
         turniGuida: dss ? { id: dss.id, name: dss.name } : null,
-        materialized: !!p.feedId, materializedAt: p.materializedAt,
-        planning: planning.get(piano.ps),
+        // «materialized» resta per compatibilità: vuol dire «la pianificazione c'è»
+        materialized: pian != null, materializedAt: p.materializedAt,
+        pianificazioneDa: pian != null ? "corse" : null,
+        planning: pian ?? { ...EMPTY_PLANNING, intermodalHubsTotal: territorio.nodi.length },
         metriche: metricheDelPiano(sc.result, dss?.result ?? null, kmPerCorsa.size > 0 ? (id) => kmPerCorsa.get(id) ?? null : null),
       });
     }
