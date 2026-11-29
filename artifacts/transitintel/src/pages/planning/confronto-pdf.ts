@@ -79,7 +79,7 @@ td.chi, th.chi { text-align: center; white-space: nowrap; width: 72px; }
 <table class="legenda"><tr><th>Piano</th><th>Turni</th><th class="num">Indicatori vinti</th></tr>${legenda}</table>
 ${avvisi}
 ${corpo}
-<p class="nota">${COPPA} accanto al valore del piano che vince la riga e, nell'ultima colonna, chi vince; «A = B» se sono pari, «—» se l'indicatore è solo informativo. Piani dello stesso progetto hanno la stessa pianificazione.</p>
+<p class="nota">${COPPA} accanto al valore del piano che vince la riga e, nell'ultima colonna, chi vince; «A = B» se sono pari, «—» se l'indicatore è solo informativo. La pianificazione di ogni piano viene dalle corse che i suoi turni coprono.</p>
 <p class="piede">Documento generato da Cerbero · Confronto Scenari</p>
 </div></body></html>`;
 }

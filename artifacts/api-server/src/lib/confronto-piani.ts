@@ -49,6 +49,8 @@ export interface MetrichePiano {
   oreServizio: number;
   kmLinea: number;
   kmVuoto: number;
+  /** km a vuoto che la rete paga col corrispettivo (impostazione dell'azienda): sono anche incasso */
+  kmVuotoPagati: number | null;
   costoVetture: number;
   turni: number;
   interi: number;
@@ -151,11 +153,12 @@ export function metricheDelPiano(
     : !dss ? vettureDichiarate
     : guidaDichiarata == null ? null : vettureDichiarate + guidaDichiarata;
 
-  let kmLinea = 0, incasso: number | null = null;
+  let kmLinea = 0, incasso: number | null = null, kmVuotoPagati: number | null = null;
   if (kmCorsa) {
     const inc = incassoDelPiano(shifts, kmCorsa);
     kmLinea = inc.totale.kmLinea;
     incasso = inc.reti.length > 0 ? inc.totale.euro : null;
+    kmVuotoPagati = inc.reti.length > 0 ? inc.totale.kmVuotoPagati : null;
   }
   const turni = ss.totalDriverShifts != null ? num(ss.totalDriverShifts) : ds.filter((d) => d?.type !== "supplemento").length;
   const supplementi = ds.filter((d) => d?.type === "supplemento").length;
@@ -171,6 +174,7 @@ export function metricheDelPiano(
     oreServizio: tondo(oreServizio),
     kmLinea: tondo(kmLinea),
     kmVuoto: tondo(kmVuoto),
+    kmVuotoPagati: kmVuotoPagati == null ? null : tondo(kmVuotoPagati),
     costoVetture: tondo(costoVetture, 0),
     turni,
     interi: tipo("intero"), semiunici: tipo("semiunico"), spezzati: tipo("spezzato"), supplementi,

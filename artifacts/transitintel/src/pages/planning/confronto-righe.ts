@@ -19,6 +19,7 @@ export interface PlanningMetrics {
 }
 export interface MetrichePiano {
   corse: number; vetture: number; oreServizio: number; kmLinea: number; kmVuoto: number; costoVetture: number;
+  kmVuotoPagati?: number | null;
   turni: number; interi: number; semiunici: number; spezzati: number; supplementi: number;
   oreLavoro: number; oreNastro: number; cambi: number; costoGuida: number; costoTotale: number;
   incasso: number | null; margine: number | null; copertura: number | null;
@@ -31,7 +32,9 @@ export interface Piano {
   chiave: string; nome: string;
   progetto: { id: string; name: string };
   turniMacchina: { id: string; name: string }; turniGuida: { id: string; name: string } | null;
-  materialized: boolean; planning: PlanningMetrics; metriche: MetrichePiano;
+  /** c'è la pianificazione (dalle corse dei turni); il nome viene da quando la dava il feed */
+  materialized: boolean; pianificazioneDa?: "corse" | null;
+  planning: PlanningMetrics; metriche: MetrichePiano;
 }
 export interface ScenarioDelProgetto {
   id: string; name: string; createdAt?: string | null; operativo?: boolean; udp?: string | null; vetture?: number | null;
@@ -109,7 +112,11 @@ const nullo = (x: number | null | undefined) => (x == null ? null : x);
 
 export function sezioniDelConfronto(piani: Piano[]): Gruppo[] {
   const t = (f: (m: MetrichePiano) => number | null | undefined) => piani.map((p) => nullo(f(p.metriche)));
-  const p = (f: (m: PlanningMetrics) => number) => piani.map((x) => f(x.planning));
+  // la pianificazione di un piano senza corse trovate non è zero: non c'è
+  const p = (f: (m: PlanningMetrics) => number) => piani.map((x) => (x.materialized ? f(x.planning) : null));
+  // se la rete paga anche i km a vuoto (impostazione dell'azienda) farne meno non è per forza meglio:
+  // sono anche incasso, e chi vince lo dice il margine
+  const vuotiPagati = piani.some((x) => (x.metriche.kmVuotoPagati ?? 0) > 0);
   return [
     {
       chiave: "turni", titolo: "Turni macchina e guida",
@@ -119,7 +126,10 @@ export function sezioniDelConfronto(piani: Piano[]): Gruppo[] {
           { label: "Vetture", valori: t((m) => m.vetture), fmt: nf, dir: "down", hint: "meno mezzi = più efficiente" },
           { label: "Ore di servizio", valori: t((m) => m.oreServizio), fmt: nf1, dir: "neutral" },
           { label: "Km in linea", valori: t((m) => m.kmLinea || null), fmt: nf1, dir: "neutral", hint: "dai percorsi delle corse" },
-          { label: "Km a vuoto", valori: t((m) => m.kmVuoto), fmt: nf1, dir: "down" },
+          { label: "Km a vuoto", valori: t((m) => m.kmVuoto), fmt: nf1, dir: vuotiPagati ? "neutral" : "down",
+            hint: vuotiPagati ? "la rete li paga: sono anche incasso, guarda il margine" : "non pagati: meno è meglio" },
+          ...(vuotiPagati ? [{ label: "di cui pagati", valori: t((m) => m.kmVuotoPagati), fmt: nf1, dir: "neutral" as Dir,
+            hint: "col corrispettivo della rete (impostazione dell'azienda)" }] : []),
           { label: "Costo vetture", valori: t((m) => m.costoVetture), fmt: eur, dir: "down",
             hint: "fisso del mezzo + km in linea e a vuoto + rientri, stesse tariffe per tutti" },
         ] },
@@ -157,10 +167,10 @@ export function sezioniDelConfronto(piani: Piano[]): Gruppo[] {
       chiave: "pianificazione", titolo: "Pianificazione · servizio all'utenza",
       sezioni: [
         { chiave: "rete", titolo: "Rete, percorsi e territorio", righe: [
-          { label: "Linee", valori: p((m) => m.routes), fmt: nf, dir: "neutral" },
-          { label: "Corse del programma", valori: p((m) => m.trips), fmt: nf, dir: "neutral" },
-          { label: "Fermate", valori: p((m) => m.stops), fmt: nf, dir: "neutral" },
-          { label: "Km di rete sviluppati", valori: p((m) => m.networkKm), fmt: nf1, dir: "neutral", hint: "offerta di servizio" },
+          { label: "Linee", valori: p((m) => m.routes), fmt: nf, dir: "neutral", hint: "quelle delle corse dei turni" },
+          { label: "Corse servite", valori: p((m) => m.trips), fmt: nf, dir: "neutral" },
+          { label: "Fermate servite", valori: p((m) => m.stops), fmt: nf, dir: "neutral" },
+          { label: "Km di rete sviluppati", valori: p((m) => m.networkKm), fmt: nf1, dir: "neutral", hint: "un passaggio per percorso" },
           { label: "Popolazione coperta", valori: p((m) => m.coveredPopulation), fmt: nf, dir: "up", hint: "≤ 400 m da una fermata" },
           { label: "Copertura popolazione", valori: p((m) => m.coveragePct), fmt: pct, dir: "up" },
           { label: "Comuni serviti", valori: p((m) => m.comuniServed), fmt: nf, dir: "up" },
@@ -197,8 +207,10 @@ export function avvisiDelConfronto(piani: Piano[]): string[] {
   }
   const stimati = piani.flatMap((p, i) => (p.metriche.kmStimati ? [LETTERE[i]] : []));
   if (stimati.length) out.push(`Per ${stimati.join(", ")} mancano i percorsi di qualche corsa: i km sono stimati dalle ore.`);
-  if (piani.some((p) => !p.materialized)) {
-    out.push("Un progetto non è materializzato in feed: le metriche di pianificazione sono a zero finché non lo sincronizzi.");
+  const senza = piani.flatMap((p, i) => (p.materialized ? [] : [LETTERE[i]]));
+  if (senza.length) {
+    out.push(`Per ${senza.join(", ")} non trovo in Planning Studio le corse dei turni (turni di un altro programma, o corse `
+      + "cancellate dopo il calcolo): la parte «Pianificazione» di quel piano resta vuota, le altre no.");
   }
   return out;
 }

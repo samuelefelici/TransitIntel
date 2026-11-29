@@ -275,8 +275,8 @@ export default function ConfrontoScenariPage() {
           <p className="text-[11px] text-muted-foreground pt-2 flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5" />
             La coppa sta accanto al valore del piano che vince la riga, e la colonna «Vince» dice chi è («A = B» se sono
-            pari); gli indicatori neutri (corse, km, ore, incasso) restano informativi. Piani dello stesso progetto hanno
-            la stessa pianificazione.
+            pari); gli indicatori neutri (corse, km, ore, incasso) restano informativi. La pianificazione di ogni piano
+            viene dalle corse che i suoi turni coprono.
           </p>
         </>
       )}

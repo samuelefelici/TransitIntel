@@ -70,7 +70,29 @@ describe("le sezioni del confronto", () => {
     expect(a[0]).toContain("rapporti per persona e per km");
     const altri = avvisiDelConfronto([piano("x", { kmStimati: true }, false), piano("y", {})]);
     expect(altri.some((x) => x.includes("Per A mancano i percorsi"))).toBe(true);
-    expect(altri.some((x) => x.includes("non è materializzato"))).toBe(true);
+    // niente gergo: si dice cosa manca e cosa resta vuoto
+    expect(altri.some((x) => x.startsWith("Per A non trovo in Planning Studio le corse dei turni"))).toBe(true);
+    expect(altri.join(" ")).not.toMatch(/materializzat|feed/);
+  });
+
+  it("senza corse trovate la pianificazione è vuota, non zero", () => {
+    const g = sezioniDelConfronto([piano("x", {}, false), piano("y", {})]);
+    const linee = g[1]!.sezioni[0]!.righe.find((x) => x.label === "Linee")!;
+    expect(linee.valori).toEqual([null, 10]);
+    expect(chiVince(g[1]!.sezioni[0]!.righe.find((x) => x.label === "Popolazione coperta")!).testo).toBe("—");
+  });
+
+  it("km a vuoto: se la rete li paga non vince chi ne fa meno, e si vedono quelli pagati", () => {
+    const pagati = sezioniDelConfronto([piano("x", { kmVuoto: 280, kmVuotoPagati: 280 }), piano("y", { kmVuoto: 198, kmVuotoPagati: 198 })]);
+    const macchina = pagati[0]!.sezioni[0]!.righe;
+    const vuoto = macchina.find((x) => x.label === "Km a vuoto")!;
+    expect(vuoto.dir).toBe("neutral");
+    expect(chiVince(vuoto).testo).toBe("—");
+    expect(macchina.find((x) => x.label === "di cui pagati")!.valori).toEqual([280, 198]);
+    const nonPagati = sezioniDelConfronto([piano("x", { kmVuoto: 280, kmVuotoPagati: 0 }), piano("y", { kmVuoto: 198, kmVuotoPagati: 0 })]);
+    const v2 = nonPagati[0]!.sezioni[0]!.righe.find((x) => x.label === "Km a vuoto")!;
+    expect(chiVince(v2).testo).toBe("B");
+    expect(nonPagati[0]!.sezioni[0]!.righe.some((x) => x.label === "di cui pagati")).toBe(false);
   });
 
   it("il documento per il PDF: coppa accanto al vincitore, colonna Vince, nomi scappati, avvisi e nota sui costi", () => {

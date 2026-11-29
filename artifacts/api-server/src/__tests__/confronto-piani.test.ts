@@ -43,6 +43,8 @@ describe("i numeri di un piano", () => {
     expect([m.turni, m.interi, m.spezzati, m.supplementi, m.persone]).toEqual([3, 2, 1, 1, 4]);
     expect(m.cambi).toBe(2);
     expect(m.kmLinea).toBe(18);
+    // la rete di prova paga anche i vuoti: i 12 km a vuoto sono incasso
+    expect(m.kmVuotoPagati).toBe(12);
     expect(m.incasso).toBe(Math.round((18 + 12) * 2.6));
     expect(m.margine).toBe(Math.round((18 + 12) * 2.6 - 709.2));
     expect([m.kmPerPersona, m.kmPerVettura]).toEqual([4.5, 9]);
