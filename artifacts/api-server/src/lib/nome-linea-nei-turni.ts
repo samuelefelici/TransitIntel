@@ -62,8 +62,23 @@ export interface EsitoRinomina<T> {
 }
 
 const norma = (s: string) => s.replace(/\s+/g, " ").trim().toUpperCase();
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const MAX_ESEMPI = 5;
+const ALFANUM_O_BARRA = /[0-9A-Za-z/]/;
+
+/**
+ * Vero se `testo` nomina `nome` come parola a sé (non dentro «112» o «12/3»).
+ * Ricerca semplice, senza un'espressione regolare costruita dal nome.
+ */
+export function nominaComeParola(testo: string, nome: string): boolean {
+  if (!nome) return false;
+  const t = testo.toUpperCase();
+  for (let i = t.indexOf(nome); i !== -1; i = t.indexOf(nome, i + 1)) {
+    const prima = i > 0 ? t.charAt(i - 1) : "";
+    const dopo = t.charAt(i + nome.length);
+    if ((!prima || !ALFANUM_O_BARRA.test(prima)) && (!dopo || !ALFANUM_O_BARRA.test(dopo))) return true;
+  }
+  return false;
+}
 
 /**
  * Il valore con le etichette della linea rinominate, su una COPIA (l'originale
@@ -79,7 +94,6 @@ export function rinominaLinea<T>(valore: T, r: Rinomina): EsitoRinomina<T> {
 
   const copia: any = valore == null || typeof valore !== "object" ? valore : structuredClone(valore);
   esito.valore = copia;
-  const parola = new RegExp(`(^|[^0-9A-Za-z/])${escapeRe(prima)}($|[^0-9A-Za-z/])`, "i");
   const eNome = (x: unknown): x is string => typeof x === "string" && norma(x) === prima;
   const eLungo = (x: unknown): x is string => !!lungoPrima && typeof x === "string" && norma(x) === lungoPrima;
   const segna = (p: string) => { esito.cambi++; esito.dove[p] = (esito.dove[p] ?? 0) + 1; };
@@ -104,7 +118,7 @@ export function rinominaLinea<T>(valore: T, r: Rinomina): EsitoRinomina<T> {
         } else if (CHIAVI_NOME_LUNGO.has(k) && lungoDopo && eLungo(v)) {
           if (altraLinea) esito.altreLinee++;
           else { o[k] = lungoDopo; segna(qui); }
-        } else if (/\s/.test(v) && parola.test(v)) {
+        } else if (/\s/.test(v) && nominaComeParola(v, prima)) {
           // una frase che lo nomina (avviso, motivo): si dice, non si riscrive
           cita(qui, v);
         }
