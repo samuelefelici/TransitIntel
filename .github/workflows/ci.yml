@@ -922,6 +922,11 @@ jobs:
       # quello che l'anteprima propone; l'altra UDP non si tocca
       - name: Gli scenari di un'UDP sul database migrato
         run: TEST_DATABASE_URL=$PG_APP/vuoto pnpm --filter @workspace/api-server exec vitest run src/__tests__/udp-scenari-db.test.ts
+      # Una linea rinominata: il nome nuovo nei turni macchina e guida salvati
+      # (solo l'etichetta, mai corse e orari), nel feed sintetico fuori
+      # esercizio; il feed con un'altra linea omonima e l'altro progetto no
+      - name: Il nome di una linea nei turni salvati sul database migrato
+        run: TEST_DATABASE_URL=$PG_APP/vuoto pnpm --filter @workspace/api-server exec vitest run src/__tests__/nome-linea-nei-turni-db.test.ts
       # Pronto per lo scheduler: l'UDP che non ha una linea che circola nei
       # suoi giorni, la linea senza tipo di mezzo, i capolinea senza fuorilinea,
       # il ritorno senza sosta; il riallineamento che allarga l'UDP
