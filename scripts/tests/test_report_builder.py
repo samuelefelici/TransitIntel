@@ -1299,3 +1299,77 @@ def test_senza_cambi_lo_schema_lo_dice():
     assert "Il dossier non porta i cambi in linea" in rb.build(d)
     d["final"]["crew"]["handovers"] = []
     assert "Nessun cambio" in rb.build(d)
+
+
+# ── Controllo del documento: i numeri sono quelli dei turni guida salvati ────
+def _ricalcolato(d):
+    """Il giro selezionato aveva 3 turni (1/1/1); il documento ne porta 2 (1 intero, 1 spezzato)."""
+    d = json.loads(json.dumps(d))
+    d["meta"]["dssName"] = "2 turni ricalcolati"
+    d["runs"][1]["kpi"].update({"duties": 3, "byType": {"intero": 1, "semiunico": 1, "spezzato": 1}, "crewCostEur": 900, "totalCostEur": 1000})
+    return d
+
+
+def test_i_turni_ricalcolati_dopo_il_giro_si_dicono():
+    d = _dossier()
+    assert not rb.turni_ricalcolati(d), "stessi turni del giro: niente da dire"
+    html = rb.build(d)
+    assert "ricalcolati dopo il giro" not in html and "↳ turni guida di questo documento" not in html
+    d = _ricalcolato(d)
+    assert rb.turni_ricalcolati(d)
+    html = rb.build(d)
+    # sintesi: il giro ne aveva 3, il documento 2
+    assert "ricalcolati dopo il giro</b>: il giro selezionato ne aveva 3 (1 interi, 1 semiunici, 1 spezzati), qui sono 2 (1 interi, 1 spezzati)" in html
+    # la campagna va dal primo giro a QUESTO piano, coi numeri del documento
+    assert "passati da 3 a 2" in html and "da € 1.000 a € 688" in html
+    # capitolo 10: la riga del documento sotto il giro selezionato
+    assert "↳ turni guida di questo documento: 2 turni ricalcolati" in html
+    # capitolo 7: il ciclo ha deciso i turni macchina, non questi turni guida
+    assert "I turni guida del documento non sono quelli del giro" in html
+
+
+def test_le_coincidenze_senza_corse_non_sono_zero_coincidenze():
+    d = _dossier()
+    d["analisi"]["coincidenze"] = {"corse": 0, "esistenti": [], "mancatePerPoco": [], "opportunita": [],
+                                   "nota": "Nessun servizio attivo per la data"}
+    html = rb.render_coincidenze(d)
+    assert "Mappa delle coincidenze non calcolata: Nessun servizio attivo per la data." in html
+    assert "Relazioni realizzate" not in html, "niente riquadri a zero"
+    d = _dossier()
+    d["analisi"]["coincidenze"]["feedInVigore"] = True
+    assert "in vigore oggi" in rb.render_coincidenze(d)
+
+
+def test_un_risparmio_negativo_si_spiega():
+    d = _dossier()
+    d["final"]["vsp"]["metrics"].update({"greedyCostEur": 80.0, "savingsEur": -20.0, "savingsPct": -25.0})
+    html = rb.render_costs(d)
+    assert "Risparmio dell" not in html
+    assert "Costo in più rispetto alla soluzione di partenza" in html and "€ 20,00 (25,0 %)" in html
+    assert "il ciclo integrato accetta vetture" in html
+    d["final"]["vsp"]["metrics"].update({"savingsEur": 20.0, "savingsPct": 25.0})
+    assert "Risparmio dell&#x27;ottimizzazione" in rb.render_costs(d)
+
+
+def test_i_cambi_si_contano_una_volta_sola():
+    """Ogni cambio sta nei due turni (chi lascia e chi prende): la somma li conta doppi."""
+    d = _con_cambi(_dossier())
+    tile = rb._tile_cambi(d, rb.crew_stats(d["final"]["crew"]["driverShifts"]), {})
+    assert tile[1] == "1" and tile[2].startswith("1 in deposito")
+    d = _dossier()   # senza handovers: la metà della somma dei turni (1 + 1 → 1)
+    assert rb._tile_cambi(d, rb.crew_stats(d["final"]["crew"]["driverShifts"]), {})[1] == "1"
+
+
+def test_piccole_cose_del_documento():
+    d = _con_incasso(_dossier())
+    html = rb.build(d)
+    # il diagramma dei turni dice il tipo intero, non le prime quattro lettere
+    assert "U2 · Spezzato" in html and "U2 · spez<" not in html
+    # i valori unitari stanno nel capitolo 9
+    assert "I valori unitari in uso sono nel capitolo 9." in html
+    # capitolo 5: i km di linea dei percorsi, come la sintesi
+    assert rb._tile_km_linea(d, {"totalServiceKm": 40.0}) == ("km di linea", "30,0", "dai percorsi delle corse")
+    assert rb._tile_km_linea(_dossier(), {"totalServiceKm": 40.0})[2].startswith("stima")
+    # le manopole dicono da dove vengono
+    d["final"]["params"]["provenance"]["crewConfig"] = "turni guida"
+    assert "Manopole impostate (quelle con cui sono stati calcolati i turni guida del documento)" in rb.render_method(d)

@@ -18,9 +18,10 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { eseguiPython, jsonDallUscita } from "../lib/lavori/python";
 import { getVehicleScenarioAccess, requireVehicleScenarioRead, vehicleScenariosAccessibleWhere } from "../lib/scenario-access";
-import { coincidenceMapFor } from "./service-program";
+import { coincidenceMapFor, resolveProjectFeedForRead } from "./service-program";
 import { hasIsochroneProvider, fetchIsochronesMulti, pointInIsoGeometry } from "../lib/isochrones";
 import { incassoDelPiano } from "../lib/incasso";
+import { crewConfigDelDss } from "../lib/config-turni-guida";
 import { lunghezzePercorsi } from "../lib/km-programmati";
 import { rileggiReti } from "../lib/reti-lettura";
 
@@ -734,7 +735,10 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
   }
 
   // Parametri e provenienza
-  const crewConfig = config?.crewConfig ?? dss?.config?.crewConfig ?? null;
+  // I turni guida della relazione sono quelli del dss: le loro impostazioni
+  // (pesi, vincoli, regole) vengono prima di quelle con cui girò lo scenario.
+  const delDss = crewConfigDelDss(dss?.config);
+  const crewConfig = delDss ?? config?.crewConfig ?? null;
   const metrics = crew?.metrics ?? {};
   const params = {
     vcsp: input?.vcsp ?? config?.vcsp ?? null,
@@ -748,7 +752,7 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
     companyCars: crew?.summary?.companyCarsCap ?? config?.companyCars ?? metrics?.companyCars ?? null,
     segmentation: metrics?.segmentation ?? null,
     provenance: {
-      crewConfig: config?.crewConfig ? "scenario" : (dss?.config?.crewConfig ? "turni guida" : "default del motore (non registrato nello scenario)"),
+      crewConfig: delDss ? "turni guida" : (config?.crewConfig ? "scenario" : "default del motore (non registrato nello scenario)"),
       vehicleCosts: config?.vehicleCosts ? "scenario" : "default del motore (non registrato nello scenario)",
     },
   };
@@ -769,6 +773,19 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
       coincidenze = await coincidenceMapFor(String(sc.feed_id), {
         date: serviceDate ?? "", psProjectId: ps?.id ? String(ps.id) : null,
       }, { info: () => {}, warn: () => {} });
+      // Il feed con cui il giro ha lavorato può non esserci più (l'UDP si
+      // rimaterializza dopo una modifica all'orario): zero corse non vuol dire
+      // zero coincidenze. Si riprova col feed in vigore del progetto, e il
+      // documento dice quale ha usato.
+      if (!(Number(coincidenze?.corse) > 0) && ps?.id) {
+        const vigore = await resolveProjectFeedForRead(String(ps.id));
+        if (vigore.feedId && String(vigore.feedId) !== String(sc.feed_id)) {
+          const altra = await coincidenceMapFor(String(vigore.feedId), {
+            date: serviceDate ?? "", psProjectId: String(ps.id),
+          }, { info: () => {}, warn: () => {} });
+          if (Number(altra?.corse) > 0) coincidenze = { ...altra, feedInVigore: true };
+        }
+      }
     } catch (e: any) {
       coincidenze = { errore: `mappa non calcolata: ${e?.message ?? e}` };
     }

@@ -553,7 +553,7 @@ router.get("/service-program/trips", async (req, res) => {
  * database, cioè quello aziendale con 753 corse e linee che nel progetto non
  * esistono, mentre il giro lavorava sulle 365 corse del feed del progetto.
  */
-async function resolveProjectFeedForRead(psProjectId: string): Promise<{
+export async function resolveProjectFeedForRead(psProjectId: string): Promise<{
   feedId: string; feedSource: "udp" | "esercizio"; syncedAt: string | null; staleAfter: string | null;
 } | { feedId: null; tentativi: string[] }> {
   // Ogni via fallita lascia una riga: la prima versione ingoiava gli errori e

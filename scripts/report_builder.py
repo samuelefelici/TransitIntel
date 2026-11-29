@@ -119,6 +119,44 @@ def economia(d: dict) -> dict | None:
             "fonte": inc.get("fonte") or ""}
 
 
+def turni_del_documento(d: dict) -> dict:
+    """I numeri dei turni guida DI QUESTO DOCUMENTO (quelli salvati, del dss),
+    nella stessa forma dei kpi di un giro della campagna."""
+    ds = g(d, "final", "crew", "driverShifts", default=[]) or []
+    cs = g(d, "final", "crew", "summary", default={}) or {}
+    st = crew_stats(ds)
+    vcost = vehicle_cost_net(d)
+    ccost = float(cs.get("totalDailyCost") or st["cost"] or 0)
+    return {"duties": cs.get("totalDriverShifts") or len(ds),
+            "byType": {k: st["byType"].get(k, 0) for k in ("intero", "semiunico", "spezzato")},
+            "violations": st["violations"], "vehicleCostEur": vcost, "crewCostEur": ccost,
+            "totalCostEur": vcost + ccost}
+
+
+def giro_selezionato(d: dict) -> dict | None:
+    return next((r for r in (d.get("runs") or []) if r.get("selected")), None)
+
+
+def turni_ricalcolati(d: dict) -> bool:
+    """True se i turni guida del documento non sono quelli che il giro
+    selezionato aveva calcolato (ricalcolati e salvati dopo il giro): numero
+    di turni o composizione per tipo diversi."""
+    sel = giro_selezionato(d)
+    k = (sel or {}).get("kpi") or {}
+    if not sel or k.get("duties") is None or not g(d, "final", "crew", "driverShifts", default=None):
+        return False
+    doc = turni_del_documento(d)
+    if int(k.get("duties") or 0) != int(doc["duties"] or 0):
+        return True
+    bt = k.get("byType") or {}
+    return bool(bt) and any(int(bt.get(t) or 0) != int(doc["byType"].get(t) or 0) for t in ("intero", "semiunico", "spezzato"))
+
+
+def _composizione(bt: dict) -> str:
+    voci = [f'{int(bt.get(k) or 0)} {DUTY_TYPE_LABEL[k].lower()}' for k in ("intero", "semiunico", "spezzato") if int(bt.get(k) or 0)]
+    return ", ".join(voci) or "–"
+
+
 def section(id_: str, title: str, first: bool = False) -> str:
     cls = ' class="first"' if first else ""
     return f'<h2 id="{id_}"{cls}>{esc(title)}</h2>'
@@ -238,7 +276,7 @@ def duty_gantt_rows(driver_shifts: list[dict]) -> list[dict]:
                     segs.append({"start": s, "end": e, "kind": "break", "text": f"interruzione {hm(s)}→{hm(e)} ({e - s}′)"})
         segs = [s for s in segs if s["end"] > s["start"]]
         segs.sort(key=lambda x: x["start"])
-        rows.append({"label": f'{d.get("driverId", "?")} · {(d.get("type") or "")[:4]}', "sub": d.get("type"), "segments": segs})
+        rows.append({"label": f'{d.get("driverId", "?")} · {TIPO_TURNO.get(d.get("type") or "", d.get("type") or "")}', "sub": d.get("type"), "segments": segs})
     return rows
 
 
@@ -433,12 +471,19 @@ def render_summary(d: dict) -> str:
     if car_peak is not None and cars is not None:
         msgs.append(f'Le auto aziendali per i cambi in linea raggiungono un picco di {car_peak} su {cars} disponibili' + (" (vincolo rispettato)." if car_peak <= cars else " (<b>vincolo superato</b>)."))
     runs = d.get("runs") or []
-    if len(runs) >= 2:
-        first, last = runs[0], runs[-1]
-        k0, k1 = first.get("kpi") or {}, last.get("kpi") or {}
-        if k0.get("duties") and k1.get("duties"):
-            msgs.append(f'Lungo la campagna di ottimizzazione ({len(runs)} giri) i turni guida sono passati da {k0["duties"]} a {k1["duties"]} '
-                        f'e il costo da {fmt_eur(k0.get("totalCostEur"))} a {fmt_eur(k1.get("totalCostEur"))}.')
+    sel = giro_selezionato(d)
+    ks = (sel or {}).get("kpi") or {}
+    doc = turni_del_documento(d)
+    if turni_ricalcolati(d):
+        _nome = g(d, "meta", "dssName", default=None)
+        msgs.append(f'I turni guida di questo documento{f" («{esc(_nome)}»)" if _nome else ""} sono stati <b>ricalcolati dopo il giro</b>: '
+                    f'il giro selezionato ne aveva {fmt_n(ks.get("duties"))} ({_composizione(ks.get("byType") or {})}), '
+                    f'qui sono {fmt_n(doc["duties"])} ({_composizione(doc["byType"])}). Numeri, costi e fogli sono quelli di questi turni.')
+    if len(runs) >= 2 and sel is not None and runs[0] is not sel:
+        k0 = runs[0].get("kpi") or {}
+        if k0.get("duties") and doc["duties"]:
+            msgs.append(f'Dal primo giro della campagna ({len(runs)} giri) a questo piano i turni guida sono passati da {k0["duties"]} a {doc["duties"]} '
+                        f'e il costo da {fmt_eur(k0.get("totalCostEur"))} a {fmt_eur(doc["totalCostEur"])}.')
     for mm in msgs:
         out.append(para(mm))
     if st["byType"]:
@@ -769,7 +814,9 @@ def render_method(d: dict) -> str:
     if wf:
         out.append(table(["Fattore", "Valore"], [(k, fmt_n(v, 3)) for k, v in wf.items()], numeric_from=1))
     if weights:
-        out.append(para("Manopole impostate: " + ", ".join(f'{esc(k)} = {esc(v)}' for k, v in weights.items()) + "."))
+        _da = {"turni guida": " (quelle con cui sono stati calcolati i turni guida del documento)",
+               "scenario": " (quelle con cui girò lo scenario)"}.get(str(g(p, "provenance", "crewConfig", default="") or ""), "")
+        out.append(para(f"Manopole impostate{_da}: " + ", ".join(f'{esc(k)} = {esc(v)}' for k, v in weights.items()) + "."))
     out.append("<h3>4.3 Regole di struttura del turno</h3>")
     out.append(para("Le regole applicate a ogni turno; vincoli inviolabili per il modello, con l'eccezione delle pause pasto trattate come avvisi quando la severità è impostata così."))
     if rules:
@@ -801,8 +848,18 @@ def render_method(d: dict) -> str:
                        "un candidato che muove molte corse deve guadagnare molto; le proposte accettate restano da approvare dall'operatore prima di essere applicate al piano."))
     out.append("<h3>4.6 Modello dei costi</h3>")
     out.append(formula("C<sub>guida</sub> = Σ<sub>turni</sub> [ r<sub>h</sub>·lavoro/60 + r<sub>h</sub>·(trasf<sub>andata</sub> + trasf<sub>ritorno</sub>)/60 + indennità(tipo) ] &nbsp;·&nbsp; C<sub>vetture</sub> = Σ<sub>v</sub> c<sub>fix</sub> + c<sub>km</sub>·km<sub>vuoto</sub> + c<sub>min</sub>·min<sub>vuoto</sub>",
-                       "r_h tariffa oraria conducente; i trasferimenti deposito↔punto di cambio sono pagati; l'indennità dipende dal tipo di turno (spezzato). I valori unitari in uso sono nel capitolo 7."))
+                       "r_h tariffa oraria conducente; i trasferimenti deposito↔punto di cambio sono pagati; l'indennità dipende dal tipo di turno (spezzato). I valori unitari in uso sono nel capitolo 9."))
     return "".join(out)
+
+
+def _tile_km_linea(d: dict, vm: dict) -> tuple:
+    """I km di linea: quelli veri dei percorsi quando il dossier porta
+    l'incasso (gli stessi della sintesi e del capitolo 9), altrimenti la stima
+    del motore, dichiarata come tale."""
+    eco = economia(d)
+    if eco and eco["kmLinea"] > 0:
+        return ("km di linea", fmt_n(eco["kmLinea"], 1), "dai percorsi delle corse")
+    return ("km di linea", fmt_n(vm.get("totalServiceKm") or 0, 1), "stima: durata × velocità media")
 
 
 def render_vehicles(d: dict) -> str:
@@ -815,7 +872,7 @@ def render_vehicles(d: dict) -> str:
     by_type = Counter(v.get("vehicleType") or "?" for v in vs)
     tiles = [("Vetture", fmt_n(len(vs)), " · ".join(f"{n} {t}" for t, n in by_type.most_common())),
              ("Ore di servizio", fmt_n((vm.get("totalServiceMin") or 0) / 60, 1), "corse di linea"),
-             ("km di linea", fmt_n(vm.get("totalServiceKm") or 0, 1), ""),
+             _tile_km_linea(d, vm),
              ("km fuorilinea", fmt_n(vm.get("totalDeadheadKm") or 0, 1), f'{fmt_n(vm.get("totalDeadheadMin") or 0)} min'),
              ("Efficienza", f'{fmt_n(100 * (vm.get("totalServiceMin") or 0) / max(1, sum(int(v.get("shiftDuration") or (int(v.get("endMin") or 0) - int(v.get("startMin") or 0))) for v in vs)), 1)} %', "servizio / nastro vetture")]
     out.append(rc.kpi_row(tiles))
@@ -963,6 +1020,23 @@ def _handover_modes_text(hm_: dict | None) -> str:
     return " · ".join(parts) if parts else "passaggi di vettura fra conducenti"
 
 
+def _tile_cambi(d: dict, st: dict, cs: dict) -> tuple:
+    """Il riquadro dei cambi in linea. Ogni cambio sta in due turni (chi lascia
+    e chi prende): la somma dei cambi dei turni li conta due volte. Si contano
+    i cambi della vettura (final.crew.handovers), come nello schema 6.3; senza,
+    la metà della somma."""
+    crew = g(d, "final", "crew", default=None)
+    if isinstance(crew, dict) and "handovers" in crew:
+        cambi = cambi_del_piano(d)
+        linea = sum(1 for c in cambi if not c["deposito"])
+        dep = len(cambi) - linea
+        sotto = _handover_modes_text(cs.get("handoverModes"))
+        if dep:
+            sotto = (f"{dep} in deposito · " + sotto) if sotto else f"{dep} in deposito"
+        return ("Cambi in linea", fmt_n(linea), sotto)
+    return ("Cambi in linea", fmt_n((st["cambi"] + 1) // 2), _handover_modes_text(cs.get("handoverModes")))
+
+
 def render_crew(d: dict) -> str:
     ds = g(d, "final", "crew", "driverShifts", default=[]) or []
     cs = g(d, "final", "crew", "summary", default={}) or {}
@@ -977,7 +1051,7 @@ def render_crew(d: dict) -> str:
     tiles = [("Turni", fmt_n(len(ds)), " · ".join(f'{st["byType"].get(k, 0)} {DUTY_TYPE_LABEL[k].lower()}' for k in DUTY_TYPE_ORDER if st["byType"].get(k))),
              ("Lavoro medio", hm(sum(st["work"]) / len(st["work"])), f'min {hm(min(st["work"]))} · max {hm(max(st["work"]))}'),
              ("Nastro medio", hm(sum(st["nastro"]) / len(st["nastro"])), f'min {hm(min(st["nastro"]))} · max {hm(max(st["nastro"]))}'),
-             ("Cambi in linea", fmt_n(st["cambi"]), _handover_modes_text(cs.get("handoverModes"))),
+             _tile_cambi(d, st, cs),
              ("Tetti per tipo", _pct_caps_value(cs.get("pctCaps")), _pct_caps_text(cs.get("pctCaps"))),
              ("Violazioni", fmt_n(st["violations"]), f'{st["warnings"]} avvisi')]
     if cs.get("companyCarsMaxSimultaneous") is not None:
@@ -1258,6 +1332,12 @@ def render_ciclo(d: dict) -> str:
 
     rounds = [r for r in (v.get("rounds") or []) if isinstance(r, dict)]
     best = v.get("selectedRound") or v.get("bestRound")
+    if turni_ricalcolati(d):
+        doc = turni_del_documento(d)
+        out.append(f'<div class="callout">Questo capitolo racconta il giro che ha deciso i <b>turni macchina</b>. '
+                   f'I turni guida del documento non sono quelli del giro: sono stati ricalcolati dopo, sugli stessi '
+                   f'turni macchina ({fmt_n(doc["duties"])} turni: {_composizione(doc["byType"])}). '
+                   f'I turni guida che compaiono qui sotto, giro per giro, sono quelli che il ciclo aveva trovato.</div>')
     out.append(para(
         "Il ciclo risolve i turni macchina, taglia i turni guida su quei blocchi, misura dove il lato "
         "guida ha sofferto e rimanda quel dolore indietro ai mezzi come un prezzo sui singoli "
@@ -1811,6 +1891,13 @@ def render_coincidenze(d: dict) -> str:
     if not isinstance(co, dict) or co.get("errore"):
         out.append(para(f'<i>Mappa delle coincidenze non disponibile: {esc((co or {}).get("errore") or "dato assente nel dossier")}.</i>'))
         return "".join(out)
+    if "corse" in co and not int(co.get("corse") or 0) and not co.get("esistenti"):
+        # zero corse esaminate non è «zero coincidenze»: la mappa non è stata calcolata
+        _perche = co.get("nota") or "nessuna corsa del feed per la data del piano"
+        out.append(para(f'<i>Mappa delle coincidenze non calcolata: {esc(str(_perche).rstrip("."))}. '
+                        "Senza corse da esaminare il capitolo non può dire quali relazioni l'orario realizza; "
+                        "non vuol dire che non ce ne siano.</i>"))
+        return "".join(out)
     out.append(para(
         "Una coincidenza è due linee che si incontrano a un nodo con un'attesa dentro una finestra utile: "
         f'fra {fmt_n(co.get("attesaMinimaMin") or 2)} e {fmt_n(co.get("sogliaAttesaMin") or 5)} minuti — '
@@ -1818,6 +1905,10 @@ def render_coincidenze(d: dict) -> str:
         "il sistema le riconosce dall'orario, e conta come relazione solo ciò che si ripete almeno "
         f'{fmt_n(co.get("minOccorrenze") or 3)} volte al giorno. Il conto include anche i passaggi in transito: '
         "una linea che passa a un capolinea altrui senza fermarsi fa coincidenza come una che ci parte."))
+    if co.get("feedInVigore"):
+        out.append(f'<div class="callout">Il feed con cui il giro ha lavorato non è più disponibile: la mappa è '
+                   f'calcolata sull\'orario <b>in vigore oggi</b> nel progetto, per la stessa data. Se l\'orario è '
+                   f'cambiato dopo il giro, le coincidenze sono quelle dell\'orario di oggi.</div>')
     esistenti = [x for x in (co.get("esistenti") or []) if isinstance(x, dict)]
     mancate = [x for x in (co.get("mancatePerPoco") or []) if isinstance(x, dict)]
     opp = [x for x in (co.get("opportunita") or []) if isinstance(x, dict)]
@@ -1969,8 +2060,18 @@ def render_costs(d: dict) -> str:
                          f'{fmt_eur(_ombra, 2)} — non sono spesa: le inventa il motore per orientare la ricerca'))
         if vm.get("greedyCostEur"):
             rows.append(("Costo della soluzione di partenza (greedy)", fmt_eur(vm.get("greedyCostEur"), 2)))
-            rows.append(("Risparmio dell'ottimizzazione", f'{fmt_eur(vm.get("savingsEur"), 2)} ({fmt_n(vm.get("savingsPct"), 1)} %)'))
+            _sav = float(vm.get("savingsEur") or 0)
+            if _sav >= 0:
+                rows.append(("Risparmio dell'ottimizzazione", f'{fmt_eur(_sav, 2)} ({fmt_n(vm.get("savingsPct"), 1)} %)'))
+            else:
+                rows.append(("Costo in più rispetto alla soluzione di partenza",
+                             f'{fmt_eur(-_sav, 2)} ({fmt_n(abs(float(vm.get("savingsPct") or 0)), 1)} %)'))
         out.append(table(["Voce", "Valore"], rows, numeric_from=1))
+        if vm.get("greedyCostEur") and float(vm.get("savingsEur") or 0) < 0:
+            out.append(para('<span class="small">I turni macchina costano più della soluzione di partenza perché non sono '
+                            'stati ottimizzati da soli: il ciclo integrato accetta vetture un po\' più care quando fanno '
+                            'risparmiare sulla guida (meno turni, meno cambi, turni interi). Il conto che decide è il totale '
+                            'vetture + guida del paragrafo 9.2.</span>'))
     out.append(render_incasso(d))
     out.append(para('<span class="small">Il costo annuo si ottiene moltiplicando il costo giornaliero per il numero di giorni del giorno-tipo nel calendario di esercizio; '
                     'la relazione non lo calcola finché i valori unitari non sono confermati.</span>'))
@@ -2039,7 +2140,20 @@ def render_runs(d: dict) -> str:
         rows.append((("★ " if r.get("selected") else "") + (r.get("name") or "?"), (r.get("at") or "")[:16], fmt_n(k.get("vehicles")), fmt_n(k.get("duties")),
                      f'{bt.get("intero", "–")}/{bt.get("semiunico", "–")}/{bt.get("spezzato", "–")}', fmt_n(k.get("violations")),
                      fmt_eur(k.get("vehicleCostEur")), fmt_eur(k.get("crewCostEur")), fmt_eur(k.get("totalCostEur")), fmt_eur(k.get("selectionScoreEur"))))
+    if turni_ricalcolati(d):
+        doc = turni_del_documento(d)
+        bt = doc["byType"]
+        i = next((n for n, r in enumerate(runs) if r.get("selected")), len(runs) - 1)
+        _nome = g(d, "meta", "dssName", default=None) or "turni guida salvati"
+        rows.insert(i + 1, (f'  ↳ turni guida di questo documento: {_nome}', "", fmt_n((runs[i].get("kpi") or {}).get("vehicles")),
+                            fmt_n(doc["duties"]), f'{bt["intero"]}/{bt["semiunico"]}/{bt["spezzato"]}', fmt_n(doc["violations"]),
+                            fmt_eur(doc["vehicleCostEur"]), fmt_eur(doc["crewCostEur"]), fmt_eur(doc["totalCostEur"]), "–"))
     out.append(table(["Scenario", "Data", "Vetture", "Turni", "Int/Semi/Spez", "Viol.", "C. vetture", "C. guida", "Totale", "Punteggio"], rows, numeric_from=2))
+    if turni_ricalcolati(d):
+        out.append(para('<span class="small">Le righe dei giri riportano i turni guida che ogni giro aveva calcolato. '
+                        'I turni guida di questo documento sono stati ricalcolati e salvati dopo il giro selezionato, '
+                        'sugli stessi turni macchina: la riga «↳» dice i loro numeri, che sono quelli di tutto il documento. '
+                        'Il punteggio di selezione è un dato del giro e per loro non c\'è.</span>'))
     cats = [r.get("name") or "?" for r in runs]
     if any((r.get("kpi") or {}).get("byType") for r in runs):
         series = [(DUTY_TYPE_LABEL[k], [((r.get("kpi") or {}).get("byType") or {}).get(k, 0) for r in runs]) for k in ("intero", "semiunico", "spezzato")]
