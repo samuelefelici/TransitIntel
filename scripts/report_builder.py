@@ -274,7 +274,7 @@ def duty_gantt_rows(driver_shifts: list[dict]) -> list[dict]:
                 # stacco di SERVIZIO (come interruptionMin del motore), non di nastro
                 s, e = piece_service_bounds(p)[1], piece_service_bounds(nxt)[0]
                 if e > s:
-                    segs.append({"start": s, "end": e, "kind": "break", "text": f"interruzione {hm(s)}→{hm(e)} ({e - s}′)"})
+                    segs.append({"start": s, "end": e, "kind": "break", "text": f"{genere_stacco(d.get('type'), e - s)} {hm(s)}→{hm(e)} ({e - s}′)"})
         segs = [s for s in segs if s["end"] > s["start"]]
         segs.sort(key=lambda x: x["start"])
         rows.append({"label": f'{d.get("driverId", "?")} · {TIPO_TURNO.get(d.get("type") or "", d.get("type") or "")}', "sub": d.get("type"), "segments": segs})
@@ -2273,6 +2273,20 @@ def render_runs(d: dict) -> str:
     return "".join(out)
 
 
+# Lo stacco fra due riprese: «interruzione» solo nei semiunici e negli spezzati;
+# in un turno intero (o supplemento) è una «sosta» se corta, una «riserva» se
+# dura più di 45 minuti (il conducente resta a disposizione). Come la web
+# (artifacts/transitintel/src/lib/stacco-turno.ts).
+SOGLIA_RISERVA_MIN = 45
+
+
+def genere_stacco(tipo: object, minuti: int) -> str:
+    t = str(tipo or "").strip().lower()
+    if t in ("semiunico", "spezzato"):
+        return "interruzione"
+    return "riserva" if int(minuti or 0) > SOGLIA_RISERVA_MIN else "sosta"
+
+
 TIPO_TURNO = {"intero": "Intero", "semiunico": "Semiunico", "spezzato": "Spezzato",
               "supplemento": "Supplemento", "invalido": "Invalido"}
 MEZZO_BREVE = {"autosnodato": "Snodato", "filobus": "Filobus", "12m": "12 m",
@@ -2352,7 +2366,8 @@ def righe_del_foglio(turno: dict, deposito: str, note: list,
             fine_prec = piece_service_bounds(prec)[1] + int(prec.get("transferBackMin") or 0)
             inizio = s - tr - pt
             if inizio > fine_prec:
-                righe.append({"t": "interruzione", "da": fine_prec, "a": inizio, "ord": fine_prec, "p": 1})
+                righe.append({"t": "interruzione", "da": fine_prec, "a": inizio, "ord": fine_prec, "p": 1,
+                              "nome": genere_stacco(turno.get("type"), inizio - fine_prec)})
         vuoti = sorted((pc.get("deadheads") or []), key=lambda d: int(d.get("departureMin") or 0))
         uscita = next((d for d in vuoti if d.get("kind") in ("pullout", "depot_out")), None)
         in_auto = tr > 0
@@ -2431,7 +2446,8 @@ def _riga_foglio(r: dict, passaggi_per_corsa: dict) -> str:
     if r["t"] == "sosta":
         return f'<div class="stacco"><span>SOSTA {r["min"]}′</span></div>'
     if r["t"] == "interruzione":
-        return (f'<div class="stacco forte"><span>INTERRUZIONE {_hhmm(r["da"])} – '
+        nome = str(r.get("nome") or "interruzione")
+        return (f'<div class="stacco{" forte" if nome == "interruzione" else ""}"><span>{nome.upper()} {_hhmm(r["da"])} – '
                 f'{_hhmm(r["a"])} ({r["a"] - r["da"]}′)</span></div>')
     if r["t"] == "cambio":
         rich = f'<span class="richiamo">{esc(r["rich"])}</span>' if r.get("rich") else ""
@@ -2489,7 +2505,8 @@ def foglio_turno_guida(turno: dict, m: dict, passaggi_per_corsa: dict,
         '<div class="piede"><div class="conti">'
         f'<span class="k">Competenze</span><span class="k">Nastro</span><b>{_hhmm(turno.get("nastroMin"))}</b>'
         f'<span class="k">Lavoro</span><b>{_hhmm(turno.get("workMin"))}</b>'
-        + (f'<span class="k">Interruzione</span><b>{_hhmm(interruzione)}</b>' if interruzione else "")
+        + (f'<span class="k">{genere_stacco(turno.get("type"), interruzione).capitalize()}</span><b>{_hhmm(interruzione)}</b>'
+           if interruzione else "")
         + "</div>"
         f'<div class="note"><span class="k">Note</span>{note_html}</div>'
         "</div></section>")

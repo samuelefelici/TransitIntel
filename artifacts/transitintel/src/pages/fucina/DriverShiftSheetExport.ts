@@ -25,6 +25,7 @@
  * apre SUBITO (i popup bloccati nascono dalle aperture dopo un'attesa) e si
  * riempie a dati pronti; ogni foglio si adatta da solo a una pagina.
  */
+import { etichettaStacco } from "@/lib/stacco-turno";
 import type {
   DriverShiftsResult,
   DriverShiftData,
@@ -87,7 +88,8 @@ type SheetRow =
   | { kind: "trip"; trip: RipresaTrip; marker?: string }
   | { kind: "line"; label: string; startMin: number; from: string; to?: string; minutes: number; endMin: number }
   | { kind: "sosta"; minutes: number; startMin: number }
-  | { kind: "interruzione"; startMin: number; endMin: number }
+  /** lo stacco fra due riprese: «Interruzione» nei semiunici/spezzati, «Sosta» o «Riserva» negli interi */
+  | { kind: "interruzione"; startMin: number; endMin: number; etichetta: string }
   | { kind: "cambio"; startMin: number; text: string; marker?: string };
 
 interface SheetNote { marker: string; text: string }
@@ -122,7 +124,8 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
       const prev = shift.riprese[idx - 1];
       const prevEnd = ripresaServiceBounds(prev).end + (prev.transferBackMin || 0);
       const thisStart = svcStart - (rip.transferMin || 0) - (rip.preTurnoMin || 0);
-      rows.push({ kind: "interruzione", startMin: prevEnd, endMin: thisStart });
+      rows.push({ kind: "interruzione", startMin: prevEnd, endMin: thisStart,
+        etichetta: etichettaStacco(shift.type, Math.max(0, thisStart - prevEnd)) });
     }
     const handovers = pickHandovers(rip, shift.handovers ?? [], used);
     const trips = rip.trips.slice().sort((a, b) => a.departureMin - b.departureMin);
@@ -312,7 +315,7 @@ function rowHtml(r: SheetRow, ripDi: Map<string, Ripresa>, stopsByTrip: Record<s
     case "sosta":
       return `<div class="pausa"><span>Sosta ${r.minutes}'</span></div>`;
     case "interruzione":
-      return `<div class="interruzione"><span>Interruzione ${hhmm(r.startMin)} – ${hhmm(r.endMin)}</span></div>`;
+      return `<div class="interruzione"><span>${r.etichetta} ${hhmm(r.startMin)} – ${hhmm(r.endMin)}</span></div>`;
     case "cambio":
       return rigaServizio("Cambio", r.startMin, r.text, undefined, 0, null, r.marker, colori);
   }
@@ -352,7 +355,7 @@ function sheetHtml(shift: DriverShiftData, result: DriverShiftsResult, opts: She
   const competenze = [
     `Nastro ${durHM(shift.nastroMin)}`,
     `Lavoro ${durHM(shift.workMin)}`,
-    shift.interruptionMin ? `Interruzione ${durHM(shift.interruptionMin)}` : "",
+    shift.interruptionMin ? `${etichettaStacco(shift.type, shift.interruptionMin)} ${durHM(shift.interruptionMin)}` : "",
   ].filter(Boolean).join(" · ");
 
   return `

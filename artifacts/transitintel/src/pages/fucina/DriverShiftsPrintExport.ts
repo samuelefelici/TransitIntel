@@ -26,6 +26,7 @@
  * Pagina finale: analisi globale (composizione tipi, distribuzione,
  * top linee, costi, conformità alla normativa aggregata).
  */
+import { etichettaStacco } from "@/lib/stacco-turno";
 import type {
   DriverShiftsResult,
   DriverShiftData,
@@ -249,7 +250,7 @@ function shiftColumnHtml(shift: DriverShiftData): string {
         ` : ""}
       </div>
     `;
-  }).join(`<div class="interruption">⏸ Interruzione: ${escape(shift.interruption || "")} (${formatDuration(shift.interruptionMin || 0)})</div>`);
+  }).join(`<div class="interruption">⏸ ${etichettaStacco(shift.type, shift.interruptionMin || 0)}: ${escape(shift.interruption || "")} (${formatDuration(shift.interruptionMin || 0)})</div>`);
 
   // badge della verifica normativa
   const bdsBadge = shift.bdsValidation
@@ -276,7 +277,7 @@ function shiftColumnHtml(shift: DriverShiftData): string {
     <footer class="shift-analysis">
       <div><strong>Lavoro:</strong> ${escape(shift.work)}</div>
       <div><strong>Nastro:</strong> ${escape(shift.nastro)}</div>
-      ${shift.interruptionMin ? `<div><strong>Interruzione:</strong> ${formatDuration(shift.interruptionMin)}</div>` : ""}
+      ${shift.interruptionMin ? `<div><strong>${etichettaStacco(shift.type, shift.interruptionMin)}:</strong> ${formatDuration(shift.interruptionMin)}</div>` : ""}
       ${shift.preTurnoMin ? `<div><strong>Pre-turno:</strong> ${shift.preTurnoMin}′</div>` : ""}
       ${shift.transferMin || shift.transferBackMin ? `<div><strong>Transfer:</strong> ${shift.transferMin || 0}′ + ${shift.transferBackMin || 0}′</div>` : ""}
       ${shift.cambiCount ? `<div><strong>Cambi:</strong> ${shift.cambiCount}</div>` : ""}

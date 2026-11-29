@@ -77,3 +77,34 @@ describe("foglio turno a schede", () => {
     expect(html.match(/<article class="foglio-card"/g)).toHaveLength(1);
   });
 });
+
+describe("lo stacco fra le due riprese sul foglio", () => {
+  const dueRiprese = (tipo: string, stacco: number): DriverShiftData => {
+    const t = turno("A012", [corsa("a", 900, 960, "10m")]);
+    const prima = (t as any).riprese[0];
+    const seconda = {
+      ...prima, startMin: 960 + stacco, endMin: 1100, startTime: "", endTime: "", preTurnoMin: 0, transferMin: 0,
+      trips: [corsa("b", 960 + stacco, 1100, "10m")],
+    };
+    return { ...t, type: tipo, interruptionMin: stacco,
+      riprese: [{ ...prima, endMin: 960, endTime: "16:00", transferBackMin: 0 }, seconda] } as unknown as DriverShiftData;
+  };
+  const foglio = (tipo: string, stacco: number) =>
+    driverShiftSheetsHtml(risultato([dueRiprese(tipo, stacco)]), {}, {}, { autoPrint: false });
+
+  it("nell'intero: sosta se corta, riserva oltre i 45 minuti; mai interruzione", () => {
+    const sosta = foglio("intero", 36);
+    expect(sosta).toContain("<span>Sosta 16:00 – 16:36</span>");
+    expect(sosta).toContain("Sosta 00:36");
+    expect(sosta).not.toMatch(/Interruzione/);
+    const riserva = foglio("intero", 64);
+    expect(riserva).toContain("<span>Riserva 16:00 – 17:04</span>");
+    expect(riserva).toContain("Riserva 01:04");
+    expect(riserva).not.toMatch(/Interruzione/);
+  });
+
+  it("nei semiunici e negli spezzati resta interruzione", () => {
+    expect(foglio("semiunico", 90)).toContain("<span>Interruzione 16:00 – 17:30</span>");
+    expect(foglio("spezzato", 200)).toContain("Interruzione 03:20");
+  });
+});

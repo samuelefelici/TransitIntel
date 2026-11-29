@@ -8,6 +8,7 @@
  *   - driverShiftsToBars        → AGGREGATA (1 bar "N corse" per ripresa, read-only)
  *   - driverShiftsToTripBars    → ESPLOSA (1 bar per trip, drag-and-drop friendly)
  */
+import { etichettaStacco } from "@/lib/stacco-turno";
 import type { GanttRow, GanttBar } from "@/components/InteractiveGantt";
 import type { DriverShiftData, Ripresa, RipresaTrip, DriverShiftSummary, DriverShiftType } from "./types";
 import { TYPE_COLORS, TYPE_LABELS, ACTIVITY_COLORS, ACTIVITY_SHORT, ACTIVITY_LABELS, minToTime } from "./constants";
@@ -141,7 +142,7 @@ export function driverShiftsToBars(shifts: DriverShiftData[]): GanttBar[] {
         id: `${shift.driverId}__gap`, rowId: shift.driverId,
         startMin: shift.riprese[0].endMin, endMin: shift.riprese[1].startMin,
         label: "", color: "rgba(255,255,255,0.06)", style: "striped",
-        tooltip: [`Interruzione ${shift.interruption}`],
+        tooltip: [`${etichettaStacco(shift.type, shift.interruptionMin)} ${shift.interruption}`],
         locked: true,
         meta: { type: "interruption", driverId: shift.driverId },
       });
@@ -238,7 +239,7 @@ export function driverShiftsToTripBars(shifts: DriverShiftData[]): GanttBar[] { 
         id: `${shift.driverId}__gap`, rowId: shift.driverId,
         startMin: shift.riprese[0].endMin, endMin: shift.riprese[1].startMin,
         label: "", color: "rgba(255,255,255,0.06)", style: "striped",
-        tooltip: [`Interruzione ${shift.interruption}`],
+        tooltip: [`${etichettaStacco(shift.type, shift.interruptionMin)} ${shift.interruption}`],
         locked: true,
         meta: { type: "interruption", driverId: shift.driverId },
       });

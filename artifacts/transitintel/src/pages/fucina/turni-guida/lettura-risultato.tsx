@@ -8,6 +8,7 @@
  *  Vengono dalla pagina /driver-shifts; qui sono componenti che ricevono
  *  il risultato e non tengono altro stato che i filtri di lettura.
  * ═══════════════════════════════════════════════════════════════ */
+import { etichettaStacco } from "@/lib/stacco-turno";
 import React, { useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -512,9 +513,11 @@ export function ElencoTurni({ shifts, forzaTurno, sbloccaTurno }: {
                             <span className="font-mono font-medium text-foreground/90 min-w-[90px]">
                               {(shift.riprese[0]?.endTime ?? "").slice(0, 5)} → {(shift.riprese[1]?.startTime ?? "").slice(0, 5)}
                             </span>
-                            <span className="font-semibold text-amber-400">Interruzione</span>
+                            <span className="font-semibold text-amber-400">{etichettaStacco(shift.type, shift.interruptionMin)}</span>
                             <span className="text-muted-foreground">
-                              {shift.interruption} — {shift.type === "semiunico" ? "non retribuita, in residenza" : "spezzato, riposo"}
+                              {shift.interruption} — {shift.type === "semiunico" ? "non retribuita, in residenza"
+                                : shift.type === "spezzato" ? "spezzato, riposo"
+                                : shift.interruptionMin > 45 ? "a disposizione, retribuita" : "fra due riprese, retribuita"}
                             </span>
                             <span className="ml-auto text-[10px] text-muted-foreground/60">{shift.interruptionMin} min</span>
                           </div>
