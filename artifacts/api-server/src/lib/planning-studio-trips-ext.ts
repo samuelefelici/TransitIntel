@@ -22,6 +22,7 @@ import { gestoreDellaLinea, raggruppaPerGestore } from "./gestori";
 import { gestoriDalDatabase } from "./gestori-store";
 import { withVia } from "./agent-context";
 import { conContesto } from "@workspace/db/contesto";
+import { corseDallaTabella, riepilogoTabella, hms, type RigaTabella, type FermataDelPercorso, type PercorsoDelProgetto, type OrarioModello } from "./orario-da-tabella";
 import { erroreLeggibile } from "../middlewares/errori-interni";
 import { getLatestFeedId } from "../routes/gtfs-helpers";
 import { leggiParametri, calcolaAcquisizione, scriviAcquisizione, MAX_CORSE_AMBITO } from "./percorrenze-acquisizione-db";
@@ -938,6 +939,151 @@ router.post("/planning-studio/projects/:id/trips/generate", async (req, res): Pr
   await logActivity(projId, userId, "trip.generate_headway", "trip", baseTripId,
     { count: tripIds.length, headwayMin: H, from: b.from, to: b.to, applyTraffic, templateRemoved });
   res.status(201).json({ ok: true, count: tripIds.length, tripIds, templateRemoved });
+});
+
+/* ─── ORARIO DA TABELLA: corse con orari esatti, una per riga ──────────────
+ * Ricostruisce in Planning Studio un servizio che esiste solo su carta (fogli
+ * turno, un orario in Excel): ogni riga dà linea, codice del percorso,
+ * partenza e arrivo. Il percorso si sceglie per codice o per capolinea, gli
+ * orari intermedi vengono da una corsa dello stesso percorso di qualunque
+ * validità (o dalle distanze fra le fermate). Le corse nascono bollinate sui
+ * giorni-tipo indicati, senza categorie (valgono in tutte le date del giorno-
+ * tipo). simula=true: l'anteprima, senza scrivere niente.
+ *
+ * Body: { righe: [{linea, percorso, partenza, arrivo, da?, a?, codice?}],
+ *         dayTypeIds: uuid[], simula?: boolean } — al più 1000 righe, tutto o niente. */
+router.post("/planning-studio/projects/:id/trips/from-table", async (req, res): Promise<void> => {
+  const userId = getUserId(req);
+  if (!userId) { res.status(401).json({ error: "auth required" }); return; }
+  const simula = req.body?.simula === true;
+  const proj = await loadProject(req.params.id, userId, !simula);
+  if (!proj) { res.status(403).json({ error: simula ? "no access" : "no write access" }); return; }
+  const projId = req.params.id;
+  const righe: RigaTabella[] = Array.isArray(req.body?.righe) ? req.body.righe : [];
+  if (righe.length === 0 || righe.length > 1000) { res.status(400).json({ error: "righe: da 1 a 1000" }); return; }
+  const dayTypeIds: string[] = (Array.isArray(req.body?.dayTypeIds) ? req.body.dayTypeIds : [])
+    .filter((x: any) => typeof x === "string" && UUID_RE.test(x));
+  if (!simula && dayTypeIds.length === 0) { res.status(400).json({ error: "indica i giorni-tipo (dayTypeIds) delle corse" }); return; }
+
+  // linee, percorsi con le fermate, una corsa modello per percorso
+  const linee = new Map<string, string>(((await db.execute<any>(sql`
+    SELECT id, short_name FROM ps_routes WHERE project_id = ${projId}::uuid`)).rows ?? [])
+    .map((r: any) => [String(r.short_name ?? ""), String(r.id)]));
+  const vr = (await db.execute<any>(sql`
+    SELECT id, route_id, code, direction, name, headsign FROM ps_route_variants WHERE project_id = ${projId}::uuid`)).rows ?? [];
+  const fermate = (await db.execute<any>(sql`
+    SELECT vs.variant_id, vs.seq, vs.stop_id, s.name, s.lat, s.lon
+      FROM ps_variant_stops vs JOIN ps_stops s ON s.id = vs.stop_id
+      JOIN ps_route_variants v ON v.id = vs.variant_id
+     WHERE v.project_id = ${projId}::uuid
+     ORDER BY vs.variant_id, vs.seq`)).rows ?? [];
+  const perVariante = new Map<string, FermataDelPercorso[]>();
+  for (const f of fermate) {
+    const k = String(f.variant_id);
+    if (!perVariante.has(k)) perVariante.set(k, []);
+    perVariante.get(k)!.push({ stopId: String(f.stop_id), nome: String(f.name ?? ""),
+      lat: f.lat == null ? null : Number(f.lat), lon: f.lon == null ? null : Number(f.lon) });
+  }
+  const percorsi = new Map<string, PercorsoDelProgetto[]>();
+  for (const v of vr) {
+    const k = String(v.route_id);
+    if (!percorsi.has(k)) percorsi.set(k, []);
+    percorsi.get(k)!.push({ id: String(v.id), routeId: k, codice: v.code ?? null, direzione: Number(v.direction ?? 0),
+      nome: String(v.name ?? ""), headsign: v.headsign ?? null, fermate: perVariante.get(String(v.id)) ?? [] });
+  }
+  const tm = (await db.execute<any>(sql`
+    SELECT DISTINCT ON (t.variant_id) t.id, t.variant_id, t.headsign, t.service_label
+      FROM ps_trips t
+     WHERE t.project_id = ${projId}::uuid AND t.variant_id IS NOT NULL
+       AND COALESCE(t.attributes->>'prototype', 'false') <> 'true'
+       AND (SELECT count(*) FROM ps_stop_times st WHERE st.trip_id = t.id) >= 2
+     ORDER BY t.variant_id, t.created_at`)).rows ?? [];
+  const modelli = new Map<string, OrarioModello>();
+  if (tm.length > 0) {
+    const ids = `{${tm.map((t: any) => t.id).join(",")}}`;
+    const st = (await db.execute<any>(sql`
+      SELECT trip_id, stop_id, arrival_time, departure_time, pickup_type, drop_off_type, timepoint
+        FROM ps_stop_times WHERE trip_id = ANY(${ids}::uuid[]) ORDER BY trip_id, stop_seq`)).rows ?? [];
+    const perCorsa = new Map<string, OrarioModello["fermate"]>();
+    for (const x of st) {
+      const k = String(x.trip_id);
+      if (!perCorsa.has(k)) perCorsa.set(k, []);
+      perCorsa.get(k)!.push({ stopId: String(x.stop_id), arrivo: hmsToSec(x.arrival_time), partenza: hmsToSec(x.departure_time),
+        pickup: x.pickup_type, dropOff: x.drop_off_type, timepoint: x.timepoint });
+    }
+    for (const t of tm) modelli.set(String(t.variant_id), { tripId: String(t.id), variantId: String(t.variant_id),
+      fermate: perCorsa.get(String(t.id)) ?? [], headsign: t.headsign ?? null, serviceLabel: t.service_label ?? null });
+  }
+
+  const esito = corseDallaTabella(righe, linee, percorsi, modelli);
+  // i codici chiesti devono essere nuovi nel progetto e non ripetersi
+  const chiesti = esito.corse.map((c) => c.codice).filter((c): c is string => !!c);
+  const doppi = new Set(chiesti.filter((c, i) => chiesti.indexOf(c) !== i));
+  if (chiesti.length > 0) {
+    const gia = (await db.execute<any>(sql`
+      SELECT codice FROM ps_trips WHERE project_id = ${projId}::uuid AND codice = ANY(${`{${[...new Set(chiesti)].map((c) => `"${c.replace(/"/g, "")}"`).join(",")}}`}::text[])`)).rows ?? [];
+    for (const g of gia) doppi.add(String(g.codice));
+  }
+  if (doppi.size > 0) {
+    for (const c of esito.corse.filter((x) => x.codice && doppi.has(x.codice))) {
+      esito.errori.push({ riga: c.riga, linea: c.linea, percorso: c.percorso, partenza: hms(c.partenza).slice(0, 5),
+        errore: `il codice «${c.codice}» c'è già nel progetto o si ripete nella tabella` });
+    }
+    esito.corse = esito.corse.filter((x) => !(x.codice && doppi.has(x.codice)));
+  }
+  const avvisi = esito.corse.filter((c) => c.avvisi.length > 0)
+    .map((c) => ({ riga: c.riga, linea: c.linea, percorso: c.percorso, partenza: hms(c.partenza).slice(0, 5), avvisi: c.avvisi }));
+  const anteprima = {
+    righe: righe.length, daCreare: esito.corse.length, errori: esito.errori, avvisi,
+    perPercorso: riepilogoTabella(esito),
+    modelloDistanze: esito.corse.filter((c) => c.modello === "distanze").length,
+  };
+  if (simula) { res.json({ simula: true, ...anteprima }); return; }
+  if (esito.errori.length > 0) {
+    res.status(422).json({ error: `${esito.errori.length} righe non si possono creare: niente è stato scritto`, ...anteprima }); return;
+  }
+
+  const tripIds: string[] = [];
+  try {
+    await conContesto({ registro: "riepilogo" }, () => db.transaction(async (tx) => {
+      for (const c of esito.corse) {
+        const attributi = JSON.stringify({ categoriesManual: true, origine: "tabella" });
+        const ins = c.codice
+          ? await tx.execute<any>(sql`
+              INSERT INTO ps_trips (project_id, route_id, variant_id, calendar_id, headsign, direction, service_label, attributes, codice)
+              VALUES (${projId}::uuid, ${c.routeId}::uuid, ${c.variantId}::uuid, NULL, ${c.headsign}, ${c.direzione},
+                      ${c.serviceLabel}, ${attributi}::jsonb, ${c.codice})
+              RETURNING id`)
+          : await tx.execute<any>(sql`
+              INSERT INTO ps_trips (project_id, route_id, variant_id, calendar_id, headsign, direction, service_label, attributes)
+              VALUES (${projId}::uuid, ${c.routeId}::uuid, ${c.variantId}::uuid, NULL, ${c.headsign}, ${c.direzione},
+                      ${c.serviceLabel}, ${attributi}::jsonb)
+              RETURNING id`);
+        const tripId: string = ins.rows?.[0]?.id;
+        const valori = c.fermate.map((f, i) => ({ seq: i + 1, stop: f.stopId, arr: hms(f.arrivo), dep: hms(f.partenza),
+          pu: f.pickup, dof: f.dropOff, tp: f.timepoint }));
+        await tx.execute(sql`
+          INSERT INTO ps_stop_times (trip_id, stop_seq, stop_id, arrival_time, departure_time, pickup_type, drop_off_type, timepoint)
+          SELECT ${tripId}::uuid, d.seq, d.stop, d.arr, d.dep, d.pu, d.dof, d.tp
+            FROM jsonb_to_recordset(${JSON.stringify(valori)}::jsonb)
+              AS d(seq int, stop uuid, arr text, dep text, pu int, dof int, tp int)`);
+        tripIds.push(tripId);
+      }
+      const tripsLit = `{${tripIds.join(",")}}`;
+      await tx.execute(sql`
+        INSERT INTO ps_trip_day_validity (trip_id, day_type_id, is_valid, updated_at)
+        SELECT t.tid, d.dtid, true, now()
+          FROM unnest(${tripsLit}::uuid[]) AS t(tid)
+         CROSS JOIN unnest(${`{${dayTypeIds.join(",")}}`}::uuid[]) AS d(dtid)
+        ON CONFLICT (trip_id, day_type_id) DO UPDATE SET is_valid = true, updated_at = now()`);
+    }));
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message || "Creazione delle corse fallita" });
+    return;
+  }
+  await logActivity(projId, userId, "trip.from_table", "trip", null,
+    { count: tripIds.length, righe: righe.length, distanze: anteprima.modelloDistanze });
+  res.status(201).json({ ok: true, creati: tripIds.length, tripIds, ...anteprima });
 });
 
 /* ─── CATEGORIE in blocco: sostituisce le categorie del calendario aziendale
