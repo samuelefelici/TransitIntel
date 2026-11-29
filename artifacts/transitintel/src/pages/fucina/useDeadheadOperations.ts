@@ -36,11 +36,13 @@ function recomputeShiftTotals(shift: VehicleShift): VehicleShift {
   const dhEntries = trips.filter(t => t.type === "deadhead");
   const depotEntries = trips.filter(t => t.type === "depot");
   const totalServiceMin = tripEntries.reduce((s, t) => s + Math.max(0, t.arrivalMin - t.departureMin), 0);
+  // i rientri in deposito portano i km e i minuti di andata e nuova uscita
+  // (dal salvataggio di fine novembre 2026): contano nel vuoto come per il motore
   const totalDeadheadMin = dhEntries.reduce(
     (s, t) => s + (t.deadheadMin ?? Math.max(0, t.arrivalMin - t.departureMin)),
     0,
-  );
-  const totalDeadheadKm = dhEntries.reduce((s, t) => s + (t.deadheadKm ?? 0), 0);
+  ) + depotEntries.reduce((x, t) => x + (t.deadheadMin ?? 0), 0);
+  const totalDeadheadKm = [...dhEntries, ...depotEntries].reduce((s, t) => s + (t.deadheadKm ?? 0), 0);
   const startMin = trips.length ? trips[0].departureMin : shift.startMin;
   const endMin = trips.length ? trips[trips.length - 1].arrivalMin : shift.endMin;
   return {

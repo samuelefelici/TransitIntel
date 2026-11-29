@@ -4,7 +4,7 @@
  * quelle del calcolo dei turni macchina.
  */
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
-import { incassoDelPiano } from "../lib/incasso";
+import { incassoDelPiano, kmDelleTratteAVuoto } from "../lib/incasso";
 import { retiInVigore } from "../lib/reti-linee";
 import { conLeRetiDiProva, senzaReti } from "./helpers/reti-di-prova";
 
@@ -60,6 +60,20 @@ describe("incasso del piano", () => {
     expect(r.reti[0]!.corseSenzaKm).toBe(1);
     expect(r.totale.corseSenzaKm).toBe(1);
     expect(r.reti[0]!.kmLinea).toBe(10);
+  });
+
+  it("il rientro in deposito a metà giornata conta: coi suoi km, o con quelli che mancano al totale del turno", () => {
+    const rientro = (km?: number) => ({ type: "depot", ...(km != null ? { deadheadKm: km } : {}) });
+    // salvato col rientro che porta i km
+    const nuovo = incassoDelPiano([{ totalDeadheadKm: 15, trips: [vuoto(5, "out"), corsa("a", "1/4"), rientro(6), corsa("b", "1/4"), vuoto(4, "in")] }], () => 10);
+    expect(nuovo.reti[0]!.kmVuoto).toBe(15);
+    // salvato prima: il rientro senza km, la differenza col totale del turno
+    const vecchio = incassoDelPiano([{ totalDeadheadKm: 15, trips: [vuoto(5, "out"), corsa("a", "1/4"), rientro(), corsa("b", "1/4"), vuoto(4, "in")] }], () => 10);
+    expect(vecchio.reti[0]!.kmVuoto).toBe(15);
+    expect(vecchio.totale.euro).toBe(tondo2((20 + 15) * 2.6));
+    // due rientri senza km si dividono la differenza
+    const due = kmDelleTratteAVuoto({ totalDeadheadKm: 13, trips: [vuoto(3, "out"), corsa("a", "1/4"), rientro(), corsa("b", "1/4"), rientro(), corsa("c", "1/4")] });
+    expect([...due.values()]).toEqual([3, 5, 5]);
   });
 
   it("niente turni, niente incasso", () => {

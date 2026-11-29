@@ -1443,6 +1443,13 @@ def vshift_trip_to_dict(t: VShiftTrip) -> dict:
         if t.last_stop_name:
             d["lastStopName"] = t.last_stop_name
     elif t.type == "depot":
+        # Il rientro in deposito a meta' giornata (andata + nuova uscita): i suoi
+        # km e minuti stanno nel totale del turno (total_deadhead_km), quindi
+        # devono stare anche qui. Senza, chi sommava le tratte (la relazione,
+        # l'incasso, i totali ricalcolati dopo una modifica) li perdeva: su una
+        # domenica urbana 94 km a vuoto su 198.
+        d["deadheadKm"] = t.deadhead_km
+        d["deadheadMin"] = t.deadhead_min
         if t.first_stop_name:
             d["firstStopName"] = t.first_stop_name
         if t.last_stop_name:
