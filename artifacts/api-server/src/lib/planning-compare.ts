@@ -29,6 +29,9 @@ import { sql } from "drizzle-orm";
 import { haversineKm } from "./geo-utils";
 import { hubDeiNodi } from "./nodi-scambio-store";
 import { erroreLeggibile } from "../middlewares/errori-interni";
+import { metricheDelPiano, leggiPiano } from "./confronto-piani";
+import { lunghezzePercorsi } from "./km-programmati";
+import { rileggiReti } from "./reti-lettura";
 
 const router: IRouter = Router();
 const UUID_RE = /^[0-9a-f-]{36}$/i;
@@ -386,6 +389,119 @@ router.get("/planning/compare", async (req: Request, res: Response): Promise<voi
     res.json({ a, b });
   } catch (e: any) {
     console.error("[planning.compare] error:", e?.message || e);
+    erroreLeggibile(res, 500, "Errore nel calcolo del confronto");
+  }
+});
+
+/* ════════════════ Confronto a piani (fino a 4) ════════════════
+ * Un PIANO è un progetto con un turno macchina e un turno guida scelti: nella
+ * stessa tabella il servizio di oggi e più soluzioni dello stesso progetto.
+ *
+ *   GET /api/planning/piani?ps=<psId>
+ *     → i turni macchina del progetto (di tutte le sue UDP) coi turni guida
+ *   GET /api/planning/compare-piani?p=<ps>:<scenario>:<dss>&p=…   (da 2 a 4)
+ *     → { piani: [{ chiave, nome, progetto, …, planning, metriche }] }
+ */
+router.get("/planning/piani", async (req: Request, res: Response): Promise<void> => {
+  const userId = getUserId(req);
+  if (!userId) { res.status(401).json({ error: "auth required" }); return; }
+  const ps = String(req.query.ps ?? "");
+  if (!UUID_RE.test(ps)) { res.status(400).json({ error: "ps (uuid) richiesto" }); return; }
+  try {
+    const p = await loadComparableProject(ps, userId);
+    if (!p) { res.status(404).json({ error: "progetto non trovato o non accessibile" }); return; }
+    const sc = ((await db.execute(sql`
+      SELECT sps.id, sps.name, sps.created_at, sps.is_operational,
+             sps.result->'summary'->>'totalVehicles' AS vetture, u.name AS udp
+        FROM service_program_scenarios sps
+        JOIN scheduling_projects sp ON sp.id = sps.project_id
+        JOIN ps_validity_units u ON u.id = sp.validity_unit_id
+       WHERE u.project_id = ${ps}::uuid
+       ORDER BY sps.created_at DESC LIMIT 100`)) as any).rows ?? [];
+    const ids = sc.map((x: any) => x.id);
+    const tg = ids.length === 0 ? [] : ((await db.execute(sql`
+      SELECT id, name, created_at, is_operational, service_program_scenario_id AS sc,
+             result->'summary'->>'totalDriverShifts' AS turni
+        FROM driver_shift_scenarios
+       WHERE service_program_scenario_id = ANY(${`{${ids.join(",")}}`}::uuid[]) AND superseded_by IS NULL
+       ORDER BY created_at DESC`)) as any).rows ?? [];
+    res.json({
+      progetto: { id: p.id, name: p.name },
+      scenari: sc.map((x: any) => ({
+        id: x.id, name: x.name, createdAt: x.created_at, operativo: !!x.is_operational, udp: x.udp,
+        vetture: x.vetture != null ? Number(x.vetture) : null,
+        turniGuida: tg.filter((t: any) => t.sc === x.id).map((t: any) => ({
+          id: t.id, name: t.name, createdAt: t.created_at, operativo: !!t.is_operational,
+          turni: t.turni != null ? Number(t.turni) : null,
+        })),
+      })),
+    });
+  } catch (e: any) {
+    console.error("[planning.piani] error:", e?.message || e);
+    erroreLeggibile(res, 500, "Errore nella lettura dei piani del progetto");
+  }
+});
+
+router.get("/planning/compare-piani", async (req: Request, res: Response): Promise<void> => {
+  const userId = getUserId(req);
+  if (!userId) { res.status(401).json({ error: "auth required" }); return; }
+  const grezzi = ([] as unknown[]).concat(req.query.p ?? []).map(String);
+  const piani = grezzi.map(leggiPiano);
+  if (piani.length < 2 || piani.length > 4 || piani.some((x) => !x)) {
+    res.status(400).json({ error: "da 2 a 4 piani: p=<progetto>:<turni macchina>:<turni guida>" }); return;
+  }
+  try {
+    await rileggiReti().catch(() => {});
+    const progetti = new Map<string, any>();
+    const planning = new Map<string, any>();
+    const km = new Map<string, Map<string, number>>();
+    const out: any[] = [];
+    for (const piano of piani as { ps: string; scenario: string; dss: string | null }[]) {
+      if (!progetti.has(piano.ps)) {
+        const p = await loadComparableProject(piano.ps, userId);
+        if (!p) { res.status(404).json({ error: "progetto non trovato o non accessibile" }); return; }
+        progetti.set(piano.ps, p);
+        planning.set(piano.ps, p.feedId ? await computePlanning(p.feedId)
+          : { ...EMPTY_PLANNING, intermodalHubsTotal: (await hubDeiNodi()).length });
+        km.set(piano.ps, await lunghezzePercorsi(piano.ps).catch(() => new Map<string, number>()));
+      }
+      const p = progetti.get(piano.ps);
+      const sc = ((await db.execute(sql`
+        SELECT sps.id, sps.name, sps.result
+          FROM service_program_scenarios sps
+          JOIN scheduling_projects sp ON sp.id = sps.project_id
+          JOIN ps_validity_units u ON u.id = sp.validity_unit_id
+         WHERE sps.id = ${piano.scenario}::uuid AND u.project_id = ${piano.ps}::uuid`)) as any).rows?.[0];
+      if (!sc) { res.status(404).json({ error: "turni macchina non trovati nel progetto indicato" }); return; }
+      const dss = piano.dss ? ((await db.execute(sql`
+        SELECT id, name, result FROM driver_shift_scenarios
+         WHERE id = ${piano.dss}::uuid AND service_program_scenario_id = ${piano.scenario}::uuid`)) as any).rows?.[0] : null;
+      if (piano.dss && !dss) { res.status(404).json({ error: "turni guida non trovati sui turni macchina indicati" }); return; }
+      // i km di ogni corsa: dal percorso (variant_id) delle corse del progetto
+      const shifts: any[] = Array.isArray(sc.result?.shifts) ? sc.result.shifts : [];
+      const tripIds = [...new Set(shifts.flatMap((s: any) => (s?.trips ?? []).filter((t: any) => t?.type === "trip")
+        .map((t: any) => String(t?.tripId ?? ""))).filter((x: string) => UUID_RE.test(x)))];
+      const kmPerCorsa = new Map<string, number>();
+      if (tripIds.length > 0) {
+        const vr = ((await db.execute(sql`
+          SELECT id, variant_id FROM ps_trips
+           WHERE project_id = ${piano.ps}::uuid AND id = ANY(${`{${tripIds.join(",")}}`}::uuid[])`)) as any).rows ?? [];
+        const lung = km.get(piano.ps)!;
+        for (const r of vr) { const m = lung.get(String(r.variant_id)); if (m && m > 0) kmPerCorsa.set(String(r.id), m / 1000); }
+      }
+      out.push({
+        chiave: `${piano.ps}:${piano.scenario}:${piano.dss ?? ""}`,
+        nome: dss?.name ?? sc.name,
+        progetto: { id: p.id, name: p.name }, turniMacchina: { id: sc.id, name: sc.name },
+        turniGuida: dss ? { id: dss.id, name: dss.name } : null,
+        materialized: !!p.feedId, materializedAt: p.materializedAt,
+        planning: planning.get(piano.ps),
+        metriche: metricheDelPiano(sc.result, dss?.result ?? null, kmPerCorsa.size > 0 ? (id) => kmPerCorsa.get(id) ?? null : null),
+      });
+    }
+    res.json({ piani: out, generatedAt: new Date().toISOString() });
+  } catch (e: any) {
+    console.error("[planning.compare-piani] error:", e?.message || e);
     erroreLeggibile(res, 500, "Errore nel calcolo del confronto");
   }
 });
