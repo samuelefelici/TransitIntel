@@ -1419,3 +1419,18 @@ def test_testi_per_chi_legge():
     assert rb.valore_it(27.0) == "27" and rb.valore_it("6.0 / 1.5 / 0.4") == "6 / 1,5 / 0,4"
     assert rb.ora_del_giorno("25:22") == "01:22 (+1)" and rb.ora_del_giorno("7:05") == "07:05"
     assert "1 fermata" in rc.nodo_map({"name": "N", "stops": [{"name": "s", "lat": 43.6, "lon": 13.5}]}, rc.SERIES[0])
+
+
+def test_nel_foglio_ogni_cambio_compare_una_volta():
+    """I cambi con la loro lettera stanno gia' nelle note: le etichette brevi
+    (vehicleHandoverLabels) li ripetevano una seconda volta col pallino."""
+    d = _dossier()
+    turno = json.loads(json.dumps(d["final"]["crew"]["driverShifts"][0]))
+    turno["handovers"] = [{"role": "outgoing", "atMin": 520, "vehicleId": "V1", "otherDriver": "U2",
+                           "kind": "inline", "clusterName": "Piazza Cavour", "takenMin": 520, "mode": "walk",
+                           "description": "In Piazza Cavour lascia la vettura V1 al turno U2"}]
+    turno["vehicleHandoverLabels"] = ["08:40 · In Piazza Cavour lascia la vettura V1 al turno U2"]
+    html = rb.foglio_turno_guida(turno, d["meta"], {})
+    assert '<span class="richiamo">·</span>' not in html
+    turno.pop("handovers")
+    assert '<span class="richiamo">·</span>' in rb.foglio_turno_guida(turno, d["meta"], {})

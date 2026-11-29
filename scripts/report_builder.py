@@ -2455,8 +2455,11 @@ def foglio_turno_guida(turno: dict, m: dict, passaggi_per_corsa: dict,
     n_corse = sum(len(p.get("trips") or []) for p in (turno.get("riprese") or []))
     for v in (g(turno, "bdsValidation", "violations", default=[]) or []):
         note.append(("!", str(v.get("message") or v) if isinstance(v, dict) else str(v)))
-    for h in (turno.get("vehicleHandoverLabels") or []):
-        note.append(("·", str(h)))
+    # i cambi con la loro lettera li ha già messi righe_del_foglio: le etichette
+    # brevi servono solo ai turni salvati senza l'elenco dei cambi
+    if not turno.get("handovers"):
+        for h in (turno.get("vehicleHandoverLabels") or []):
+            note.append(("·", str(h)))
     giorno = str(m.get("dayType") or "").split("(")[0].strip().upper()
     tipo = TIPO_TURNO.get(str(turno.get("type") or ""), str(turno.get("type") or "")).upper()
     programma = str(m.get("scenarioName") or "")
