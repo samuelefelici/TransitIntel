@@ -115,7 +115,8 @@ export function rinominaLinea<T>(valore: T, r: Rinomina): EsitoRinomina<T> {
         if (CHIAVI_NOME.has(k) && eNome(v)) {
           if (altraLinea) esito.altreLinee++;
           else { o[k] = dopo; segna(qui); }
-        } else if (CHIAVI_NOME_LUNGO.has(k) && lungoDopo && eLungo(v)) {
+        } else if (CHIAVI_NOME_LUNGO.has(k) && lungoDopo && v !== lungoDopo && eLungo(v)) {
+          // (gli spazi dentro contano: «LINEA 12  CENTRO» con due spazi è un'etichetta diversa)
           if (altraLinea) esito.altreLinee++;
           else { o[k] = lungoDopo; segna(qui); }
         } else if (/\s/.test(v) && nominaComeParola(v, prima)) {

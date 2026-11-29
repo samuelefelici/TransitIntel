@@ -83,6 +83,14 @@ describe("rinominaLinea", () => {
     expect(rinominaLinea({ routeName: "c.d." }, { routeId: LINEA, prima: "C.D.", dopo: "CD" }).valore).toEqual({ routeName: "CD" });
   });
 
+  it("solo il nome lungo: gli spazi dentro contano, e rifatto non cambia più niente", () => {
+    const solo = { routeId: LINEA, prima: "12", dopo: "19", lungoPrima: "LINEA 19 CENTRO", lungoDopo: "LINEA 19  CENTRO" };
+    const e = rinominaLinea({ routes: [{ routeId: LINEA, routeName: "19", routeLongName: "LINEA 19 CENTRO" }] }, solo);
+    expect(e.cambi).toBe(1);
+    expect((e.valore as any).routes[0]).toEqual({ routeId: LINEA, routeName: "19", routeLongName: "LINEA 19  CENTRO" });
+    expect(rinominaLinea(e.valore, solo).cambi).toBe(0);
+  });
+
   it("niente da fare: stesso nome, valori vuoti, nomi assenti", () => {
     expect(rinominaLinea({ routeName: "12" }, { ...r, dopo: "12" }).cambi).toBe(0);
     expect(rinominaLinea(null, r)).toMatchObject({ valore: null, cambi: 0 });
