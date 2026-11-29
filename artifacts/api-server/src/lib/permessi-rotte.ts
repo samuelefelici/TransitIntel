@@ -108,6 +108,8 @@ const LETTURE_CONDIVISE: Array<[string | RegExp, Area[]]> = [
   ["/timetables/routes", ["analisi", "esercizio"]],
   // Rete e orari: confronto fra programmi; Analisi: elenco delle zone per le ipotesi di linea
   ["/planning/compare", ["analisi", "rete"]],
+  ["/planning/compare-piani", ["analisi", "rete"]],
+  ["/planning/piani", ["analisi", "rete"]],
   ["/coincidence-zones", ["turni", "rete", "analisi"]],
   // Turni: la scelta del programma e l'unità di validità nel Quadro d'esercizio
   ["/planning-studio/projects", ["rete", "turni"]],
