@@ -1002,14 +1002,15 @@ def render_crew(d: dict) -> str:
     if labels and any(counts):
         out.append(rc.lines(labels, [("viaggi in corso", counts)], "Viaggi dell'auto aziendale per ora", unit="viaggi",
                             subtitle="Consegne e ritiri di conducenti in viaggio contemporaneamente (picco entro l'ora); il picco di AUTO impegnate è il valore riportato in testa al capitolo."))
-    out.append("<h3>6.3 Verifiche normative</h3>")
+    out.append(render_cambi(d))
+    out.append("<h3>6.4 Verifiche normative</h3>")
     if st["violations"]:
         out.append(table(["Violazione", "n."], [(k, v) for k, v in st["violationMsgs"].most_common()], numeric_from=1))
     else:
         out.append(para('<span class="ok">Nessuna violazione delle regole di struttura.</span>'))
     if st["warnings"]:
         out.append(table(["Avviso (non bloccante)", "n."], [(k, v) for k, v in st["warningMsgs"].most_common()], numeric_from=1))
-    out.append("<h3>6.4 Elenco dei turni</h3>")
+    out.append("<h3>6.5 Elenco dei turni</h3>")
     rows = []
     for x in sorted(ds, key=lambda x: (DUTY_TYPE_ORDER.index(x.get("type")) if x.get("type") in DUTY_TYPE_ORDER else 9, x.get("driverId") or "")):
         pieces = x.get("riprese") or []
@@ -1022,6 +1023,122 @@ def render_crew(d: dict) -> str:
                      f'{x.get("interruptionMin")}′' if x.get("interruptionMin") else "–", fmt_n(x.get("cambiCount") or 0),
                      fmt_eur(x.get("costEuro"), 0), ("✗ " + str(viol)) if viol else "✓", desc))
     out.append(table(["Turno", "Tipo", "Nastro", "Lavoro", "Interr.", "Cambi", "Costo", "Norma", "Pezzi (vettura, orario, linee)"], rows, numeric_from=2))
+    return "".join(out)
+
+
+_ARRIVO = {"car": "auto aziendale", "walk": "a piedi"}
+
+
+def cambi_del_piano(d: dict) -> list[dict]:
+    """I cambi della vettura fra due turni guida (final.crew.handovers), in
+    ordine di ora e numerati: il numero e' quello dello schema."""
+    out = []
+    for h in g(d, "final", "crew", "handovers", default=[]) or []:
+        if not isinstance(h, dict) or h.get("atMin") is None:
+            continue
+        at = int(h.get("atMin") or 0)
+        presa = int(h["takenMin"]) if h.get("takenMin") is not None else at
+        out.append({"vettura": str(h.get("vehicleId") or "?"), "at": at, "presa": max(at, presa),
+                    "luogo": h.get("clusterName") or h.get("atStop") or "–",
+                    "lascia": h.get("outgoingDriver") or "–", "prende": h.get("incomingDriver") or "–",
+                    "deposito": h.get("kind") == "depot",
+                    "arriva": _ARRIVO.get(h.get("incomingMode") or "", "–"),
+                    "riparte": _ARRIVO.get(h.get("outgoingMode") or "", "–"),
+                    "ferma": int(h.get("unattendedMin") or 0)})
+    out.sort(key=lambda c: (c["at"], c["vettura"]))
+    for i, c in enumerate(out, 1):
+        c["n"] = i
+    return out
+
+
+def righe_schema_cambi(d: dict) -> list[dict]:
+    """Una riga per vettura: il turno macchina sullo sfondo e, sopra, i tratti
+    di ogni turno guida che la porta (dalle riprese: corse consecutive sulla
+    stessa vettura fanno un tratto solo)."""
+    vs = g(d, "final", "vsp", "vehicleShifts", default=[]) or []
+    ds = g(d, "final", "crew", "driverShifts", default=[]) or []
+    tratti: dict[str, list[dict]] = defaultdict(list)
+    for duty in ds:
+        codice = duty.get("driverId") or "?"
+        for pc in duty.get("riprese") or []:
+            base = (pc.get("vehicleIds") or [None])[0]
+            corrente = None
+            for t in pc.get("trips") or []:
+                if t.get("departureMin") is None or t.get("arrivalMin") is None:
+                    continue
+                v = str(t.get("vehicleId") or base or "?")
+                a, b = int(t["departureMin"]), int(t["arrivalMin"])
+                if corrente and corrente["vettura"] == v:
+                    corrente["end"] = max(corrente["end"], b)
+                else:
+                    corrente = {"vettura": v, "start": a, "end": b, "duty": codice}
+                    tratti[v].append(corrente)
+    for v, lista in tratti.items():
+        for sg in lista:
+            sg["text"] = f'{sg["duty"]} sulla vettura {v}: {hm(sg["start"])}–{hm(sg["end"])}'
+    ordine = [str(v.get("vehicleId")) for v in vs if v.get("vehicleId") is not None]
+    ordine += sorted(k for k in tratti if k not in ordine)
+    turno = {str(v.get("vehicleId")): v for v in vs}
+    righe = []
+    for v in ordine:
+        sh = turno.get(v) or {}
+        span = ((int(sh["startMin"]), int(sh["endMin"]))
+                if sh.get("startMin") is not None and sh.get("endMin") is not None else None)
+        righe.append({"label": v, "span": span, "segments": tratti.get(v, [])})
+    return righe
+
+
+def render_cambi(d: dict) -> str:
+    """6.3 Cambi in linea: dove e quando una vettura passa da un conducente
+    all'altro, come arriva chi prende e come riparte chi lascia, e quanto la
+    vettura resta ferma senza nessuno. Lo schema li mette sulla giornata di
+    ogni vettura; la tabella li elenca col numero dello schema."""
+    out = ["<h3>6.3 Cambi in linea</h3>"]
+    crew = g(d, "final", "crew", default=None)
+    if not isinstance(crew, dict) or "handovers" not in crew:
+        out.append(para("<i>Il dossier non porta i cambi in linea: lo schema non si può disegnare.</i>"))
+        return "".join(out)
+    cambi = cambi_del_piano(d)
+    if not cambi:
+        out.append(para("Nessun cambio: ogni vettura resta allo stesso conducente per tutta la ripresa."))
+        return "".join(out)
+    in_linea = [c for c in cambi if not c["deposito"]]
+    in_dep = [c for c in cambi if c["deposito"]]
+    fermi = [c for c in cambi if c["ferma"] > 0]
+    piedi = sum(1 for c in in_linea if c["arriva"] == "a piedi")
+    testo = (f'Il piano ha <b>{len(cambi)} cambi</b>: {len(in_linea)} in linea e {len(in_dep)} in deposito. '
+             f'Nei cambi in linea chi prende la vettura arriva a piedi {piedi} volte e con l\'auto aziendale {len(in_linea) - piedi}.')
+    if fermi:
+        testo += (f' In {len(fermi)} cambi la vettura resta ferma senza conducente, al massimo '
+                  f'{max(c["ferma"] for c in fermi)}′.')
+    else:
+        testo += " In nessun cambio la vettura resta senza conducente: chi prende arriva prima che l\'altro scenda."
+    out.append(para(testo))
+    per_luogo: dict[str, Counter] = defaultdict(Counter)
+    for c in cambi:
+        k = per_luogo[c["luogo"]]
+        k["deposito" if c["deposito"] else "linea"] += 1
+        if not c["deposito"]:
+            k["piedi" if c["arriva"] == "a piedi" else "auto"] += 1
+        k["ferma"] = max(k["ferma"], c["ferma"])
+    righe_luogo = sorted(per_luogo.items(), key=lambda kv: (-(kv[1]["linea"] + kv[1]["deposito"]), kv[0]))
+    out.append(table(["Luogo", "In linea", "In deposito", "Arriva a piedi", "Arriva in auto", "Vettura ferma (max)"],
+                     [(lg, k["linea"], k["deposito"], k["piedi"], k["auto"], f'{k["ferma"]}′' if k["ferma"] else "–")
+                      for lg, k in righe_luogo], numeric_from=1))
+    markers = [{"row": c["vettura"], "at": c["at"], "until": c["presa"] if c["ferma"] > 0 else None, "n": c["n"],
+                "depot": c["deposito"],
+                "text": f'{c["n"]}. {hm(c["at"])} {c["luogo"]}: {c["lascia"]} → {c["prende"]}'} for c in cambi]
+    out.append(rc.schema_cambi(righe_schema_cambi(d), markers, "Schema dei cambi in linea",
+                               subtitle="Ogni riga è una vettura nella giornata: i tratti colorati sono i turni guida che la portano, "
+                                        "col loro codice; i segni numerati i cambi, che la tabella sotto racconta uno per uno."))
+    out.append(table(["N.", "Ora", "Vettura", "Luogo", "Lascia", "Prende", "Chi prende arriva", "Chi lascia riparte", "Vettura ferma"],
+                     [(c["n"], hm(c["at"]), c["vettura"],
+                       str(c["luogo"]) if (not c["deposito"] or "deposito" in str(c["luogo"]).lower())
+                       else f'deposito · {c["luogo"]}',
+                       c["lascia"], c["prende"], "in deposito" if c["deposito"] else c["arriva"],
+                       "in deposito" if c["deposito"] else c["riparte"],
+                       f'{c["ferma"]}′ ({hm(c["at"])}–{hm(c["presa"])})' if c["ferma"] else "–") for c in cambi],
+                     numeric_from=9))
     return "".join(out)
 
 

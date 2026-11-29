@@ -379,6 +379,80 @@ def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900
     return figure(title, "".join(out), subtitle=subtitle, legend=legend, table=tbl, note=note)
 
 
+def schema_cambi(rows: Sequence[dict], markers: Sequence[dict], title: str, subtitle: str = "",
+                 width: int = 940, row_h: int = 16, label_w: int = 70, note: str = "") -> str:
+    """LO SCHEMA DEI CAMBI IN LINEA: una riga per vettura sulla giornata.
+
+    rows:    [{label, span: (inizio, fine) | None, segments: [{start, end, duty, text}]}]
+             span e' il turno macchina (fondo grigio chiaro), ogni segmento un
+             turno guida sulla vettura, col suo codice.
+    markers: [{row, at, until, n, depot, text}] i cambi: un segno numerato
+             all'ora del cambio (cerchio in linea, quadrato in deposito) e, se la
+             vettura resta senza conducente, il tratteggio fino alla presa.
+
+    I colori dei turni si alternano lungo la riga, cosi' due turni contigui
+    sulla stessa vettura non hanno mai lo stesso colore: chi e' chi lo dice il
+    codice scritto sul tratto (e la tabella)."""
+    if not rows:
+        return ""
+    tempi = [x for r in rows for sg in r.get("segments", []) for x in (sg["start"], sg["end"])]
+    tempi += [x for r in rows if r.get("span") for x in r["span"]]
+    if not tempi:
+        return ""
+    t0, t1 = (min(tempi) // 60) * 60, (max(tempi) // 60 + 1) * 60
+    span = max(60, t1 - t0)
+    top, bottom, gap = 30, 10, 10
+    height = top + len(rows) * (row_h + gap) + bottom
+    px, pw = label_w, width - label_w - 12
+    X = lambda t: px + pw * (t - t0) / span  # noqa: E731
+    out = [f'<svg class="chart" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="{esc(title)}">',
+           '<defs><pattern id="incustodito" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
+           f'<rect width="2" height="5" fill="{STATUS["critical"]}" opacity="0.55"/></pattern></defs>']
+    hstep = 60 if span <= 12 * 60 else 120
+    t = t0
+    while t <= t1:
+        out.append(f'<line x1="{X(t):.1f}" y1="{top - 4}" x2="{X(t):.1f}" y2="{height - bottom}" stroke="{GRID}" stroke-width="1"/>')
+        out.append(f'<text x="{X(t):.1f}" y="{top - 16}" font-size="10" fill="{MUTED}" text-anchor="middle" font-family=\'{FONT}\'>{hm(t)}</text>')
+        t += hstep
+    riga_y = {}
+    for i, r in enumerate(rows):
+        y = top + i * (row_h + gap)
+        riga_y[r.get("label")] = y
+        out.append(f'<text x="{px - 8}" y="{y + row_h - 4}" font-size="11" fill="{INK}" text-anchor="end" font-family=\'{FONT}\'>{esc(r.get("label", ""))}</text>')
+        if r.get("span"):
+            a, b = r["span"]
+            out.append(f'<rect x="{X(a):.1f}" y="{y + 3}" width="{max(0.0, X(b) - X(a)):.1f}" height="{row_h - 6}" rx="2" fill="{GRID}"/>')
+        for k, sg in enumerate(sorted(r.get("segments", []), key=lambda z: z["start"])):
+            x0, x1 = X(sg["start"]), X(sg["end"])
+            w = max(0.0, x1 - x0 - 1)
+            col = SERIES[k % len(SERIES)]
+            out.append(f'<rect x="{x0:.1f}" y="{y}" width="{w:.1f}" height="{row_h}" rx="2" fill="{col}"><title>{esc(sg.get("text") or sg.get("duty"))}</title></rect>')
+            if sg.get("duty") and w > 30:
+                out.append(f'<text x="{x0 + w / 2:.1f}" y="{y + row_h - 4}" font-size="9" fill="#ffffff" text-anchor="middle" font-family=\'{FONT}\'>{esc(sg["duty"])}</text>')
+    for m in markers:
+        y = riga_y.get(m.get("row"))
+        if y is None:
+            continue
+        x = X(m["at"])
+        if m.get("until") and m["until"] > m["at"]:
+            out.append(f'<rect x="{x:.1f}" y="{y}" width="{max(1.0, X(m["until"]) - x):.1f}" height="{row_h}" fill="url(#incustodito)"><title>vettura ferma senza conducente {hm(m["at"])}–{hm(m["until"])}</title></rect>')
+        out.append(f'<line x1="{x:.1f}" y1="{y - 3}" x2="{x:.1f}" y2="{y + row_h + 2}" stroke="{INK}" stroke-width="1.5"/>')
+        cy = y - 7
+        if m.get("depot"):
+            out.append(f'<rect x="{x - 6:.1f}" y="{cy - 6:.1f}" width="12" height="12" fill="{SURFACE}" stroke="{INK}" stroke-width="1"><title>{esc(m.get("text", ""))}</title></rect>')
+        else:
+            out.append(f'<circle cx="{x:.1f}" cy="{cy:.1f}" r="6.5" fill="{SURFACE}" stroke="{INK}" stroke-width="1"><title>{esc(m.get("text", ""))}</title></circle>')
+        out.append(f'<text x="{x:.1f}" y="{cy + 3:.1f}" font-size="8" fill="{INK}" text-anchor="middle" font-family=\'{FONT}\'>{m.get("n", "")}</text>')
+    out.append("</svg>")
+    legend = ('<div class="legend"><span class="lg"><i style="background:' + SERIES[0] + '"></i>un turno guida sulla vettura (col suo codice)</span>'
+              '<span class="lg"><i style="background:' + GRID + '"></i>turno macchina: fuorilinea, soste e rientri</span>'
+              '<span class="lg">○ cambio in linea · □ cambio in deposito (numero = riga della tabella)</span>'
+              '<span class="lg"><i style="background:' + STATUS["critical"] + ';opacity:.55"></i>vettura ferma senza conducente</span></div>')
+    trows = [(m.get("n", ""), m.get("row", ""), hm(m["at"]), m.get("text", "")) for m in markers]
+    tbl = _table(["N.", "Vettura", "Ora", "Cambio"], trows, caption="I cambi dello schema", numeric_from=2)
+    return figure(title, "".join(out), subtitle=subtitle, legend=legend, table=tbl, note=note)
+
+
 # ── Mappa di rete (proiezione equirettangolare, una tinta per linea in ordine fisso) ──
 # ═══════════════════════════════════════════════════════════════
 #  SFONDO CARTOGRAFICO
