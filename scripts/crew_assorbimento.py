@@ -64,6 +64,18 @@ from typing import Any
 QUOTA_DEL_TEMPO = 0.2
 SECONDI_MIN = 1.0
 SECONDI_MAX = 60.0
+# Con i vincoli globali dell'operatore (es. «niente semiunici né spezzati»)
+# il CP-SAT lavora su tagli fatti senza conoscerli e resta lontano: è questa
+# fase che ricompone i turni, quindi ha più tempo (prova reale, una domenica
+# su 23 vetture: 41 turni dal CP-SAT, 33 dopo l'assorbimento).
+QUOTA_DEL_TEMPO_VINCOLI = 0.4
+SECONDI_MAX_VINCOLI = 180.0
+# RIPARTENZE: una ricottura si ferma da sola dopo MOSSE_SENZA_MIGLIORAMENTO,
+# spesso a una frazione del suo tempo e ancora calda (prova reale: 13 secondi
+# su 48). Il tempo della fase si divide in più ricotture da semi diversi,
+# ognuna col suo tempo perché si raffreddi tutta; vince la migliore.
+SECONDI_PER_RICOTTURA = 15.0
+MAX_RICOTTURE = 8
 # La ricerca si ferma prima se per tante mosse di fila non migliora
 MOSSE_SENZA_MIGLIORAMENTO = 400_000
 # Soluzioni migliori tenute da parte: se la migliore non passa i controlli
@@ -98,6 +110,12 @@ SEME = 7
 EPS = 0.01
 
 
+def ha_vincoli_globali(config: dict) -> bool:
+    """L'operatore ha messo vincoli globali di soluzione (bds.vincoliGlobali)?"""
+    vg = (((config or {}).get("bds") or {}).get("vincoliGlobali"))
+    return isinstance(vg, list) and any(isinstance(v, dict) for v in vg)
+
+
 def secondi_della_fase(config: dict, rimasto: float) -> float:
     """Secondi riservati alla fase (0 = spenta). config["assorbimento"]:
     {"attivo": bool (default vero), "secondi": numero}. Mai più di metà del
@@ -110,6 +128,8 @@ def secondi_della_fase(config: dict, rimasto: float) -> float:
             sec = float(cfg["secondi"])
         except (TypeError, ValueError):
             sec = 0.0
+    elif ha_vincoli_globali(config):
+        sec = min(SECONDI_MAX_VINCOLI, QUOTA_DEL_TEMPO_VINCOLI * rimasto)
     else:
         sec = min(SECONDI_MAX, QUOTA_DEL_TEMPO * rimasto)
     sec = max(0.0, min(sec, rimasto / 2.0))
@@ -478,7 +498,7 @@ class _Assorbitore:
 
         cur = costo_ricerca(val)
         best = (cur, [list(d) for d in sol])
-        storia: list[list[list[int]]] = []   # i migliori via via, per l'accettazione finale
+        storia: list[tuple[float, list[list[int]]]] = []   # (costo, soluzione): i migliori via via
         t0 = time.monotonic()
         durata = max(0.001, scadenza - t0)
         T0 = TEMPERATURA * self.peso_turno
@@ -501,8 +521,10 @@ class _Assorbitore:
             if n < 2:
                 break
             if rng.random() < P_ELIMINA:
-                # uno dei turni più corti prova a sparire
+                # uno dei turni più corti prova a sparire; un turno non valido
+                # del solver (un pezzo troppo lungo) ci prova sempre, anche lungo
                 corti = sorted(range(n), key=lambda k: val[k][0].work_min)[:CANDIDATI_ELIMINA]
+                corti += [k for k in range(n) if val[k][0].duty_type == "invalido" and k not in corti]
                 ris = self.elimina(sol, val, rng.choice(corti))
                 if ris is None:
                     continue
@@ -516,7 +538,7 @@ class _Assorbitore:
                 acc += 1
                 if cur < best[0] - EPS:
                     best = (cur, [list(d) for d in sol])
-                    storia.append(best[1])
+                    storia.append(best)
                     it_best = it
                 continue
             a = rng.randrange(n)
@@ -555,11 +577,41 @@ class _Assorbitore:
             acc += 1
             if cur < best[0] - EPS:
                 best = (cur, [list(d) for d in sol])
-                storia.append(best[1])
+                storia.append(best)
                 it_best = it
         # dal migliore indietro: l'accettazione finale prende il primo che passa tutto
-        candidati = list(reversed(storia[-MAX_CANDIDATI:]))
-        return candidati, {"iterazioni": it, "mosseAccettate": acc, "limiteAuto": limite_auto}
+        ultimi = list(reversed(storia[-MAX_CANDIDATI:]))
+        return [d for _, d in ultimi], {"iterazioni": it, "mosseAccettate": acc, "limiteAuto": limite_auto,
+                                        "costo": best[0], "costi": [c for c, _ in ultimi]}
+
+
+def _ricotture(ass: "_Assorbitore", scadenza: float, stop: Any, seme: int,
+               max_iterazioni: int | None) -> tuple[list[list[list[int]]], dict]:
+    """Più ricotture da semi diversi nel tempo della fase, ognuna col suo
+    tempo (così si raffredda tutta): i candidati di tutte, dal costo di
+    ricerca più basso. Con max_iterazioni (prove deterministiche) una sola."""
+    ora = time.monotonic()
+    n = 1 if max_iterazioni is not None else max(
+        1, min(MAX_RICOTTURE, int((scadenza - ora) // SECONDI_PER_RICOTTURA)))
+    giri: list[tuple[float, list, dict]] = []
+    for k in range(n):
+        ora = time.monotonic()
+        if k > 0 and (scadenza - ora < SECONDI_MIN or (stop is not None and stop.is_set())):
+            break
+        fine = ora + (scadenza - ora) / (n - k)
+        cand, st = ass.cerca(fine, stop, seme + k, max_iterazioni)
+        if not cand and st.get("motivo"):
+            return [], st                       # soluzione del solver non ricostruibile
+        giri.append((float(st.get("costo", math.inf)), cand, st))
+    coppie = [(c, d) for _, cand, st in giri for c, d in zip(st.get("costi") or [], cand)]
+    coppie.sort(key=lambda x: x[0])
+    stats = {"iterazioni": sum(st.get("iterazioni", 0) for _, _, st in giri),
+             "mosseAccettate": sum(st.get("mosseAccettate", 0) for _, _, st in giri),
+             "limiteAuto": giri[0][2].get("limiteAuto") if giri else None,
+             "ricotture": len(giri)}
+    if len(giri) > 1:
+        stats["ricotturaMigliore"] = min(range(len(giri)), key=lambda i: giri[i][0]) + 1
+    return [d for _, d in coppie], stats
 
 
 def assorbi(duties: list, blocks: list, config: dict, clusters: list, bds: Any,
@@ -576,20 +628,27 @@ def assorbi(duties: list, blocks: list, config: dict, clusters: list, bds: Any,
         return duties, info
     ass = _Assorbitore(v4, duties, blocks, config, clusters, bds)
     info["atomi"] = len(ass.atomi)
-    candidati_ids, stats = ass.cerca(scadenza, stop, seme, max_iterazioni)
+    candidati_ids, stats = _ricotture(ass, scadenza, stop, seme, max_iterazioni)
     info.update(stats)
     score_prima = v4._score_solution(duties, ass.rates, bds, clusters)
     info.update(scorePrima=round(score_prima, 1))
     prima = _controlli(v4, duties, bds, clusters)
+    # Prima i candidati con meno turni fuori dai vincoli globali, poi l'ordine
+    # della ricerca: il vincolo dell'operatore viene prima del costo, come nel
+    # CP-SAT. Un candidato passa se toglie turni vietati o, a pari vincoli,
+    # se lo score scende; e mai se peggiora una regola.
+    valutati = []
+    for ids in candidati_ids:
+        nuovi = [ass.valuta(tuple(d)) for d in ids]
+        if all(nuovi):
+            cand = [v[0] for v in nuovi]
+            valutati.append((sforo_vincoli_globali(v4, cand), cand))
+    valutati.sort(key=lambda x: x[0])      # stabile: a pari sforo resta l'ordine della ricerca
     motivi: list[str] = []
     scelta = None
-    for k, ids in enumerate(candidati_ids):
-        nuovi = [ass.valuta(tuple(d)) for d in ids]
-        if not all(nuovi):
-            continue
-        cand = [v[0] for v in nuovi]
+    for k, (sforo, cand) in enumerate(valutati):
         score = v4._score_solution(cand, ass.rates, bds, clusters)
-        if score >= score_prima - EPS:
+        if sforo >= prima["vincoli"] and score >= score_prima - EPS:
             motivi.append("nessun miglioramento")
             continue
         motivo = _peggiora(_controlli(v4, cand, bds, clusters), prima)

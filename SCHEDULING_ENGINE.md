@@ -309,8 +309,10 @@ Suddividere ogni **turno macchina** (vehicle block) in segmenti che possano esse
 │   ELIMINA un turno corto distribuendone i pezzi. Stesse funzioni    │
 │   del solver (single/pair_nastro_work, _feasible_pair,              │
 │   classify_duty, validate_duty_bds, compute_duty_cost_v4).          │
-│   Tempo: 20% del budget (max 60s), tolto al CP-SAT. Cambia la       │
-│   soluzione solo se lo score scende e nessuna regola peggiora.      │
+│   Tempo: 20% del budget (max 60s; con vincoli globali 40%, max      │
+│   180s), tolto al CP-SAT, diviso in più ricotture da semi diversi.  │
+│   Cambia la soluzione se toglie turni vietati dai vincoli globali   │
+│   o, a pari vincoli, se lo score scende; mai se una regola peggiora.│
 └─────────────────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -347,7 +349,27 @@ il tetto delle auto aziendali.
 
 - `config.assorbimento.attivo` (default `true`): `false` la spegne.
 - `config.assorbimento.secondi`: tempo della fase; senza, il 20% del tempo
-  del calcolo, al massimo 60 s, mai più di metà. Sotto il secondo non parte.
+  del calcolo, al massimo 60 s (con vincoli globali in `bds.vincoliGlobali`
+  il 40%, al massimo 180 s), mai più di metà. Sotto il secondo non parte.
+- Il tempo va a più ricotture da semi diversi (una ogni 15 s, al massimo 8),
+  ognuna col suo tempo perché si raffreddi tutta: una sola si fermava da
+  sola dopo pochi secondi, ancora calda.
+- I vincoli globali dell'operatore vengono prima del costo: fra i candidati
+  passano prima quelli con meno turni vietati, e un candidato che ne toglie
+  passa anche se lo score non scende.
+
+### 🧩 «Solo interi»: niente semiunici né spezzati
+
+Quando i vincoli globali vietano semiunici e spezzati (numerico con
+massimo 0), la gara delle segmentazioni non fa correre i pezzi per
+accoppiarsi in quei tipi ma una segmentazione **a pezzi da intero**
+(`interi ≤400'`: il nastro dell'intero al netto di pre-turno e del
+trasferimento più lungo). Ritaglia anche i bus che la storica divide già in
+quei pezzi, aggiunge un pezzo se uno resta troppo lungo e, dove le corse non
+si dividono fra una e l'altra, lascia i tagli della storica. Fra le
+segmentazioni vince prima quella con meno turni vietati, poi lo score.
+Sulla domenica di Ancona (15 vetture, 337 corse) i turni passano da 30
+interi e 2 semiunici a 32 interi.
 - Il resoconto è in `optimizationAnalysis.assorbimento` (turni prima e dopo,
   score, mosse provate, auto aziendali, motivo se non ha cambiato niente).
 - Gli orari non si toccano: gli spostamenti di corsa restano alla sonda.
