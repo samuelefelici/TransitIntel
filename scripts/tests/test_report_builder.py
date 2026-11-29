@@ -224,7 +224,7 @@ def test_il_capitolo_sette_dichiara_le_regole_dingaggio():
     html = rb.render_ciclo(d)
     assert "regole d'ingaggio" in html
     assert "50 %" in html                      # passo 0.5
-    assert "il giro migliore fin qui" in html  # ancora best
+    assert "si misura <b>sul giro migliore fin qui" in html  # ancora best
     assert "catene del piano migliore" in html # seme acceso
     assert "calcolo di controllo" in html      # controllo acceso
 
@@ -471,7 +471,8 @@ def test_sotto_la_mappa_c_e_la_copertura_non_l_elenco_delle_fermate():
     assert "Popolazione raggiunta" in html and "12.450" in html
     assert "38" in html and "sezioni di censimento" in html
     assert "Poli attrattori serviti" in html and "214" in html
-    assert "Pharmacy" in html and "School" in html and "Supermarket" in html
+    # le categorie dei dati si leggono in italiano quando le conosciamo
+    assert "Pharmacy" in html and "scuole" in html and "Supermarket" in html
     # l'elenco numerato delle fermate non c'e' piu'
     assert "N." not in html
 
@@ -614,10 +615,10 @@ def test_le_categorie_si_disegnano_con_forme_distinte():
     colore da solo non basta."""
     html = rc.categorie_poi([("Pharmacy", 12), ("School", 9), ("Supermarket", 4)], "Poli")
     assert "<svg" in html
-    assert "Pharmacy" in html and "School" in html
+    assert "Pharmacy" in html and "scuole" in html
     # croce (path), triangolo (path) e quadrato (rect): forme diverse
     assert html.count("<path") >= 2 and "<rect" in html
-    assert "sanita" in html and "istruzione" in html      # la legenda delle famiglie
+    assert "sanità" in html and "istruzione" in html      # la legenda delle famiglie
     assert rc.categorie_poi([], "vuoto") == ""
 
 
@@ -1373,3 +1374,48 @@ def test_piccole_cose_del_documento():
     # le manopole dicono da dove vengono
     d["final"]["params"]["provenance"]["crewConfig"] = "turni guida"
     assert "Manopole impostate (quelle con cui sono stati calcolati i turni guida del documento)" in rb.render_method(d)
+
+
+# ── Seconda rilettura: cambi dai turni, copertura parziale, testi ────────────
+def test_i_cambi_si_ricostruiscono_dai_turni():
+    """Il server consegnava i turni guida senza l'elenco dei cambi: i turni
+    salvati cosi' li portano solo dentro ogni turno, e la relazione diceva
+    «nessun cambio». Da li' si ricostruiscono, uno per coppia di turni."""
+    d = _dossier()
+    d["final"]["crew"]["handovers"] = []
+    d["final"]["crew"]["summary"]["totalCambi"] = 1
+    duties = d["final"]["crew"]["driverShifts"]
+    duties[0]["handovers"] = [{"role": "outgoing", "otherDriver": "U2", "vehicleId": "V1", "atMin": 700, "takenMin": 705,
+                               "clusterName": "Piazza Cavour", "kind": "inline", "mode": "car", "unattendedMin": 5}]
+    duties[1]["handovers"] = [{"role": "incoming", "otherDriver": "U1", "vehicleId": "V1", "atMin": 700, "takenMin": 705,
+                               "clusterName": "Piazza Cavour", "kind": "inline", "mode": "walk", "unattendedMin": 5}]
+    hs = rb.handovers_del_piano(d)
+    assert len(hs) == 1 and hs[0]["outgoingDriver"] == "U1" and hs[0]["incomingDriver"] == "U2"
+    assert hs[0]["outgoingMode"] == "car" and hs[0]["incomingMode"] == "walk"
+    html = rb.render_crew(d)
+    assert "Nessun cambio" not in html and "1 cambi</b>: 1 in linea e 0 in deposito" in html
+    # elenco vuoto, turni senza i loro cambi, ma il riepilogo ne conta: non si sa
+    for x in duties:
+        x.pop("handovers")
+    assert rb.handovers_del_piano(d) is None
+    assert "Il dossier non porta i cambi in linea" in rb.render_crew(d)
+    assert rb._tile_cambi(d, rb.crew_stats(duties), d["final"]["crew"]["summary"])[1] == "1"
+
+
+def test_la_copertura_parziale_si_dichiara():
+    p = {"stops": [{"name": "a"}, {"name": "b"}, {"name": "c"}], "fermateConIsocrona": 1,
+         "copertura": {"abitanti": 1000, "sezioni": 4, "poi": 2, "categorie": [{"nome": "school", "n": 2}]}}
+    html = rb.render_copertura(p)
+    assert "Popolazione raggiunta (parziale)" in html and "parziale: 1 fermate su 3" in html
+    p["fermateConIsocrona"] = 3
+    assert "(parziale)" not in rb.render_copertura(p)
+
+
+def test_testi_per_chi_legge():
+    assert rb.nome_azione("trip.shift") == "corse spostate" and rb.nome_azione("x.y") == "x.y"
+    lunga = ("parola " * 80).strip()
+    assert rb._nota_intera(lunga).endswith(" …") and "parol …" not in rb._nota_intera(lunga)
+    assert rb._nota_intera("breve") == "breve"
+    assert rb.valore_it(27.0) == "27" and rb.valore_it("6.0 / 1.5 / 0.4") == "6 / 1,5 / 0,4"
+    assert rb.ora_del_giorno("25:22") == "01:22 (+1)" and rb.ora_del_giorno("7:05") == "07:05"
+    assert "1 fermata" in rc.nodo_map({"name": "N", "stops": [{"name": "s", "lat": 43.6, "lon": 13.5}]}, rc.SERIES[0])

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 import sys
 import traceback
 from collections import Counter, defaultdict
@@ -494,6 +495,17 @@ def render_summary(d: dict) -> str:
     return "".join(out)
 
 
+def ora_del_giorno(x) -> str:
+    """Un orario di servizio oltre la mezzanotte (25:22 nel GTFS) come si legge:
+    01:22 (+1)."""
+    t = str(x or "").strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})", t)
+    if not m:
+        return t or "–"
+    h = int(m.group(1))
+    return f"{h - 24:02d}:{m.group(2)} (+1)" if h >= 24 else f"{h:02d}:{m.group(2)}"
+
+
 def render_network(d: dict) -> str:
     net = d.get("network") or {}
     lines = net.get("lines") or []
@@ -509,7 +521,7 @@ def render_network(d: dict) -> str:
     rows = []
     for l in sorted(lines, key=lambda x: -(x.get("trips") or 0)):
         rows.append((l.get("name"), l.get("variants") or "–", fmt_n(l.get("trips") or 0), fmt_n(l.get("km") or 0, 1),
-                     l.get("firstDep") or "–", l.get("lastDep") or "–", l.get("headway") or "–", l.get("vehicleType") or "–",
+                     ora_del_giorno(l.get("firstDep")), ora_del_giorno(l.get("lastDep")), l.get("headway") or "–", l.get("vehicleType") or "–",
                      f'±{l["flexMin"]}′' if l.get("flexMin") else "–"))
     tot_trips = sum(l.get("trips") or 0 for l in lines)
     tot_km = sum(l.get("km") or 0 for l in lines)
@@ -687,7 +699,13 @@ def render_percorsi(net: dict) -> str:
                  f'camminando sulle strade vere e non in linea d\'aria. '
                  f'Vale per tutte le mappe che seguono.')
         coperte, tetto = cop.get("fermateCoperte") or 0, cop.get("tetto") or 0
-        if tetto and coperte >= tetto:
+        parziali = [p_ for p_ in perc if _copertura_parziale(p_)]
+        if parziali:
+            testo += (f' <b>Su {fmt_n(len(parziali))} percorsi l\'area è calcolata solo per una parte delle '
+                      f'fermate</b>: popolazione e poli di quei percorsi sono parziali, e la loro scheda lo dice. '
+                      f'Ogni relazione calcola al massimo {fmt_n(tetto)} aree nuove; quelle già in archivio si '
+                      f'riusano, quindi la prossima completa le mancanti.')
+        elif tetto and coperte >= tetto and not any(p_.get("fermateConIsocrona") is not None for p_ in perc):
             testo += (f' Il calcolo si ferma a {fmt_n(tetto)} fermate nuove per relazione: le altre '
                       f'entreranno alla prossima generazione, quando queste saranno gi\u00e0 in archivio.')
         out.append(para(testo))
@@ -710,6 +728,14 @@ def render_percorsi(net: dict) -> str:
     return "".join(out)
 
 
+def _copertura_parziale(perc: dict) -> bool:
+    """La copertura di un percorso e' parziale quando non tutte le sue fermate
+    hanno l'area a piedi (il tetto delle aree nuove per relazione): due
+    percorsi con le stesse poche fermate calcolate darebbero numeri identici."""
+    n = perc.get("fermateConIsocrona")
+    return n is not None and int(n) < len(perc.get("stops") or [])
+
+
 def render_copertura(perc: dict) -> str:
     """Che cosa serve davvero un percorso: gente e poli attrattori.
 
@@ -721,10 +747,13 @@ def render_copertura(perc: dict) -> str:
     if not cop:
         return ""
     cat = [c for c in (cop.get("categorie") or []) if isinstance(c, dict)]
+    _parz = _copertura_parziale(perc)
+    _nota = (f' · parziale: {fmt_n(perc.get("fermateConIsocrona"))} fermate su {fmt_n(len(perc.get("stops") or []))}'
+             if _parz else "")
     out = [rc.kpi_row([
-        ("Popolazione raggiunta", fmt_n(cop.get("abitanti") or 0),
-         f'in {fmt_n(cop.get("sezioni") or 0)} sezioni di censimento'),
-        ("Poli attrattori serviti", fmt_n(cop.get("poi") or 0),
+        ("Popolazione raggiunta" + (" (parziale)" if _parz else ""), fmt_n(cop.get("abitanti") or 0),
+         f'in {fmt_n(cop.get("sezioni") or 0)} sezioni di censimento{_nota}'),
+        ("Poli attrattori serviti" + (" (parziale)" if _parz else ""), fmt_n(cop.get("poi") or 0),
          f'{fmt_n(len(cat))} categorie diverse'),
     ])]
     if cat:
@@ -740,13 +769,44 @@ def render_copertura(perc: dict) -> str:
     return "".join(out)
 
 
+# Le azioni del registro attività come le legge chi non conosce il codice.
+AZIONI = {
+    "ps.project.create": "progetto creato", "ps.import.gtfs": "orario importato (GTFS)",
+    "cluster.create": "nodo di interscambio creato", "cluster.set_stops": "fermate di un nodo",
+    "ps.route.create": "linea creata", "ps.route.update": "linea modificata", "ps.route.delete": "linea eliminata",
+    "ps.variant.create": "percorso creato", "ps.variant.update": "percorso modificato",
+    "ps.variant.delete": "percorso eliminato", "ps.variant.sequence": "fermate di un percorso",
+    "ps.shape.save": "tracciato salvato", "ps.trip.stop-times": "orari alle fermate",
+    "trip.generate_headway": "corse generate a cadenza", "trip.shift": "corse spostate",
+    "trip.retime_traffic": "percorrenze ricalcolate col traffico", "trip.bulk_delete": "corse cancellate",
+    "trip.prototype_missing": "corsa modello mancante",
+    "validity.bulk.trip-row": "validità delle corse", "validity.bulk.route-row": "validità di una linea",
+    "validity.bulk.trip-categories": "categorie delle corse",
+}
+
+
+def nome_azione(codice) -> str:
+    c = str(codice or "")
+    return AZIONI.get(c, c)
+
+
+def _nota_intera(testo) -> str:
+    """Le note di progetto si salvano fino a 400 caratteri: una nota arrivata
+    al limite finisce coi puntini, non con una parola mozzata."""
+    t = str(testo or "").strip()
+    if len(t) < 400:
+        return t
+    taglio = t[:400].rsplit(" ", 1)[0].rstrip(" ,.;:")
+    return taglio + " …"
+
+
 def render_planning(d: dict) -> str:
     pl = d.get("planning") or {}
     out = [section("pianificazione", "3. Pianificazione del servizio")]
     dec = pl.get("decisions") or []
     if dec:
         out.append("<h3>3.1 Decisioni e vincoli di impianto</h3>")
-        out.append("<ul>" + "".join(f'<li><b>{esc((x.get("kind") or "nota").capitalize())}.</b> {esc(x.get("content") or "")}</li>' for x in dec) + "</ul>")
+        out.append("<ul>" + "".join(f'<li><b>{esc((x.get("kind") or "nota").capitalize())}.</b> {esc(_nota_intera(x.get("content")))}</li>' for x in dec) + "</ul>")
     plans = pl.get("plans") or []
     if plans:
         out.append("<h3>3.2 Piani di lavoro eseguiti dall'agente</h3>")
@@ -758,12 +818,12 @@ def render_planning(d: dict) -> str:
         out.append("<h3>3.3 Cronologia delle modifiche al progetto</h3>")
         counts = pl.get("activityCounts") or Counter(x.get("action") for x in tl)
         out.append(para("Registro attività del progetto (con attribuzione operatore/agente): " +
-                        ", ".join(f'{esc(k)} ×{v}' for k, v in sorted(dict(counts).items(), key=lambda kv: -kv[1])[:12]) + "."))
+                        ", ".join(f'{esc(nome_azione(k))} ×{v}' for k, v in sorted(dict(counts).items(), key=lambda kv: -kv[1])[:12]) + "."))
         items = []
         for x in tl[:60]:
             who = x.get("who") or ""
             via = f' <span class="small">via {esc(x["via"])}</span>' if x.get("via") else ""
-            items.append(f'<li><span class="t">{esc((x.get("at") or "")[:16])}</span> · <b>{esc(x.get("action") or "")}</b>{via} {esc(x.get("detail") or "")} <span class="small">{esc(who)}</span></li>')
+            items.append(f'<li><span class="t">{esc((x.get("at") or "")[:16])}</span> · <b>{esc(nome_azione(x.get("action")))}</b>{via} {esc(x.get("detail") or "")} <span class="small">{esc(who)}</span></li>')
         out.append(f'<ul class="timeline">{"".join(items)}</ul>')
         if len(tl) > 60:
             out.append(para(f'<span class="small">… e altre {len(tl) - 60} registrazioni (l\'elenco completo è nel registro attività del progetto).</span>'))
@@ -1023,10 +1083,9 @@ def _handover_modes_text(hm_: dict | None) -> str:
 def _tile_cambi(d: dict, st: dict, cs: dict) -> tuple:
     """Il riquadro dei cambi in linea. Ogni cambio sta in due turni (chi lascia
     e chi prende): la somma dei cambi dei turni li conta due volte. Si contano
-    i cambi della vettura (final.crew.handovers), come nello schema 6.3; senza,
-    la metà della somma."""
-    crew = g(d, "final", "crew", default=None)
-    if isinstance(crew, dict) and "handovers" in crew:
+    i cambi della vettura (handovers_del_piano), come nello schema 6.3; senza,
+    il conto del riepilogo del calcolo, o la metà della somma."""
+    if handovers_del_piano(d) is not None:
         cambi = cambi_del_piano(d)
         linea = sum(1 for c in cambi if not c["deposito"])
         dep = len(cambi) - linea
@@ -1034,6 +1093,8 @@ def _tile_cambi(d: dict, st: dict, cs: dict) -> tuple:
         if dep:
             sotto = (f"{dep} in deposito · " + sotto) if sotto else f"{dep} in deposito"
         return ("Cambi in linea", fmt_n(linea), sotto)
+    if cs.get("totalCambi") is not None:
+        return ("Cambi in linea", fmt_n(cs.get("totalCambi")), _handover_modes_text(cs.get("handoverModes")))
     return ("Cambi in linea", fmt_n((st["cambi"] + 1) // 2), _handover_modes_text(cs.get("handoverModes")))
 
 
@@ -1103,11 +1164,48 @@ def render_crew(d: dict) -> str:
 _ARRIVO = {"car": "auto aziendale", "walk": "a piedi"}
 
 
+def handovers_del_piano(d: dict) -> list | None:
+    """I cambi di vettura fra due turni guida, nella forma del calcolo
+    (final.crew.handovers). Il server consegnava il risultato dei turni guida
+    senza quell'elenco, e i turni salvati cosi' lo hanno perso: ogni turno pero'
+    porta i suoi cambi (driverShifts[].handovers, con ruolo e collega), e da li'
+    si ricostruiscono, uno per coppia di turni. None: il dossier non dice
+    niente dei cambi (meglio dirlo che scrivere «nessun cambio»)."""
+    crew = g(d, "final", "crew", default=None)
+    if not isinstance(crew, dict):
+        return None
+    elenco = crew.get("handovers")
+    if isinstance(elenco, list) and elenco:
+        return elenco
+    ds = [x for x in (crew.get("driverShifts") or []) if isinstance(x, dict)]
+    if any(isinstance(x.get("handovers"), list) for x in ds):
+        cambi: dict[tuple, dict] = {}
+        for duty in ds:
+            io = duty.get("driverId")
+            for h in duty.get("handovers") or []:
+                if not isinstance(h, dict) or h.get("atMin") is None or h.get("role") not in ("outgoing", "incoming"):
+                    continue
+                esce = h["role"] == "outgoing"
+                lascia, prende = (io, h.get("otherDriver")) if esce else (h.get("otherDriver"), io)
+                k = (str(h.get("vehicleId")), int(h["atMin"]), str(lascia), str(prende))
+                c = cambi.setdefault(k, {
+                    "vehicleId": h.get("vehicleId"), "atMin": int(h["atMin"]), "takenMin": h.get("takenMin"),
+                    "atStop": h.get("atStop"), "cluster": h.get("cluster"), "clusterName": h.get("clusterName"),
+                    "outgoingDriver": lascia, "incomingDriver": prende, "kind": h.get("kind") or "inline",
+                    "unattendedMin": h.get("unattendedMin") or 0})
+                c["outgoingMode" if esce else "incomingMode"] = h.get("mode")
+        return list(cambi.values())
+    if isinstance(elenco, list):
+        # elenco vuoto e turni senza i loro cambi: vale solo se il riepilogo non ne conta
+        return [] if not int(g(crew, "summary", "totalCambi", default=0) or 0) else None
+    return None
+
+
 def cambi_del_piano(d: dict) -> list[dict]:
-    """I cambi della vettura fra due turni guida (final.crew.handovers), in
+    """I cambi della vettura fra due turni guida (handovers_del_piano), in
     ordine di ora e numerati: il numero e' quello dello schema."""
     out = []
-    for h in g(d, "final", "crew", "handovers", default=[]) or []:
+    for h in handovers_del_piano(d) or []:
         if not isinstance(h, dict) or h.get("atMin") is None:
             continue
         at = int(h.get("atMin") or 0)
@@ -1168,8 +1266,7 @@ def render_cambi(d: dict) -> str:
     vettura resta ferma senza nessuno. Lo schema li mette sulla giornata di
     ogni vettura; la tabella li elenca col numero dello schema."""
     out = ["<h3>6.3 Cambi in linea</h3>"]
-    crew = g(d, "final", "crew", default=None)
-    if not isinstance(crew, dict) or "handovers" not in crew:
+    if handovers_del_piano(d) is None:
         out.append(para("<i>Il dossier non porta i cambi in linea: lo schema non si può disegnare.</i>"))
         return "".join(out)
     cambi = cambi_del_piano(d)
@@ -1346,18 +1443,18 @@ def render_ciclo(d: dict) -> str:
 
     cic = v.get("ciclo") if isinstance(v.get("ciclo"), dict) else None
     if cic:
-        _anc = {"best": "il giro migliore fin qui", "last": "il giro appena fatto"}.get(
-            str(cic.get("ancora") or ""), str(cic.get("ancora") or "non dichiarata"))
+        _anc = {"best": "sul giro migliore fin qui", "last": "sul giro appena fatto"}.get(
+            str(cic.get("ancora") or ""), f'su {cic.get("ancora") or "un giro non dichiarato"}')
         voci = [f'il prezzo nuovo entra in vigore per <b>{fmt_n((cic.get("passo") or 0) * 100)} %</b>, '
                 f'il resto resta quello del giro prima']
-        voci.append(f'il dolore si misura su <b>{_anc}</b>')
+        voci.append(f'il dolore si misura <b>{_anc}</b>')
         voci.append("i mezzi ripartono dalle catene del piano migliore"
                     if cic.get("seme") else "ogni giro riparte da zero")
         if cic.get("pazienza"):
             voci.append(f'ci si ferma dopo <b>{fmt_n(cic.get("pazienza"))}</b> giri senza progresso')
         voci.append("ogni proposta della sonda è verificata con un calcolo di controllo"
                     if cic.get("controllo") else "le proposte della sonda non sono state ricontrollate")
-        out.append(para("<b>Le regole d'ingaggio di questo ciclo.</b> " + "; ".join(voci) + "."))
+        out.append(para("<b>Le regole d'ingaggio di questo ciclo:</b> " + "; ".join(voci) + "."))
 
     if rounds:
         out.append("<h3>7.1 I giri del ciclo</h3>")
@@ -1968,7 +2065,6 @@ def render_coincidenze(d: dict) -> str:
         out.append(table(["Nodo", "Da → a", "Volte al giorno", "Attesa", "Esempi di orario"], righe, numeric_from=2))
         out.append(para('<span class="small">Nessuno spostamento proposto dal sistema ha il diritto di rompere '
                         'queste relazioni: sono un vincolo del ciclo, non una preferenza.</span>'))
-        out.append(render_libretto(esistenti))
     if mancate:
         out.append("<h3>8.5 Le occasioni mancate per poco</h3>")
         out.append(para("Due linee che si sfiorano a un nodo con un'attesa appena fuori dalla finestra utile. "
@@ -2000,9 +2096,22 @@ def render_coincidenze(d: dict) -> str:
                           "sì" if b.get("dentroLaFlessibilita") else "no"))
         out.append(table(["Linea", "Corse", "Spostamento", "Relazioni create", "Rotte", "Flessibilità", "Dentro la flessibilità"],
                          righe, numeric_from=1))
-    if co.get("nota"):
-        out.append(para(f'<span class="small">{esc(co.get("nota"))}</span>'))
+    if esistenti:
+        out.append(render_libretto(esistenti))
     return "".join(out)
+
+
+def valore_it(v) -> str:
+    """Un valore unitario scritto all'italiana: 27, 1,3, «6 / 1,5 / 0,4»; i
+    decimali a zero spariscono. I testi senza numeri restano come sono."""
+    def uno(m):
+        intero, dec = m.group(1), m.group(2).rstrip("0")
+        return f"{intero},{dec}" if dec else intero
+    if isinstance(v, bool) or v is None:
+        return "" if v is None else str(v)
+    if isinstance(v, (int, float)):
+        v = repr(float(v)) if isinstance(v, float) else str(v)
+    return re.sub(r"(\d+)\.(\d+)", uno, str(v))
 
 
 def render_costs(d: dict) -> str:
@@ -2014,7 +2123,7 @@ def render_costs(d: dict) -> str:
     unit = costs.get("unit") or unit_cost_table(g(d, "final", "params", default={}) or {})
     if unit:
         out.append("<h3>9.1 Valori unitari in uso</h3>")
-        out.append(table(["Voce", "Valore", "Unità", "Fonte"], [(u.get("label"), u.get("value"), u.get("unit") or "", u.get("source") or "") for u in unit], numeric_from=1))
+        out.append(table(["Voce", "Valore", "Unità", "Fonte"], [(u.get("label"), valore_it(u.get("value")), u.get("unit") or "", u.get("source") or "") for u in unit], numeric_from=1))
     for n in costs.get("notes") or []:
         out.append(f'<div class="callout">{esc(n)}</div>')
     vcost = vehicle_cost_net(d)

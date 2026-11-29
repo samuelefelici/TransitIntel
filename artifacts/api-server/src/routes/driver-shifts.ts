@@ -916,6 +916,9 @@ function datiDi(l: RigaLavoro): any {
     date: l.metadati?.date ?? "",
     driverShifts: r.driverShifts || [],
     summary: r.summary || {},
+    /* i cambi di vettura fra due turni: senza, i turni salvati da qui non
+     * sapevano più dove e come una vettura passa di mano (relazione 6.3) */
+    handovers: Array.isArray(r.handovers) ? r.handovers : [],
     unassignedBlocks: r.metrics?.uncoverableTasks ?? 0,
     /* quello che il calcolo ha usato: senza, niente (prima valevano sei punti di Ancona e cinque auto scritti nel codice) */
     clusters: r.clusters ?? [],
