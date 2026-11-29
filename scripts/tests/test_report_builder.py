@@ -1238,3 +1238,29 @@ def test_senza_incasso_il_capitolo_lo_dice():
     d["incasso"] = {"errore": "incasso non calcolato: reti non lette"}
     assert "reti non lette" in rb.build(d)
     assert "incassoEur" not in rb.summary_of(d)
+
+
+def test_i_rientri_in_deposito_contano_nei_fuorilinea():
+    """Il salvataggio di prima toglieva i km ai rientri in deposito a meta'
+    giornata: la tabella dei fuorilinea li ricava dal totale del turno."""
+    v = {"vehicleId": "V1", "totalDeadheadKm": 13.0,
+         "trips": [{"type": "deadhead", "deadheadKm": 3.0, "depotLeg": "out", "departureMin": 400},
+                   {"type": "trip", "departureMin": 420, "arrivalMin": 480},
+                   {"type": "depot", "departureMin": 490, "arrivalMin": 600},
+                   {"type": "trip", "departureMin": 620, "arrivalMin": 680},
+                   {"type": "depot", "deadheadKm": 4.0, "departureMin": 690, "arrivalMin": 800},
+                   {"type": "trip", "departureMin": 820, "arrivalMin": 880}]}
+    assert rb.km_delle_tratte_a_vuoto(v) == {0: 3.0, 2: 6.0, 4: 4.0}
+    rows, agg = rb.deadhead_table([v])
+    assert len(rows) == 3 and round(sum(agg.values()), 1) == 13.0
+    assert agg["deposito (rientro e uscita)"] == 10.0
+
+
+def test_il_rientro_in_deposito_esce_coi_suoi_km():
+    """vehicle_shift_to_dict: il rientro (type depot) porta km e minuti."""
+    import optimizer_common as oc
+    t = oc.VShiftTrip(type="depot", trip_id="", route_id="", route_name="Rientro deposito", headsign=None,
+                      departure_time="08:00:00", arrival_time="10:00:00", departure_min=480, arrival_min=600,
+                      deadhead_km=7.5, deadhead_min=24, first_stop_name="A", last_stop_name="B")
+    d = oc.vshift_trip_to_dict(t)
+    assert d["type"] == "depot" and d["deadheadKm"] == 7.5 and d["deadheadMin"] == 24

@@ -242,16 +242,43 @@ def duty_gantt_rows(driver_shifts: list[dict]) -> list[dict]:
     return rows
 
 
+def km_delle_tratte_a_vuoto(v: dict) -> dict[int, float]:
+    """I km a vuoto di ogni tratta non di servizio del turno macchina: i vuoti
+    e i rientri in deposito a meta' giornata. Il salvataggio di prima di fine
+    novembre 2026 toglieva i km ai rientri, che pero' stanno nel totale del
+    turno: per quegli scenari la differenza si divide fra i rientri senza km
+    (la stessa regola dell'incasso, lib/incasso.ts)."""
+    voci = v.get("trips") or []
+    km: dict[int, float] = {}
+    senza: list[int] = []
+    somma = 0.0
+    for i, t in enumerate(voci):
+        if t.get("type") not in ("deadhead", "depot"):
+            continue
+        k = float(t.get("deadheadKm") or 0)
+        if k > 0:
+            km[i] = k
+            somma += k
+        elif t.get("type") == "depot":
+            senza.append(i)
+    mancano = float(v.get("totalDeadheadKm") or 0) - somma
+    if mancano > 0.05 and senza:
+        for i in senza:
+            km[i] = mancano / len(senza)
+    return km
+
+
 def deadhead_table(vehicle_shifts: list[dict]) -> tuple[list, dict]:
     rows = []
     agg = Counter()
     for v in vehicle_shifts:
-        for t in v.get("trips", []):
-            if t.get("type") == "deadhead":
-                km = float(t.get("deadheadKm") or 0)
+        km_vuoti = km_delle_tratte_a_vuoto(v)
+        for i, t in enumerate(v.get("trips", [])):
+            if t.get("type") in ("deadhead", "depot"):
+                km = km_vuoti.get(i, 0.0)
                 mn = int(t.get("deadheadMin") or 0)
-                leg = t.get("depotLeg") or "linea"
-                rows.append((v.get("vehicleId"), hm(t.get("departureMin")), t.get("firstStopName") or "–", t.get("lastStopName") or "–", leg, mn, km))
+                leg = "deposito (rientro e uscita)" if t.get("type") == "depot" else (t.get("depotLeg") or "linea")
+                rows.append((v.get("vehicleId"), hm(t.get("departureMin")), t.get("firstStopName") or "–", t.get("lastStopName") or "–", leg, mn, round(km, 1)))
                 agg[leg] += km
     return rows, agg
 

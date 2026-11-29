@@ -12,7 +12,8 @@
  *  - un km a vuoto verso una corsa (uscita dal deposito compresa) prende il
  *    corrispettivo della rete della corsa che va a servire;
  *  - il rientro in deposito dopo l'ultima corsa, quello della corsa appena
- *    fatta;
+ *    fatta; il rientro a metà giornata (andata e nuova uscita), quello della
+ *    corsa che la vettura va a fare dopo;
  *  - una rete senza corrispettivo indicato non incassa niente, e lo si dice.
  *
  * I km in linea sono quelli veri del percorso di ogni corsa (lib/km-programmati:
@@ -56,6 +57,31 @@ const tondo = (x: number, cifre: number) => { const f = 10 ** cifre; return Math
 const numero = (x: unknown): number => { const n = Number(x); return Number.isFinite(n) && n > 0 ? n : 0; };
 
 /**
+ * I km a vuoto di ogni tratta non di servizio di un turno macchina: i vuoti
+ * (type "deadhead") e i RIENTRI IN DEPOSITO a metà giornata (type "depot",
+ * andata più nuova uscita). Fino a fine novembre 2026 il salvataggio toglieva
+ * i km ai rientri, che però stanno nel totale del turno (totalDeadheadKm):
+ * per quegli scenari i km che mancano si dividono fra i rientri senza km.
+ */
+export function kmDelleTratteAVuoto(shift: any): Map<number, number> {
+  const voci: any[] = Array.isArray(shift?.trips) ? shift.trips : [];
+  const km = new Map<number, number>();
+  const rientriSenzaKm: number[] = [];
+  let somma = 0;
+  voci.forEach((t, i) => {
+    if (t?.type !== "deadhead" && t?.type !== "depot") return;
+    const k = numero(t.deadheadKm);
+    if (k > 0) { km.set(i, k); somma += k; }
+    else if (t.type === "depot") rientriSenzaKm.push(i);
+  });
+  const mancano = numero(shift?.totalDeadheadKm) - somma;
+  if (mancano > 0.05 && rientriSenzaKm.length > 0) {
+    for (const i of rientriSenzaKm) km.set(i, mancano / rientriSenzaKm.length);
+  }
+  return km;
+}
+
+/**
  * L'incasso dei turni macchina di un piano.
  *
  * shifts: i turni macchina come li salva il calcolo (result.shifts): ogni
@@ -87,6 +113,7 @@ export function incassoDelPiano(
   for (const s of shifts ?? []) {
     const voci: any[] = Array.isArray(s?.trips) ? s.trips : [];
     const corse = voci.map((t, i) => (t?.type === "trip" ? i : -1)).filter((i) => i >= 0);
+    const vuoti = kmDelleTratteAVuoto(s);
     for (let i = 0; i < voci.length; i++) {
       const t = voci[i];
       if (t?.type === "trip") {
@@ -95,8 +122,8 @@ export function incassoDelPiano(
         const km = kmCorsa(String(t.tripId ?? ""));
         if (km == null || !Number.isFinite(km) || km <= 0) v.corseSenzaKm += 1;
         else v.kmLinea += km;
-      } else if (t?.type === "deadhead") {
-        const km = numero(t.deadheadKm);
+      } else if (t?.type === "deadhead" || t?.type === "depot") {
+        const km = vuoti.get(i) ?? 0;
         if (km === 0) continue;
         // la corsa che il vuoto va a servire; dopo l'ultima, quella appena fatta
         const dopo = corse.find((k) => k > i);
