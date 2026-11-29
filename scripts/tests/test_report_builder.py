@@ -1264,3 +1264,38 @@ def test_il_rientro_in_deposito_esce_coi_suoi_km():
                       deadhead_km=7.5, deadhead_min=24, first_stop_name="A", last_stop_name="B")
     d = oc.vshift_trip_to_dict(t)
     assert d["type"] == "depot" and d["deadheadKm"] == 7.5 and d["deadheadMin"] == 24
+
+
+# ── Cambi in linea: schema e tabella ─────────────────────────────────────────
+def _con_cambi(d):
+    d = json.loads(json.dumps(d))
+    d["final"]["crew"]["handovers"] = [
+        {"vehicleId": "V1", "atMin": 700, "takenMin": 710, "clusterName": "Piazza Cavour", "outgoingDriver": "U1",
+         "incomingDriver": "U2", "kind": "inline", "incomingMode": "walk", "outgoingMode": "car", "unattendedMin": 10},
+        {"vehicleId": "V1", "atMin": 610, "takenMin": 610, "clusterName": "Deposito", "outgoingDriver": "U2",
+         "incomingDriver": "U1", "kind": "depot", "incomingMode": "car", "outgoingMode": "car", "unattendedMin": 0},
+    ]
+    return d
+
+
+def test_lo_schema_dei_cambi_racconta_ogni_cambio():
+    d = _con_cambi(_dossier())
+    cambi = rb.cambi_del_piano(d)
+    assert [c["n"] for c in cambi] == [1, 2] and cambi[0]["at"] == 610 and cambi[0]["deposito"]
+    assert cambi[1]["arriva"] == "a piedi" and cambi[1]["riparte"] == "auto aziendale" and cambi[1]["ferma"] == 10
+    righe = rb.righe_schema_cambi(d)
+    assert [r["label"] for r in righe] == ["V1"] and righe[0]["span"] == (420, 900)
+    assert {sg["duty"] for sg in righe[0]["segments"]} == {"U1", "U2"}
+    html = rb.build(d)
+    assert "6.3 Cambi in linea" in html and "Schema dei cambi in linea" in html
+    assert "6.4 Verifiche normative" in html and "6.5 Elenco dei turni" in html
+    assert "2 cambi</b>: 1 in linea e 1 in deposito" in html
+    assert "url(#incustodito)" in html, "la vettura ferma si vede"
+    assert "deposito · Deposito" not in html and "Piazza Cavour" in html and "10′ (11:40–11:50)" in html
+
+
+def test_senza_cambi_lo_schema_lo_dice():
+    d = _dossier()
+    assert "Il dossier non porta i cambi in linea" in rb.build(d)
+    d["final"]["crew"]["handovers"] = []
+    assert "Nessun cambio" in rb.build(d)
