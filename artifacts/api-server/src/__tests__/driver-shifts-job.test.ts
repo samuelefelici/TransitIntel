@@ -33,7 +33,8 @@ const riga = (id: string, utente: string | null, stato = "completato", extra: Re
   metadati: { ambito: "turni-guida", scenarioId: "s", scenarioName: "Feriale", date: "20261102" },
   avanzamento: null,
   risultato: stato === "completato"
-    ? { driverShifts: [{ id: 1 }], summary: { totalDriverShifts: 1 }, metrics: { x: 1 }, clusters: [{ id: "c1", name: "Piazza", transferMin: 10 }], companyCars: 8 }
+    ? { driverShifts: [{ id: 1 }], summary: { totalDriverShifts: 1 }, metrics: { x: 1 }, clusters: [{ id: "c1", name: "Piazza", transferMin: 10 }], companyCars: 8,
+        handovers: [{ kind: "inline", vehicleId: "U1", at: "10:00", from: "A001", to: "A002" }] }
     : null,
   errore: null, errore_tipo: null, creato_il: T, iniziato_il: T, finito_il: stato === "completato" ? T : null, aggiornato_il: T, ...extra,
 });
@@ -59,7 +60,8 @@ describe("i lavori dei turni guida: li vede e li ferma solo chi li ha lanciati",
     righe.set("senza-dati", riga("senza-dati", A.id, "completato", { risultato: { driverShifts: [], summary: {}, metrics: {} } }));
     const r = await request(appDiProva(router, A)).get("/api/driver-shifts/jobs/senza-dati");
     expect(r.status).toBe(200);
-    expect(r.body.data).toMatchObject({ clusters: [], companyCars: null });
+    // senza l'elenco dei cambi di vettura: un elenco vuoto, non un campo che manca
+    expect(r.body.data).toMatchObject({ clusters: [], companyCars: null, handovers: [] });
   });
 
   it("A e l'admin lo vedono, con la forma di sempre; lo stream di un lavoro finito manda il risultato", async () => {
@@ -74,6 +76,8 @@ describe("i lavori dei turni guida: li vede e li ferma solo chi li ha lanciati",
         data: {
           solver: "cpsat", scenarioId: "s", scenarioName: "Feriale", date: "20261102",
           driverShifts: [{ id: 1 }], summary: { totalDriverShifts: 1 }, unassignedBlocks: 0,
+          /* i cambi di vettura fra due turni, com'erano nel risultato (li usa la relazione) */
+          handovers: [{ kind: "inline", vehicleId: "U1", at: "10:00", from: "A001", to: "A002" }],
           /* i punti e le auto che il calcolo ha usato, com'erano nel risultato */
           clusters: [{ id: "c1", name: "Piazza", transferMin: 10 }], companyCars: 8, solverMetrics: { x: 1 }, optimizationAnalysis: null,
           avviso: null,
