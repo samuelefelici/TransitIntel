@@ -2,13 +2,15 @@
  * Relazione di processo — visualizzazione e stampa di una relazione generata
  * (dossier + documento) per uno scenario di esercizio. Il documento è HTML
  * autonomo prodotto dal server: qui lo si apre in un riquadro isolato, lo si
- * stampa in PDF o lo si scarica.
+ * stampa in PDF o lo si scarica. La stampa parte in una finestra sua (stampare
+ * il riquadro dava pagine bianche): lib/stampa-documento.ts.
  */
 import { useEffect, useRef, useState } from "react";
 import { useRoute, useLocation } from "wouter";
 import { ArrowLeft, Download, ExternalLink, FileText, Loader2, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { apiFetch, getApiBase } from "@/lib/api";
+import { stampaInFinestra } from "@/lib/stampa-documento";
 
 interface ReportMeta {
   id: string; scenarioId: string | null; dssId: string | null; projectId: string | null;
@@ -22,6 +24,7 @@ export default function ProcessReportPage() {
   const [meta, setMeta] = useState<ReportMeta | null>(null);
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [avvisoStampa, setAvvisoStampa] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -43,7 +46,11 @@ export default function ProcessReportPage() {
     return () => { alive = false; };
   }, [reportId]);
 
-  const print = () => { iframeRef.current?.contentWindow?.print(); };
+  const print = () => {
+    if (!html) return;
+    const ok = stampaInFinestra(html, meta?.title ?? "Relazione di processo");
+    setAvvisoStampa(ok ? null : "Il browser ha bloccato la finestra di stampa: consenti le finestre a comparsa per Cerbero, oppure usa «Scheda» e stampa da lì.");
+  };
   const download = () => {
     if (!html) return;
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
@@ -89,6 +96,9 @@ export default function ProcessReportPage() {
           <ExternalLink className="w-3.5 h-3.5 mr-1" /> Scheda
         </a>
       </div>
+      {avvisoStampa && (
+        <div className="px-4 py-2 text-[11px] text-amber-300 border-b border-border/40">{avvisoStampa}</div>
+      )}
       <div className="colori-originali flex-1 min-h-0 bg-white">
         {error ? (
           <div className="p-6 text-sm text-red-400">{error}</div>

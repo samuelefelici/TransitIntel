@@ -29,17 +29,54 @@ const dss = {
 };
 
 describe("i numeri di un piano", () => {
-  it("vetture al netto delle penalità d'arco, guida, incasso e margine", () => {
+  it("i costi con le tariffe uniche, il costo dichiarato a parte, incasso e margine", () => {
     const m = metricheDelPiano(vsp, dss, (id) => (id === "a" ? 10 : 8));
     expect(m.corse).toBe(2);
     expect(m.vetture).toBe(2);
-    expect(m.costoVetture).toBe(260);           // 300 − 40 di penalità inventate
-    expect(m.costoTotale).toBe(860);
-    expect([m.turni, m.interi, m.spezzati, m.supplementi]).toEqual([3, 2, 1, 1]);
+    // 2 mezzi da 12 m (42 € l'uno) + 18 km in linea × 0,95 + 12 km a vuoto × 0,80
+    expect(m.costoVetture).toBe(Math.round(84 + 18 * 0.95 + 12 * 0.8));
+    // 1.290 minuti di lavoro a 27 €/ora, più l'indennità del supplemento
+    expect(m.costoGuida).toBe(Math.round(1290 * 27 / 60 + 18));
+    expect(m.costoTotale).toBe(709);
+    // quello che il calcolo aveva salvato: vetture al netto delle penalità d'arco (300 − 40) + guida (600)
+    expect(m.costoDichiarato).toBe(860);
+    expect([m.turni, m.interi, m.spezzati, m.supplementi, m.persone]).toEqual([3, 2, 1, 1, 4]);
     expect(m.cambi).toBe(2);
     expect(m.kmLinea).toBe(18);
     expect(m.incasso).toBe(Math.round((18 + 12) * 2.6));
-    expect(m.margine).toBe(Math.round((18 + 12) * 2.6) - 860);
+    expect(m.margine).toBe(Math.round((18 + 12) * 2.6 - 709.2));
+    expect([m.kmPerPersona, m.kmPerVettura]).toEqual([4.5, 9]);
+    expect(m.costoPerKm).toBeCloseTo(709.2 / 18, 2);
+    expect(m.marginePerKm).toBeCloseTo((78 - 709.2) / 18, 2);
+    expect(m.kmStimati).toBe(false);
+  });
+
+  it("i turni importati dal file dell'azienda: la stima vecchia comprende gli autisti, i turni guida non hanno costo", () => {
+    // come li salva l'import (turni-esistenti): costs.totalDailyCost con dentro gli autisti, nessun costEuro
+    const importati = {
+      summary: { totalVehicles: 1, totalServiceHours: 6, totalDeadheadKm: 4 },
+      costs: { vehicleTotalCost: 150, driverCost: 170, totalDailyCost: 335 },
+      shifts: [{ vehicleType: "10m", totalDeadheadKm: 4, depotReturns: 1,
+        trips: [{ type: "trip", tripId: "a", routeName: "1/4", departureMin: 420, arrivalMin: 460 }] }],
+    };
+    const turni = { summary: { totalDriverShifts: 1, totalCambi: 0 }, driverShifts: [{ type: "intero", workMin: 450, nastroMin: 450 }] };
+    const m = metricheDelPiano(importati, turni, () => 12);
+    // vetture: 32 € il 10 m + 12 km × 0,75 + 4 km × 0,65 + un rientro da 15 €
+    expect(m.costoVetture).toBe(Math.round(32 + 12 * 0.75 + 4 * 0.65 + 15));
+    // guida: 450 minuti a 27 €/ora + il 30% sui 15 minuti oltre il tetto di 7h15 (prima valeva zero)
+    expect(m.costoGuida).toBe(Math.round(450 * 0.45 + 15 * 0.45 * 0.3));
+    // senza costo dei turni guida non c'è un costo dichiarato da mettere accanto
+    expect(m.costoDichiarato).toBeNull();
+  });
+
+  it("senza percorsi delle corse: km stimati dalla durata, e lo si dice", () => {
+    const v = { summary: { totalVehicles: 1 }, shifts: [{ vehicleType: "12m", trips: [{ type: "trip", tripId: "x", departureMin: 600, arrivalMin: 660 }] }] };
+    const m = metricheDelPiano(v, null, null);
+    expect(m.kmStimati).toBe(true);
+    expect(m.costoVetture).toBe(Math.round(42 + 18 * 0.95));   // un'ora a 18 km/h
+    expect(m.kmPerVettura).toBe(18);
+    expect(m.persone).toBe(0);
+    expect(m.costoGuidaPerKm).toBeNull();
   });
   it("senza km dei percorsi l'incasso non si inventa", () => {
     const m = metricheDelPiano(vsp, null, null);
