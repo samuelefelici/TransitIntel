@@ -778,7 +778,7 @@ def cluster_map(clusters: Sequence[dict], title: str, subtitle: str = "",
         r = max(11.0, max(math.hypot(x - cx, y - cy) for x, y in xy) + 8)
         out.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{col}" fill-opacity="0.22" '
                    f'stroke="{col}" stroke-width="2.2">'
-                   f'<title>{esc(c["name"])}: {len(c["stops"])} fermate</title></circle>')
+                   f'<title>{esc(c["name"])}: {len(c["stops"])} {"fermata" if len(c["stops"]) == 1 else "fermate"}</title></circle>')
         for x, y in xy:
             out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.4" fill="{col}" '
                        f'stroke="#ffffff" stroke-width="0.8"/>')
@@ -824,7 +824,7 @@ def nodo_map(cluster: dict, colore: str, width: int = 430, height: int = 300) ->
         out.append(_etichetta(x + (8 if destra else -8), y + (4 if k % 4 < 2 else -8),
                               s_.get("name", ""), 9, "500", "start" if destra else "end"))
     out.append("</svg>")
-    return figure(cluster.get("name", ""), "".join(out), subtitle=f'{len(fermate)} fermate',
+    return figure(cluster.get("name", ""), "".join(out), subtitle=f'{len(fermate)} {"fermata" if len(fermate) == 1 else "fermate"}',
                   note=_nota_con_sfondo(motivo_sfondo) if motivo_sfondo else "")
 
 
@@ -837,22 +837,42 @@ def nodo_map(cluster: dict, colore: str, width: int = 430, height: int = 300) ->
 
 FAMIGLIE_POI = [
     ("sanita",    "#c0392b", ("pharmac", "hospital", "doctor", "clinic", "dentist", "health", "medic",
-                              "veterinar", "farmac", "ospedal")),
+                              "veterinar", "farmac", "ospedal", "elderly")),
     ("istruzione", "#2a78d6", ("school", "universit", "college", "kindergarten", "librar", "educat",
                                "scuol", "istitut", "plesso")),
     ("commercio", "#e08d29", ("shop", "store", "supermarket", "market", "mall", "bakery", "butcher",
                               "negozi", "supermerc")),
     ("ristorazione", "#8e44ad", ("restaurant", "cafe", "bar", "fast food", "pub", "pizzer", "ristorant")),
     ("trasporti", "#16a085", ("station", "bus", "parking", "airport", "port", "taxi", "stazion",
-                              "aeroport", "terminal")),
+                              "aeroport", "terminal", "transit")),
     ("servizi pubblici", "#2c3e50", ("post", "government", "town hall", "police", "fire", "court",
                                      "embassy", "comune", "municip", "poste")),
     ("cultura e svago", "#d4a017", ("museum", "theatre", "theater", "cinema", "church", "park", "sport",
-                                    "gym", "monument", "memorial", "attraction", "chiesa", "teatro")),
+                                    "gym", "monument", "memorial", "attraction", "chiesa", "teatro",
+                                    "tourism", "leisure", "worship")),
     ("lavoro e servizi", "#7f8c8d", ("office", "bank", "insurance", "agency", "real estate", "company",
-                                     "banca", "ufficio", "agenzia")),
+                                     "banca", "ufficio", "agenzia", "workplace")),
 ]
 FAMIGLIA_ALTRO = ("altro", "#95a5a6")
+
+# Come le famiglie e le categorie dei dati (in inglese) si leggono nel documento.
+ETICHETTA_FAMIGLIA = {"sanita": "sanità"}
+CATEGORIA_POI_IT = {
+    "hospital": "sanità", "school": "scuole", "shopping": "commercio", "office": "uffici",
+    "tourism": "turismo", "leisure": "tempo libero", "worship": "luoghi di culto",
+    "workplace": "luoghi di lavoro", "elderly": "assistenza anziani", "parking": "parcheggi",
+    "transit": "trasporti", "university": "università", "restaurant": "ristorazione",
+    "sport": "sport", "culture": "cultura", "government": "uffici pubblici",
+}
+
+
+def nome_categoria_poi(categoria: str) -> str:
+    c = str(categoria or "")
+    return CATEGORIA_POI_IT.get(c.strip().lower(), c)
+
+
+def nome_famiglia_poi(famiglia: str) -> str:
+    return ETICHETTA_FAMIGLIA.get(famiglia, famiglia)
 
 
 def famiglia_poi(categoria: str) -> tuple:
@@ -925,16 +945,17 @@ def categorie_poi(voci: Sequence[tuple], title: str, subtitle: str = "", width: 
         viste.setdefault(fam, col)
         out.append(_glifo(fam, 13, y + alt / 2, 8, col))
         out.append(f'<text x="30" y="{y + alt / 2 + 4:.1f}" font-size="11" font-family=\'{FONT}\' '
-                   f'fill="{INK}">{esc(nome)}</text>')
+                   f'fill="{INK}">{esc(nome_categoria_poi(nome))}</text>')
         w = max(2.0, v / massimo * barra_w)
         out.append(f'<rect x="{barra_x}" y="{y}" width="{w:.1f}" height="{alt}" rx="2" fill="{col}" '
-                   f'fill-opacity="0.85"><title>{esc(nome)}: {v}</title></rect>')
+                   f'fill-opacity="0.85"><title>{esc(nome_categoria_poi(nome))}: {v}</title></rect>')
         out.append(f'<text x="{barra_x + w + 7:.1f}" y="{y + alt / 2 + 4:.1f}" font-size="11" '
                    f'font-family=\'{FONT}\' fill="{MUTED}">{v}</text>')
     out.append("</svg>")
     tbl = _table(["Categoria", "Famiglia", "Quanti"],
-                 [(n, famiglia_poi(n)[0], v) for n, v in righe], caption="Poli per categoria")
-    legenda = _legend(list(viste.keys()), list(viste.values()))
+                 [(nome_categoria_poi(n), nome_famiglia_poi(famiglia_poi(n)[0]), v) for n, v in righe],
+                 caption="Poli per categoria")
+    legenda = _legend([nome_famiglia_poi(f) for f in viste.keys()], list(viste.values()))
     return figure(title, "".join(out), subtitle=subtitle, legend=legenda, table=tbl)
 
 

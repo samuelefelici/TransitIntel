@@ -19,7 +19,7 @@ import { sql } from "drizzle-orm";
 import { eseguiPython, jsonDallUscita } from "../lib/lavori/python";
 import { getVehicleScenarioAccess, requireVehicleScenarioRead, vehicleScenariosAccessibleWhere } from "../lib/scenario-access";
 import { coincidenceMapFor, resolveProjectFeedForRead } from "./service-program";
-import { hasIsochroneProvider, fetchIsochronesMulti, pointInIsoGeometry } from "../lib/isochrones";
+import { hasIsochroneProvider, fetchIsochronesMulti, isochroneFromCache, pointInIsoGeometry } from "../lib/isochrones";
 import { incassoDelPiano } from "../lib/incasso";
 import { crewConfigDelDss } from "../lib/config-turni-guida";
 import { lunghezzePercorsi } from "../lib/km-programmati";
@@ -55,13 +55,18 @@ async function isocroneDeiPercorsi(percorsi: any[], logger: { info: (...a: any[]
     }
   }
   const geom = new Map<string, any>();
+  // il tetto conta le chiamate NUOVE al provider: quelle già in archivio si
+  // prendono tutte, così ogni relazione completa la copertura della precedente
   let nuove = 0;
   for (const [chiave, punto] of perChiave) {
-    if (nuove >= ISOCRONE_NUOVE_MAX) break;
     try {
+      const inArchivio = await isochroneFromCache(punto.lon, punto.lat, ISOCRONA_MINUTI);
+      if (inArchivio) { geom.set(chiave, inArchivio); continue; }
+      if (nuove >= ISOCRONE_NUOVE_MAX) continue;
+      nuove++;
       const out = await fetchIsochronesMulti(punto.lon, punto.lat, [ISOCRONA_MINUTI]);
       const g = out?.[ISOCRONA_MINUTI];
-      if (g) { geom.set(chiave, g); nuove++; }
+      if (g) geom.set(chiave, g);
     } catch (e: any) {
       logger.info(`isocrona non calcolata per ${chiave}: ${e?.message ?? e}`);
     }
@@ -73,6 +78,9 @@ async function isocroneDeiPercorsi(percorsi: any[], logger: { info: (...a: any[]
       if (g) sue.push({ minuti: ISOCRONA_MINUTI, geom: g, fermata: s.name });
     }
     if (sue.length > 0) p.isocrone = sue;
+    // quante fermate del percorso hanno la loro area: sotto il totale, la
+    // popolazione e i poli del percorso sono parziali e il documento lo dice
+    p.fermateConIsocrona = sue.length;
   }
   return geom.size;
 }
@@ -600,12 +608,12 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
   // la rete li paga, sui km a vuoto. Un errore qui non costa la relazione: il
   // capitolo dei costi dice che l'incasso non è stato calcolato.
   let incasso: any = null;
+  const kmPerCorsa = new Map<string, number>();
   try {
     await rileggiReti();
     const idCorse = [...new Set(shifts.flatMap((s: any) => (s?.trips ?? [])
       .filter((t: any) => t?.type === "trip").map((t: any) => String(t?.tripId ?? ""))))]
       .filter((x) => UUID_RE.test(x));
-    const kmPerCorsa = new Map<string, number>();
     if (psId && idCorse.length > 0) {
       const lunghezze = await lunghezzePercorsi(String(psId));
       const varianti = rows(await db.execute(sql`
@@ -671,15 +679,36 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
         km: null as number | null,
       };
     });
-  // km per linea dai tracciati (distanza shape × corse) quando disponibile
-  if (psId && lines.length > 0) {
+  // km per linea: la somma dei percorsi veri delle sue corse, gli stessi km
+  // dell'incasso e del capitolo dei turni macchina. Prima era la media dei
+  // tracciati di TUTTE le varianti della linea (anche quelle senza corse quel
+  // giorno) per il numero di corse: 2.068 km contro i 2.384 del resto.
+  const kmPerLinea = new Map<string, number>();
+  for (const s of shifts) {
+    for (const t of (s?.trips ?? [])) {
+      if (t?.type !== "trip") continue;
+      const km = kmPerCorsa.get(String(t?.tripId ?? ""));
+      if (km == null) continue;
+      const k = String(t?.routeName ?? "");
+      kmPerLinea.set(k, (kmPerLinea.get(k) ?? 0) + km);
+    }
+  }
+  for (const l of lines) {
+    const km = kmPerLinea.get(String(l.name ?? ""));
+    if (km != null && km > 0) l.km = Math.round(km * 10) / 10;
+  }
+  // dove i percorsi non ci sono: distanza media dei tracciati × corse
+  if (psId && lines.some((l) => l.km == null)) {
     const kmR = rows(await db.execute(sql`
       SELECT v.route_id, AVG(COALESCE(sh.distance_m, 0))::float AS avg_m
         FROM ps_route_variants v LEFT JOIN ps_shapes sh ON sh.variant_id = v.id
        WHERE v.project_id = ${psId}::uuid GROUP BY v.route_id
     `));
     const avgM = new Map(kmR.map((x: any) => [x.route_id, Number(x.avg_m) || 0]));
-    for (const l of lines) { const m = avgM.get(l.routeId); if (m && l.trips) l.km = Math.round((m * l.trips) / 100) / 10; }
+    for (const l of lines) {
+      if (l.km != null) continue;
+      const m = avgM.get(l.routeId); if (m && l.trips) l.km = Math.round((m * l.trips) / 100) / 10;
+    }
   }
 
   // Registro attività del progetto di pianificazione (con attribuzione)

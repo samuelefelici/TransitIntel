@@ -55,6 +55,19 @@ async function fetchIsochrone(lng: number, lat: number, rangeSeconds: number[]):
 const r4 = (n: number) => Math.round(n * 10000) / 10000;
 
 /**
+ * L'isocrona di un punto SOLO dalla cache, senza chiamare il provider: null se
+ * non c'è. Serve a chi ha un tetto di chiamate nuove (la relazione di processo)
+ * per non contare nel tetto quelle già in archivio.
+ */
+export async function isochroneFromCache(lng: number, lat: number, minutes: number): Promise<any | null> {
+  const cached = await db.select({ geojson: isochroneCache.geojson })
+    .from(isochroneCache)
+    .where(and(eq(isochroneCache.latRound, r4(lat)), eq(isochroneCache.lngRound, r4(lng)), eq(isochroneCache.minutes, minutes)))
+    .limit(1);
+  return cached.length > 0 ? cached[0].geojson : null;
+}
+
+/**
  * Recupera le geometrie isocrona per più bande (minuti) da un punto, usando la
  * cache; le bande mancanti sono richieste in UNA sola chiamata al provider.
  * Ritorna { minuti: geometry }. Le bande non ottenute sono assenti dalla mappa.
