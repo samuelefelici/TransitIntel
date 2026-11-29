@@ -3,7 +3,7 @@
  * le vittorie di ogni piano.
  */
 import { describe, it, expect } from "vitest";
-import { scelteDelProgetto, migliore, vittorie, type Riga } from "./index";
+import { scelteDelProgetto, migliore, vittorie, type Riga } from "./confronto-righe";
 
 describe("confronto a piani", () => {
   it("ogni turno guida col suo turno macchina, e il turno macchina da solo", () => {
