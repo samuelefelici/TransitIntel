@@ -2515,11 +2515,36 @@ def _pair_piece_max(rules: dict, kinds: tuple[str, ...] = ("semiunico", "spezzat
     return max(60, min(bounds))
 
 
+def _tipi_vietati() -> set[str]:
+    """I tipi di turno che i vincoli globali dell'operatore vietano del tutto
+    sull'intera soluzione (numerico con max 0, percentuale con massimo 0%)."""
+    out: set[str] = set()
+    for v in VINCOLI_GLOBALI or []:
+        if v.get("perResidenza"):
+            continue
+        if ((v.get("tipo") == "numerico" and v.get("max") == 0)
+                or (v.get("tipo") == "percentuale" and v.get("maxPct") == 0)):
+            out.update(v.get("tipologie") or [])
+    return out
+
+
+def _intero_piece_max(rules: dict) -> int:
+    """Lunghezza massima (min) di un pezzo che da solo fa un turno intero: il
+    nastro (e il lavoro) dell'intero al netto di pre-turno e trasferimenti,
+    come _pair_piece_max per le coppie, ma col trasferimento più lungo: un
+    pezzo che sfora l'intero di cinque minuti non è un intero (prova reale,
+    una domenica urbana: col trasferimento centrale due pezzi a 439′ e 440′)."""
+    ovh = pre_turno_for(DEPOT_TRANSFER_OUTER) + DEPOT_TRANSFER_OUTER * 2
+    r = rules.get("intero", SHIFT_RULES["intero"])
+    return max(60, min(int(r["maxNastro"]), int(r.get("maxLavoro", r["maxNastro"]))) - ovh)
+
+
 def build_pair_aware_segments(
     blocks: list[VehicleBlock], clusters: list[Cluster], rules: dict,
     full_candidates: dict[str, list[CutCandidate]] | None = None,
     cut_only_at_clusters: bool = True,
     piece_max: int | None = None,
+    ritaglia: bool = False,
 ) -> tuple[list[Segment], dict[str, list[Segment]]] | None:
     """Segmentazione PAIR-AWARE: ogni blocco viene tagliato nel numero di pezzi
     necessario perché ciascun pezzo stia sotto _pair_piece_max. Scelta dei
@@ -2531,6 +2556,10 @@ def build_pair_aware_segments(
     e su un blocco lungo lascia solo pochi punti, spesso tutti nella stessa
     metà della giornata); qui il filtro sui cluster viene riapplicato.
 
+    ritaglia: ritaglia anche i blocchi che la storica divide già in quel
+    numero di pezzi (o in più): serve ai pezzi da intero («solo interi»),
+    dove contano la lunghezza e i punti di taglio, non solo quanti sono.
+
     Ritorna (segmenti, mappa veicolo→segmenti) oppure None se nessun blocco
     cambia rispetto alla segmentazione storica (allora la gara non serve).
     """
@@ -2539,10 +2568,14 @@ def build_pair_aware_segments(
     seg_map: dict[str, list[Segment]] = {}
     changed = False
 
+    # Un pezzo da intero più lungo del bersaglio non fa un turno da solo (e
+    # in coppia sarebbe un tipo vietato): lì la penalità pesa dieci volte.
+    sopra = 5.0 if ritaglia else 0.5
+
     def _pen(length: int) -> float:
         p = 0.0
         if length > piece_max:
-            p += (length - piece_max) * 0.5
+            p += (length - piece_max) * sopra
         if length < PAIR_PIECE_MIN_LEN:
             p += (PAIR_PIECE_MIN_LEN - length) * 0.3
         return p
@@ -2556,7 +2589,7 @@ def build_pair_aware_segments(
         cands = sorted((c for c in pool
                         if c.cut_type == "inter" and (c.allows_cambio or not cut_only_at_clusters)),
                        key=lambda c: c.index)
-        if need <= 1 or need <= len(legacy) or len(cands) < need - 1:
+        if need <= 1 or (need <= len(legacy) and not ritaglia) or len(cands) < need - 1:
             seg_map[b.vehicle_id] = legacy
             seg_all.extend(legacy)
             continue
@@ -2588,38 +2621,60 @@ def build_pair_aware_segments(
                 seg_all.extend(legacy)
                 continue
 
-        k_cuts = need - 1
         n = len(cands)
         NEG = float("-inf")
-        best = [[NEG] * n for _ in range(k_cuts + 1)]
-        back = [[-1] * n for _ in range(k_cuts + 1)]
-        for j in range(n):
-            best[1][j] = cands[j].score - _pen(_piece_len(None, j)) - _pen_drive(None, j)
-        for k in range(2, k_cuts + 1):
+
+        def _scegli(k_cuts: int) -> list[int] | None:
+            """I k_cuts tagli migliori (posizioni in cands, in ordine) o None."""
+            best = [[NEG] * n for _ in range(k_cuts + 1)]
+            back = [[-1] * n for _ in range(k_cuts + 1)]
             for j in range(n):
-                for i in range(j):
-                    if best[k - 1][i] == NEG or cands[j].index <= cands[i].index:
-                        continue
-                    v = best[k - 1][i] + cands[j].score - _pen(_piece_len(i, j)) - _pen_drive(i, j)
-                    if v > best[k][j]:
-                        best[k][j], back[k][j] = v, i
-        bj, bv = -1, NEG
-        for j in range(n):
-            if best[k_cuts][j] == NEG:
-                continue
-            v = best[k_cuts][j] - _pen(_piece_len(j, None)) - _pen_drive(j, None)
-            if v > bv:
-                bv, bj = v, j
-        if bj < 0:
+                best[1][j] = cands[j].score - _pen(_piece_len(None, j)) - _pen_drive(None, j)
+            for k in range(2, k_cuts + 1):
+                for j in range(n):
+                    for i in range(j):
+                        if best[k - 1][i] == NEG or cands[j].index <= cands[i].index:
+                            continue
+                        v = best[k - 1][i] + cands[j].score - _pen(_piece_len(i, j)) - _pen_drive(i, j)
+                        if v > best[k][j]:
+                            best[k][j], back[k][j] = v, i
+            bj, bv = -1, NEG
+            for j in range(n):
+                if best[k_cuts][j] == NEG:
+                    continue
+                v = best[k_cuts][j] - _pen(_piece_len(j, None)) - _pen_drive(j, None)
+                if v > bv:
+                    bv, bj = v, j
+            if bj < 0:
+                return None
+            pos: list[int] = []
+            k, j = k_cuts, bj
+            while k >= 1 and j >= 0:
+                pos.append(j)
+                j = back[k][j]
+                k -= 1
+            return sorted(pos)
+
+        def _pezzo_piu_lungo(pos: list[int]) -> int:
+            bordi = [None, *pos, None]
+            return max(_piece_len(bordi[q], bordi[q + 1]) for q in range(len(bordi) - 1))
+
+        scelti = _scegli(need - 1)
+        # Pezzi da intero: se con quei tagli un pezzo resta troppo lungo (le
+        # corse non si dividono dove servirebbe) un pezzo in più, finché il
+        # più lungo si accorcia: troppo lungo non fa un intero da solo.
+        pezzi_ora = need
+        while (ritaglia and scelti is not None and pezzi_ora < PAIR_MAX_PIECES and n >= pezzi_ora
+               and _pezzo_piu_lungo(scelti) > piece_max):
+            altri = _scegli(pezzi_ora)
+            if altri is None or _pezzo_piu_lungo(altri) >= _pezzo_piu_lungo(scelti):
+                break
+            scelti, pezzi_ora = altri, pezzi_ora + 1
+        if scelti is None:
             seg_map[b.vehicle_id] = legacy
             seg_all.extend(legacy)
             continue
-        chosen: list[CutCandidate] = []
-        k, j = k_cuts, bj
-        while k >= 1 and j >= 0:
-            chosen.append(cands[j])
-            j = back[k][j]
-            k -= 1
+        chosen: list[CutCandidate] = [cands[q] for q in scelti]
         chosen.sort(key=lambda c: c.index)
 
         segs: list[Segment] = []
@@ -2630,6 +2685,18 @@ def build_pair_aware_segments(
             prev = c.index + 1
         segs.append(_make_segment(b.vehicle_id, b.vehicle_type, trips[prev:], "second",
                                   chosen[-1].index, clusters, block=b))
+        if [(sg.start_min, sg.end_min) for sg in segs] == [(sg.start_min, sg.end_min) for sg in legacy]:
+            seg_map[b.vehicle_id] = legacy      # stessi tagli della storica
+            seg_all.extend(legacy)
+            continue
+        # Pezzi da intero solo fra una corsa e l'altra: su un bus con pochi
+        # punti di cambio fra le corse un pezzo resta troppo lungo, e la
+        # storica (che taglia anche dentro una corsa) fa meglio. Lì resta lei.
+        lungo = max(sg.end_min - sg.start_min for sg in segs)
+        if ritaglia and lungo > piece_max and max(sg.end_min - sg.start_min for sg in legacy) < lungo:
+            seg_map[b.vehicle_id] = legacy
+            seg_all.extend(legacy)
+            continue
         seg_map[b.vehicle_id] = segs
         seg_all.extend(segs)
         changed = True
@@ -5324,6 +5391,15 @@ def _imposta(user_config: dict, vehicle_shifts_raw: list, time_limit_sec: float,
     return config, clusters, bds
 
 
+def _sforo_vincoli(duties: list) -> int:
+    """Turni fuori dai vincoli globali dell'operatore (0 senza vincoli):
+    la stessa misura della fase di assorbimento."""
+    if not VINCOLI_GLOBALI:
+        return 0
+    import crew_assorbimento
+    return crew_assorbimento.sforo_vincoli_globali(sys.modules[__name__], duties)
+
+
 def _turni_dei_blocchi(vehicle_shifts_raw: list, config: dict, clusters: list, bds: "BDSConfig",
                       scadenza: float) -> tuple[list, list, list]:
     """Fasi 1-4: parsing, analisi, segmenti e ottimizzazione, con le regole
@@ -5381,7 +5457,12 @@ def _turni_dei_blocchi(vehicle_shifts_raw: list, config: dict, clusters: list, b
         # e pezzi più lunghi accoppiabili solo in semiunico (lavoro fino a 8h):
         # il portfolio decide quale rende di più su questa rete.
         targets: list[int] = []
-        for t in (_pair_piece_max(_rules), _pair_piece_max(_rules, ("semiunico",)), *PAIR_EXTRA_TARGETS):
+        # «Solo interi» (l'operatore vieta semiunici e spezzati): i pezzi per
+        # accoppiarsi in quei tipi non servono e dividerebbero il tempo del
+        # CP-SAT; corre invece una segmentazione a pezzi da intero.
+        solo_interi = {"semiunico", "spezzato"} <= _tipi_vietati()
+        for t in ((_intero_piece_max(_rules),) if solo_interi else
+                  (_pair_piece_max(_rules), _pair_piece_max(_rules, ("semiunico",)), *PAIR_EXTRA_TARGETS)):
             if t not in targets:
                 targets.append(t)
         seen_shapes: set[tuple] = set()
@@ -5393,6 +5474,7 @@ def _turni_dei_blocchi(vehicle_shifts_raw: list, config: dict, clusters: list, b
                 full_candidates=full_cut_candidates,
                 cut_only_at_clusters=bool(config.get("cutOnlyAtClusters", True)),
                 piece_max=t,
+                ritaglia=solo_interi,
             )
             if pv is None:
                 continue
@@ -5400,7 +5482,7 @@ def _turni_dei_blocchi(vehicle_shifts_raw: list, config: dict, clusters: list, b
             if shape in seen_shapes:
                 continue
             seen_shapes.add(shape)
-            variants.append((f"pair-aware ≤{t}'", pv[0], pv[1]))
+            variants.append((f"{'interi' if solo_interi else 'pair-aware'} ≤{t}'", pv[0], pv[1]))
     if not variants:
         duties = optimize_multi_scenario(blocks, segments, config, max(1.0, _tempo_rimasto(scadenza)),
                                          clusters, bds, deadline=scadenza)
@@ -5433,12 +5515,16 @@ def _turni_dei_blocchi(vehicle_shifts_raw: list, config: dict, clusters: list, b
                                             deadline=scadenza, garantisci_tentativo=(k == 0))
             costruzione = max(costruzione, float(LAST_OPTIMIZATION_ANALYSIS.get("modelBuildSec") or 0))
             sc = _score_solution(d_var, rates_cmp, bds, clusters)
+            # Con i vincoli globali dell'operatore vince prima chi ne sfora
+            # meno (turni di un tipo vietato), poi lo score: come nel CP-SAT.
+            fuori = _sforo_vincoli(d_var)
             snap = (list(LAST_SCENARIO_RESULTS), dict(LAST_OPTIMIZATION_ANALYSIS))
             results.append({"label": label, "segments": len(segs), "duties": len(d_var),
-                            "score": round(sc, 1)})
-            log(f"[V4][PAIR-AWARE] {label}: {len(segs)} segmenti → {len(d_var)} turni (score {sc:.0f})")
-            if best_pick is None or sc < best_pick[0]:
-                best_pick = (sc, label, d_var, segs, seg_map, snap)
+                            "score": round(sc, 1), **({"fuoriVincoli": fuori} if VINCOLI_GLOBALI else {})})
+            log(f"[V4][PAIR-AWARE] {label}: {len(segs)} segmenti → {len(d_var)} turni (score {sc:.0f}"
+                + (f", {fuori} fuori vincoli)" if VINCOLI_GLOBALI else ")"))
+            if best_pick is None or (fuori, sc) < best_pick[0]:
+                best_pick = ((fuori, sc), label, d_var, segs, seg_map, snap)
         _, win_label, duties, segments, win_map, win_snap = best_pick
         for b in blocks:
             b.segments = win_map.get(b.vehicle_id, b.segments)

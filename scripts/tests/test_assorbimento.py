@@ -126,12 +126,13 @@ def test_con_il_vincolo_solo_interi_non_crea_turni_di_altri_tipi():
         prima = _corse(duties)
         nuovi, info = ca.assorbi(duties, blocks, config, clusters, bds,
                                  scadenza=time.monotonic() + 600, max_iterazioni=150000)
-        assert fuori(nuovi) <= 8, Counter(d.duty_type for d in nuovi)
         assert info["sforoVincoliPrima"] == 8
-        if info["accettata"]:
-            assert info["sforoVincoliDopo"] == fuori(nuovi) <= 8
-            assert _corse(nuovi) == prima
-            assert v4.validate_all_bds(nuovi, bds, clusters)["totalViolations"] == 0
+        # il vincolo dell'operatore viene prima del costo: la fase toglie turni
+        # vietati anche quando lo score non scende
+        assert info["accettata"], info
+        assert info["sforoVincoliDopo"] == fuori(nuovi) < 8, Counter(d.duty_type for d in nuovi)
+        assert _corse(nuovi) == prima
+        assert v4.validate_all_bds(nuovi, bds, clusters)["totalViolations"] == 0
     finally:
         v4.apply_vincoli_globali_config({})
 
@@ -235,3 +236,28 @@ def test_tempo_della_fase():
     assert ca.secondi_della_fase({}, 4) == 0               # sotto il secondo non parte
     assert ca.secondi_della_fase({"assorbimento": {"secondi": 30}}, 240) == 30
     assert ca.secondi_della_fase({"assorbimento": {"secondi": 300}}, 240) == 120   # mai più di metà
+
+
+def test_con_i_vincoli_dell_operatore_la_fase_ha_piu_tempo():
+    """Con «niente semiunici» (o un altro vincolo globale) il CP-SAT lavora su
+    tagli che non conoscono il vincolo: è l'assorbimento a ricomporre i turni."""
+    assert ca.ha_vincoli_globali(SOLO_INTERI) and not ca.ha_vincoli_globali({"bds": {"vincoliGlobali": []}})
+    assert ca.secondi_della_fase(SOLO_INTERI, 240) == 96        # 40% del tempo che resta
+    assert ca.secondi_della_fase(SOLO_INTERI, 1000) == 180      # mai oltre il massimo
+    assert ca.secondi_della_fase(SOLO_INTERI, 100) == 40
+    assert ca.secondi_della_fase({**SOLO_INTERI, "assorbimento": {"secondi": 30}}, 240) == 30
+
+
+def test_il_tempo_della_fase_si_divide_in_piu_ricotture(monkeypatch):
+    """Una ricottura si ferma da sola quando non migliora più, spesso ancora
+    calda: il tempo della fase va a più ricotture da semi diversi."""
+    config, clusters, bds, blocks, duties = _un_bus([(0, 8), (8, 16), (16, 24)])
+    monkeypatch.setattr(ca, "SECONDI_PER_RICOTTURA", 1.5)
+    nuovi, info = ca.assorbi(duties, blocks, config, clusters, bds, scadenza=time.monotonic() + 4.6)
+    assert info["ricotture"] == 3, info
+    assert info["accettata"] and len(nuovi) == 2
+    assert _corse(nuovi) == _corse(duties)
+    # con un tetto di mosse (le prove deterministiche) la ricottura è una
+    _, info1 = ca.assorbi(duties, blocks, config, clusters, bds,
+                          scadenza=time.monotonic() + 30, max_iterazioni=3000)
+    assert info1["ricotture"] == 1
