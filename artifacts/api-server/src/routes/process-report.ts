@@ -398,6 +398,10 @@ interface DossierExtra {
   plans?: { id?: any; at?: string; goal?: string; summary?: string; status?: string }[];
   /** Le linee di cui l'operatore vuole vedere le coincidenze (vuoto = tutte). */
   coincidenzeLinee?: string[];
+  /** Il dossier serve a un CONFRONTO fra due piani: senza le analisi pesanti
+   *  che il confronto non mostra (isocrone, territorio, coincidenze, passaggi
+   *  delle corse), che due volte costerebbero minuti e chiamate esterne. */
+  perConfronto?: boolean;
   logger?: { info: (...a: any[]) => void };
 }
 
@@ -621,14 +625,16 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
   // relazione, e senza provider il capitolo esce senza le aree.
   let isocroneCalcolate = 0;
   try {
-    isocroneCalcolate = await isocroneDeiPercorsi(percorsi, extra.logger ?? { info: () => {} });
-    await coperturaDeiPercorsi(percorsi, extra.logger ?? { info: () => {} });
+    if (!extra.perConfronto) {
+      isocroneCalcolate = await isocroneDeiPercorsi(percorsi, extra.logger ?? { info: () => {} });
+      await coperturaDeiPercorsi(percorsi, extra.logger ?? { info: () => {} });
+    }
   } catch (e: any) {
     (extra.logger ?? { info: () => {} }).info(`copertura pedonale non calcolata: ${e?.message ?? e}`);
   }
   // Le corse nello spazio e nel tempo, per il diagramma del capitolo 8.
   // I punti orari delle corse che finiscono nei fogli turno in allegato.
-  const passaggi = await passaggiDelleCorse(
+  const passaggi = extra.perConfronto ? {} : await passaggiDelleCorse(
     psId ? String(psId) : "",
     (crew?.driverShifts ?? []).flatMap((d: any) =>
       (d?.riprese ?? []).flatMap((r: any) => (r?.trips ?? []).map((t: any) => t?.tripId))),
@@ -637,7 +643,7 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
   // Il territorio intorno alla rete: chi ci abita, come si muove, il traffico.
   let territorio: any = null;
   try {
-    if (stops.length > 0) {
+    if (stops.length > 0 && !extra.perConfronto) {
       const lons = stops.map((x: any) => Number(x.lon)), lats = stops.map((x: any) => Number(x.lat));
       const m = 0.02;   // ~2 km di contorno, il territorio non finisce all'ultima fermata
       territorio = await contestoDelTerritorio(
@@ -756,7 +762,9 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
   // la relazione racconta il piano senza dire che servizio produce. Se non si
   // riesce a calcolarla il documento esce lo stesso, dichiarando il motivo.
   let coincidenze: any = null;
-  if (sc.feed_id && sc.date) {
+  if (extra.perConfronto) {
+    coincidenze = null;
+  } else if (sc.feed_id && sc.date) {
     try {
       coincidenze = await coincidenceMapFor(String(sc.feed_id), {
         date: serviceDate ?? "", psProjectId: ps?.id ? String(ps.id) : null,
@@ -868,6 +876,94 @@ router.post("/service-program/scenarios/:id/report", async (req: Request, res: R
   } catch (err: any) {
     req.log.error(err, "process report generation failed");
     res.status(500).json({ error: err?.message ?? "errore generazione relazione" });
+  }
+});
+
+/**
+ * GET /api/service-program/scenarios/:id/comparabili — i piani con cui
+ * confrontare questo: gli scenari di turni macchina dello stesso progetto di
+ * scheduling che l'utente può aprire, ciascuno coi suoi turni guida salvati.
+ */
+router.get("/service-program/scenarios/:id/comparabili", async (req: Request, res: Response) => {
+  try {
+    const acc = await requireVehicleScenarioRead(req, res, String(req.params.id));
+    if (!acc) return;
+    const sc = rows(await db.execute(sql`SELECT id, project_id FROM service_program_scenarios WHERE id = ${String(req.params.id)}::uuid`))[0];
+    const scenari = rows(await db.execute(sql`
+      SELECT s.id, s.name, s.date, s.created_at FROM service_program_scenarios s
+       WHERE ${sc?.project_id ? sql`s.project_id = ${sc.project_id}::uuid` : sql`s.id = ${String(req.params.id)}::uuid`}
+         AND ${vehicleScenariosAccessibleWhere(req.user!.id, isAdmin(req))}
+       ORDER BY s.created_at DESC LIMIT 50`));
+    const ids = scenari.map((x: any) => String(x.id));
+    const turni = ids.length === 0 ? [] : rows(await db.execute(sql`
+      SELECT id, name, created_at, service_program_scenario_id,
+             (result->'summary'->>'totalDriverShifts')::int AS turni
+        FROM driver_shift_scenarios WHERE service_program_scenario_id = ANY(${uuidArray(ids)})
+       ORDER BY created_at DESC`));
+    res.json({ scenari: scenari.map((x: any) => ({
+      id: x.id, name: x.name, date: x.date, createdAt: x.created_at,
+      turniGuida: turni.filter((t: any) => String(t.service_program_scenario_id) === String(x.id))
+        .map((t: any) => ({ id: t.id, name: t.name, createdAt: t.created_at, turni: t.turni ?? null })),
+    })) });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? "errore" });
+  }
+});
+
+/**
+ * POST /api/service-program/reports/compare — la relazione di CONFRONTO fra
+ * due piani (turni macchina + turni guida), anche dello stesso scenario di
+ * turni macchina. Corpo: { a: {scenarioId, dssId}, b: {scenarioId, dssId}, title? }.
+ * Si salva fra le relazioni, sullo scenario del piano A.
+ */
+router.post("/service-program/reports/compare", async (req: Request, res: Response) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, any>;
+    const parte = (x: any) => ({
+      scenarioId: String(x?.scenarioId ?? ""),
+      dssId: typeof x?.dssId === "string" && UUID_RE.test(x.dssId) ? x.dssId : null,
+    });
+    const A = parte(b.a), B = parte(b.b);
+    if (!UUID_RE.test(A.scenarioId) || !UUID_RE.test(B.scenarioId)) {
+      res.status(400).json({ error: "servono due piani: a e b, ciascuno con scenarioId (e dssId dei turni guida)" }); return;
+    }
+    if (A.scenarioId === B.scenarioId && A.dssId === B.dssId) {
+      res.status(400).json({ error: "i due piani sono lo stesso: scegli un altro turno guida o un altro scenario" }); return;
+    }
+    const accA = await requireVehicleScenarioRead(req, res, A.scenarioId);
+    if (!accA) return;
+    const accB = await requireVehicleScenarioRead(req, res, B.scenarioId);
+    if (!accB) return;
+    const extra: DossierExtra = { perConfronto: true, logger: req.log };
+    const da = await buildProcessDossier(A.scenarioId, A.dssId, extra);
+    const dbb = await buildProcessDossier(B.scenarioId, B.dssId, extra);
+    // un turno guida chiesto che non è di quello scenario non si sostituisce in silenzio
+    for (const [chiesto, dos] of [[A.dssId, da], [B.dssId, dbb]] as const) {
+      if (chiesto && dos?.meta?.dssId !== chiesto) {
+        res.status(400).json({ error: "il turno guida indicato non appartiene a quello scenario di turni macchina" }); return;
+      }
+    }
+    const titolo = typeof b.title === "string" && b.title.trim() ? b.title.slice(0, 200)
+      : `Confronto · ${da.meta?.dssName ?? da.meta?.scenarioName ?? "A"} / ${dbb.meta?.dssName ?? dbb.meta?.scenarioName ?? "B"}`;
+    const dossier = {
+      meta: { title: titolo, generatedAt: new Date().toISOString().slice(0, 16).replace("T", " "),
+              author: req.user?.fullName ?? req.user?.email ?? null, company: typeof b.company === "string" ? b.company.slice(0, 120) : null },
+      confronto: { a: da, b: dbb },
+    };
+    const built = await runReportBuilder(dossier, req.log);
+    const ins = rows(await db.execute(sql`
+      INSERT INTO process_reports (scenario_id, dss_id, project_id, ps_project_id, owner_user_id, title, is_test, summary, dossier, html)
+      VALUES (${A.scenarioId}::uuid, ${da.meta?.dssId ?? null}::uuid, ${accA.projectId ?? null}::uuid,
+              ${null}::uuid, ${req.user!.id}::uuid, ${titolo}, ${false},
+              ${JSON.stringify(built.summary ?? {})}::jsonb, ${JSON.stringify(dossier)}::jsonb, ${built.html})
+      RETURNING id, created_at
+    `));
+    const id = ins[0]?.id;
+    res.json({ reportId: id, title: titolo, createdAt: ins[0]?.created_at, path: `/fucina/relazioni/${id}`,
+               htmlPath: `/api/service-program/reports/${id}/html`, summary: built.summary, sizeChars: built.html.length });
+  } catch (err: any) {
+    req.log.error(err, "compare report generation failed");
+    res.status(500).json({ error: err?.message ?? "errore generazione confronto" });
   }
 });
 

@@ -807,7 +807,7 @@ def test_la_copertina_e_un_frontespizio():
                       "scenarioName": "Argos · giro BC"})
     html = rb.render_cover(d)
     assert 'class="copertina"' in html and 'class="marchio"' in html
-    assert "Conerobus" in html and "TransitIntel" in html
+    assert "Conerobus" in html and "Cerbero" in html and "TransitIntel" not in html
     assert 'class="frontespizio"' in html
     for etichetta in ("Giorno di servizio", "Giorno-tipo", "Scenario", "Redatta da", "Prodotta il"):
         assert etichetta in html, etichetta

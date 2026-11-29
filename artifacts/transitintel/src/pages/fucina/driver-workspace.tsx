@@ -66,6 +66,7 @@ import { AMBITO_VUOTO, conAutoAziendali, configPerIlSolver, scelteAttive, type A
 import { AmbitoDelCalcoloPanel, type ClusterDelCalcolo } from "@/pages/fucina/turni-guida/AmbitoDelCalcoloPanel";
 import { DssCompareDialog } from "@/pages/fucina/turni-guida/DssCompareDialog";
 import { ReportOptionsDialog, lineeDelPiano } from "@/pages/fucina/ReportOptionsDialog";
+import { CompareReportDialog } from "@/pages/fucina/CompareReportDialog";
 import { LetturaDelRisultato, CoperturaTurniMacchina } from "@/pages/fucina/turni-guida/lettura-risultato";
 import { AlgoGuide, CSP_GUIDE } from "@/components/StepGuide";
 import WorkWindowPanel, { type WorkShiftView } from "@/components/WorkWindowPanel";
@@ -122,6 +123,7 @@ export default function DriverWorkspace({
   /* La relazione nasce dal turno guida aperto e si porta dietro i suoi turni macchina e il progetto */
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
+  const [confrontoOpen, setConfrontoOpen] = useState(false);
   /* Lettura del risultato sotto il Gantt: analisi, classifica, distribuzioni, conformità, riassunti, elenco */
   const [letturaOpen, setLetturaOpen] = useState(true);
   /* I turni macchina dello scenario: servono alla copertura */
@@ -1611,6 +1613,15 @@ export default function DriverWorkspace({
               <FileText className="w-3 h-3" /> {reportBusy ? "Relazione…" : "Relazione"}
             </button>
           )}
+          {vehicleScenarioId && dssAperto && (
+            <button
+              onClick={() => setConfrontoOpen(true)}
+              title="Relazione di confronto fra questo turno guida e un altro piano del progetto (anche sugli stessi turni macchina)"
+              className="flex items-center gap-1.5 text-[11px] text-cyan-300 px-2.5 py-1 rounded border border-cyan-500/40 hover:bg-cyan-500/10 transition"
+            >
+              <ArrowRightLeft className="w-3 h-3" /> Confronto
+            </button>
+          )}
           <button
             onClick={() => setWwOpen(o => !o)}
             title="Finestra di lavoro: trascina turni interi, spacchetta, componi bozze e rimpacchetta"
@@ -2697,6 +2708,16 @@ export default function DriverWorkspace({
           busy={reportBusy}
           onClose={() => setReportDialogOpen(false)}
           onConfirm={opts => void generaRelazione(opts)}
+        />
+      )}
+
+      {/* ── Relazione di confronto fra il turno guida aperto e un altro piano ── */}
+      {confrontoOpen && vehicleScenarioId && dssAperto && (
+        <CompareReportDialog
+          scenarioId={vehicleScenarioId}
+          dssId={dssAperto}
+          nomeA={savedDss.find(x => x.id === dssAperto)?.name ?? null}
+          onClose={() => setConfrontoOpen(false)}
         />
       )}
 

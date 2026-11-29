@@ -353,7 +353,7 @@ def render_cover(d: dict) -> str:
     out = ['<section class="copertina">']
     out.append('<div class="marchio"><span class="bollo"></span>'
                f'<span class="chi">{esc(azienda) if azienda else "Piano di esercizio"}</span>'
-               '<span class="prodotto">TransitIntel</span></div>')
+               '<span class="prodotto">Cerbero</span></div>')
     out.append(f"<h1>{esc(title)}</h1>")
     if sub:
         out.append(f'<p class="lead">{esc(sub)}</p>')
@@ -2357,6 +2357,9 @@ def _capitolo(render, dossier: dict, nome: str) -> str:
 
 
 def build(dossier: dict) -> str:
+    if isinstance(dossier.get("confronto"), dict):
+        import report_confronto
+        return report_confronto.build(dossier)
     m = dossier.get("meta") or {}
     title = m.get("title") or "Relazione del piano di esercizio"
     capitoli = [(render_cover, "copertina"), (render_summary, "sintesi"), (render_network, "rete"),
@@ -2366,11 +2369,14 @@ def build(dossier: dict) -> str:
     body = "".join(_capitolo(r, dossier, nome) for r, nome in capitoli)
     return (f'<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{esc(title)}</title><style>{rc.CSS}</style></head><body><div class="page">{body}'
-            f'<p class="meta">Relazione generata automaticamente da TransitIntel · {esc(m.get("generatedAt") or "")}</p></div></body></html>')
+            f'<p class="meta">Relazione generata automaticamente da Cerbero · {esc(m.get("generatedAt") or "")}</p></div></body></html>')
 
 
 def summary_of(dossier: dict) -> dict:
     """Sintesi numerica della relazione (per la chat e per l'elenco relazioni)."""
+    if isinstance(dossier.get("confronto"), dict):
+        import report_confronto
+        return report_confronto.summary_of(dossier)
     vm = g(dossier, "final", "vsp", "metrics", default={}) or {}
     ds = g(dossier, "final", "crew", "driverShifts", default=[]) or []
     cs = g(dossier, "final", "crew", "summary", default={}) or {}
