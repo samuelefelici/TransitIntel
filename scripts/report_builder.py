@@ -93,6 +93,32 @@ def vehicle_cost_net(d: dict) -> float:
         return 0.0
 
 
+def economia(d: dict) -> dict | None:
+    """Incasso, costo e margine del piano, o None se l'incasso manca.
+
+    L'incasso e' il corrispettivo chilometrico (dossier.incasso, calcolato dal
+    server con i km veri dei percorsi); il costo e' quello del documento
+    (vetture al netto delle penalita' d'arco, piu' guida). Sintesi e capitolo
+    dei costi leggono da qui, cosi' non dicono due numeri diversi."""
+    inc = d.get("incasso")
+    if not isinstance(inc, dict) or inc.get("errore") or not isinstance(inc.get("totale"), dict):
+        return None
+    tot = inc["totale"]
+    cs = g(d, "final", "crew", "summary", default={}) or {}
+    ds = g(d, "final", "crew", "driverShifts", default=[]) or []
+    vcost = vehicle_cost_net(d)
+    ccost = float(cs.get("totalDailyCost") or sum(float(x.get("costEuro") or 0) for x in ds) or 0)
+    euro = float(tot.get("euro") or 0)
+    costo = vcost + ccost
+    return {"incasso": euro, "euroLinea": float(tot.get("euroLinea") or 0), "euroVuoti": float(tot.get("euroVuoti") or 0),
+            "kmLinea": float(tot.get("kmLinea") or 0), "kmVuoto": float(tot.get("kmVuoto") or 0),
+            "kmVuotoPagati": float(tot.get("kmVuotoPagati") or 0), "corseSenzaKm": int(tot.get("corseSenzaKm") or 0),
+            "corse": int(tot.get("corse") or 0), "costo": costo, "costoVetture": vcost, "costoGuida": ccost,
+            "margine": euro - costo, "copertura": (100.0 * euro / costo) if costo > 0 else None,
+            "reti": inc.get("reti") or [], "retiSenzaCorrispettivo": inc.get("retiSenzaCorrispettivo") or [],
+            "fonte": inc.get("fonte") or ""}
+
+
 def section(id_: str, title: str, first: bool = False) -> str:
     cls = ' class="first"' if first else ""
     return f'<h2 id="{id_}"{cls}>{esc(title)}</h2>'
@@ -281,7 +307,7 @@ TOC = [("sintesi", "1. Sintesi"), ("rete", "2. Rete e contesto"),
        ("pianificazione", "3. Pianificazione del servizio"), ("metodo", "4. Metodo e modelli matematici"),
        ("macchina", "5. Turni macchina"), ("guida", "6. Turni guida"),
        ("ciclo", "7. Il ciclo integrato"), ("coincidenze", "8. Coincidenze fra linee"),
-       ("costi", "9. Costi"), ("scenari", "10. Scenari confrontati"), ("allegati", "11. Allegati")]
+       ("costi", "9. Costi, incasso e margine"), ("scenari", "10. Scenari confrontati"), ("allegati", "11. Allegati")]
 
 
 def render_cover(d: dict) -> str:
@@ -339,11 +365,19 @@ def render_summary(d: dict) -> str:
     total = vcost + ccost
     cars = g(d, "final", "params", "companyCars", default=None)
     car_peak = cs.get("companyCarsMaxSimultaneous")
-    tiles = [("Corse coperte", fmt_n(vm.get("totalTrips") or 0), f'{fmt_n(vm.get("totalServiceKm") or 0, 1)} km di linea'),
+    eco = economia(d)
+    km_linea = (f'{fmt_n(eco["kmLinea"], 1)} km di linea' if eco and eco["kmLinea"] > 0
+                else f'{fmt_n(vm.get("totalServiceKm") or 0, 1)} km di linea (stima)')
+    tiles = [("Corse coperte", fmt_n(vm.get("totalTrips") or 0), km_linea),
              ("Vetture", fmt_n(vehicles), f'{fmt_n(vm.get("totalDeadheadKm") or 0, 1)} km fuorilinea'),
              ("Turni guida", fmt_n(n_duties), " · ".join(f'{st["byType"].get(k, 0)} {DUTY_TYPE_LABEL[k].lower()}' for k in DUTY_TYPE_ORDER if st["byType"].get(k))),
              ("Violazioni normative", fmt_n(st["violations"]), f'{st["warnings"]} avvisi'),
              ("Costo giornaliero", fmt_eur(total), f'vetture {fmt_eur(vcost)} · guida {fmt_eur(ccost)}')]
+    if eco:
+        tiles.append(("Incasso giornaliero", fmt_eur(eco["incasso"]),
+                      f'corrispettivo km: linea {fmt_eur(eco["euroLinea"])} · vuoti {fmt_eur(eco["euroVuoti"])}'))
+        _cop = f' · copre il {fmt_n(eco["copertura"], 1)} % del costo' if eco["copertura"] is not None else ""
+        tiles.append(("Margine giornaliero", fmt_eur(eco["margine"]), f"incasso − costo{_cop}"))
     if car_peak is not None:
         _mov = cs.get("companyCarsMovements")
         _conf = cs.get("companyCarsConflicts") or 0
@@ -362,6 +396,13 @@ def render_summary(d: dict) -> str:
         msgs.append(f'<b>{st["violations"]} violazioni</b> delle regole di struttura da sanare prima dell\'esercizio (dettaglio nel capitolo 6).')
     if st["warnings"]:
         msgs.append(f'{st["warnings"]} avvisi non bloccanti (pause pasto): parametro di severità impostato ad «avviso».')
+    if eco:
+        _segno = "un avanzo" if eco["margine"] >= 0 else "un disavanzo"
+        msgs.append(f'Il corrispettivo chilometrico porta <b>{fmt_eur(eco["incasso"])}</b> al giorno '
+                    f'({fmt_n(eco["kmLinea"], 1)} km in linea e {fmt_n(eco["kmVuotoPagati"], 1)} km a vuoto pagati); '
+                    f'contro un costo di {fmt_eur(eco["costo"])} lascia {_segno} di <b>{fmt_eur(abs(eco["margine"]))}</b>'
+                    + (f' (copertura {fmt_n(eco["copertura"], 1)} %).' if eco["copertura"] is not None else ".")
+                    + ' Dettaglio rete per rete nel capitolo 9.')
     if car_peak is not None and cars is not None:
         msgs.append(f'Le auto aziendali per i cambi in linea raggiungono un picco di {car_peak} su {cars} disponibili' + (" (vincolo rispettato)." if car_peak <= cars else " (<b>vincolo superato</b>)."))
     runs = d.get("runs") or []
@@ -1734,7 +1775,7 @@ def render_costs(d: dict) -> str:
     ds = g(d, "final", "crew", "driverShifts", default=[]) or []
     cs = g(d, "final", "crew", "summary", default={}) or {}
     costs = d.get("costs") or {}
-    out = [section("costi", "9. Costi")]
+    out = [section("costi", "9. Costi, incasso e margine")]
     unit = costs.get("unit") or unit_cost_table(g(d, "final", "params", default={}) or {})
     if unit:
         out.append("<h3>9.1 Valori unitari in uso</h3>")
@@ -1771,7 +1812,12 @@ def render_costs(d: dict) -> str:
         out.append(table(["Tipo", "Turni", "Costo", "Costo medio"], rows, numeric_from=1, total=("Totale", sum(cnt.values()), fmt_eur(sum(by_type.values())), fmt_eur(sum(by_type.values()) / max(1, sum(cnt.values())), 2))))
     if vm:
         out.append("<h3>9.4 Costo vetture</h3>")
-        rows = [("Vetture impiegate", fmt_n(vm.get("vehicles") or 0)), ("km di linea", fmt_n(vm.get("totalServiceKm") or 0, 1)), ("km fuorilinea", fmt_n(vm.get("totalDeadheadKm") or 0, 1)),
+        _eco = economia(d)
+        rows = [("Vetture impiegate", fmt_n(vm.get("vehicles") or 0))]
+        if _eco and _eco["kmLinea"] > 0:
+            rows.append(("km di linea (dai percorsi)", fmt_n(_eco["kmLinea"], 1)))
+        rows += [("km di linea stimati dal motore (durata × velocità media)", fmt_n(vm.get("totalServiceKm") or 0, 1)),
+                 ("km fuorilinea", fmt_n(vm.get("totalDeadheadKm") or 0, 1)),
                 ("Minuti fuorilinea", fmt_n(vm.get("totalDeadheadMin") or 0)), ("Costo vetture", fmt_eur(vcost, 2))]
         _ombra = shadow_eur(d)
         if _ombra > 0.005:
@@ -1781,8 +1827,57 @@ def render_costs(d: dict) -> str:
             rows.append(("Costo della soluzione di partenza (greedy)", fmt_eur(vm.get("greedyCostEur"), 2)))
             rows.append(("Risparmio dell'ottimizzazione", f'{fmt_eur(vm.get("savingsEur"), 2)} ({fmt_n(vm.get("savingsPct"), 1)} %)'))
         out.append(table(["Voce", "Valore"], rows, numeric_from=1))
+    out.append(render_incasso(d))
     out.append(para('<span class="small">Il costo annuo si ottiene moltiplicando il costo giornaliero per il numero di giorni del giorno-tipo nel calendario di esercizio; '
                     'la relazione non lo calcola finché i valori unitari non sono confermati.</span>'))
+    return "".join(out)
+
+
+def render_incasso(d: dict) -> str:
+    """9.5 Incasso e margine: il corrispettivo chilometrico rete per rete,
+    contro il costo del piano. Senza incasso nel dossier lo dice, non tace."""
+    out = ["<h3>9.5 Incasso e margine</h3>"]
+    inc = d.get("incasso")
+    eco = economia(d)
+    if eco is None:
+        motivo = inc.get("errore") if isinstance(inc, dict) and inc.get("errore") else "il dossier non porta l'incasso"
+        out.append(para(f"<i>Incasso non calcolato: {esc(motivo)}.</i>"))
+        return "".join(out)
+    out.append(para("L'incasso è il <b>corrispettivo chilometrico</b> che l'ente paga per il servizio: ogni rete ha il suo valore in "
+                    "€/km (Azienda → Reti e linee) e dice se lo paga anche sui km a vuoto. I km in linea sono quelli del percorso di "
+                    "ogni corsa; i km a vuoto quelli dei turni macchina: un vuoto verso una corsa prende il corrispettivo della rete "
+                    "di quella corsa, il rientro in deposito quello dell'ultima corsa fatta. È la stessa regola con cui il calcolo dei "
+                    "turni macchina sconta i km a vuoto."))
+    out.append(formula("Incasso = Σ<sub>reti</sub> c<sub>rete</sub> · (km<sub>linea</sub> + km<sub>vuoto pagati</sub>) "
+                       "&nbsp;&nbsp; Margine = Incasso − (C<sub>vetture</sub> + C<sub>guida</sub>)",
+                       "c = corrispettivo €/km della rete, al netto dell'IVA"))
+    rows = []
+    for r in eco["reti"]:
+        c = r.get("corrispettivoKm")
+        rows.append((r.get("nome") or r.get("rete"), "–" if c is None else fmt_eur(c, 2),
+                     "sì" if r.get("suVuoti") else "no", fmt_n(r.get("corse") or 0), fmt_n(r.get("kmLinea") or 0, 1),
+                     fmt_n(r.get("kmVuoto") or 0, 1), fmt_n(r.get("kmVuotoPagati") or 0, 1),
+                     fmt_eur(r.get("euroLinea") or 0, 2), fmt_eur(r.get("euroVuoti") or 0, 2), fmt_eur(r.get("euro") or 0, 2)))
+    if rows:
+        out.append(table(["Rete", "€/km", "Paga i vuoti", "Corse", "km in linea", "km a vuoto", "di cui pagati",
+                          "Incasso linea", "Incasso vuoti", "Incasso"], rows, numeric_from=1,
+                         total=("Totale", "", "", fmt_n(eco["corse"]), fmt_n(eco["kmLinea"], 1), fmt_n(eco["kmVuoto"], 1),
+                                fmt_n(eco["kmVuotoPagati"], 1), fmt_eur(eco["euroLinea"], 2), fmt_eur(eco["euroVuoti"], 2),
+                                fmt_eur(eco["incasso"], 2))))
+    cop = f'{fmt_n(eco["copertura"], 1)} %' if eco["copertura"] is not None else "–"
+    out.append(rc.kpi_row([("Incasso giornaliero", fmt_eur(eco["incasso"], 2), "corrispettivo chilometrico"),
+                           ("Costo giornaliero", fmt_eur(eco["costo"], 2), f'vetture {fmt_eur(eco["costoVetture"])} · guida {fmt_eur(eco["costoGuida"])}'),
+                           ("Margine giornaliero", fmt_eur(eco["margine"], 2), "incasso − costo"),
+                           ("Copertura del costo", cop, "incasso / costo"),
+                           ("Incasso per km in linea", fmt_eur(eco["incasso"] / eco["kmLinea"], 2) if eco["kmLinea"] > 0 else "–", "vuoti pagati compresi")]))
+    if eco["corseSenzaKm"]:
+        out.append(f'<div class="callout">{eco["corseSenzaKm"]} corse senza un percorso misurabile sono fuori dal conto: '
+                   f'l\'incasso è più basso del vero. Il percorso si disegna in Planning Studio.</div>')
+    if eco["retiSenzaCorrispettivo"]:
+        out.append(f'<div class="callout">Senza corrispettivo indicato, quindi con incasso zero: '
+                   f'{esc(", ".join(eco["retiSenzaCorrispettivo"]))}. Il valore si imposta in Azienda → Reti e linee.</div>')
+    out.append(para('<span class="small">Il costo è quello di questo capitolo: vetture al netto delle penalità d\'arco, più la guida. '
+                    'Il margine non comprende ricavi da titoli di viaggio né costi di struttura.</span>'))
     return "".join(out)
 
 
@@ -2143,6 +2238,8 @@ def summary_of(dossier: dict) -> dict:
         "byType": dict(st["byType"]), "violations": st["violations"], "warnings": st["warnings"],
         "vehicleCostEur": round(vcost, 2), "crewCostEur": round(ccost, 2), "totalCostEur": round(vcost + ccost, 2),
         "deadheadKm": vm.get("totalDeadheadKm"), "serviceKm": vm.get("totalServiceKm"),
+        **({"serviceKmPercorsi": round(_eco["kmLinea"], 1), "incassoEur": round(_eco["incasso"], 2),
+            "margineEur": round(_eco["margine"], 2)} if (_eco := economia(dossier)) else {}),
         "companyCarsPeak": cs.get("companyCarsMaxSimultaneous"), "runs": len(dossier.get("runs") or []),
         "lines": len(g(dossier, "network", "lines", default=[]) or []),
         "planningEvents": len(g(dossier, "planning", "timeline", default=[]) or []),

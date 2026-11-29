@@ -1196,3 +1196,45 @@ def test_lo_stesso_nodo_ha_lo_stesso_colore_nelle_due_figure():
         assert tinta in griglia and tinta in ritmo, f"{tinta} deve stare in tutte e due"
     # la legenda del ritmo compare una volta sola, non dodici
     assert ritmo.count("cambio stretto") == 1
+
+
+# ── Incasso e margine (corrispettivo chilometrico delle reti) ──────────────
+def _con_incasso(d):
+    d = json.loads(json.dumps(d))
+    d["incasso"] = {"reti": [{"rete": "urbano_ancona", "nome": "Urbano di Ancona", "corrispettivoKm": 2.6, "suVuoti": True,
+                              "corse": 4, "corseSenzaKm": 1, "kmLinea": 30.0, "kmVuoto": 3.2, "kmVuotoPagati": 3.2,
+                              "euroLinea": 78.0, "euroVuoti": 8.32, "euro": 86.32}],
+                    "totale": {"corse": 4, "corseSenzaKm": 1, "kmLinea": 30.0, "kmVuoto": 3.2, "kmVuotoPagati": 3.2,
+                               "euroLinea": 78.0, "euroVuoti": 8.32, "euro": 86.32},
+                    "retiSenzaCorrispettivo": ["Urbano di Jesi"], "fonte": "prova"}
+    return d
+
+
+def test_l_incasso_e_il_margine_stanno_in_sintesi_e_nei_costi():
+    d = _con_incasso(_dossier())
+    html = rb.build(d)
+    eco = rb.economia(d)
+    # costo del documento: vetture al netto delle penalità d'arco (100 − 12) + guida 600
+    assert round(eco["costo"], 2) == 688.0 and round(eco["margine"], 2) == round(86.32 - 688.0, 2)
+    assert "Incasso giornaliero" in html and "Margine giornaliero" in html
+    assert "9.5 Incasso e margine" in html and "9. Costi, incasso e margine" in html
+    assert "Urbano di Ancona" in html and "€ 2,60" in html and "€ 86,32" in html
+    # i km di linea della sintesi sono quelli dei percorsi, non la stima del motore
+    assert "30,0 km di linea" in html
+    assert "km di linea stimati dal motore" in html
+    # le due avvertenze: corse senza percorso, reti senza corrispettivo
+    assert "1 corse senza un percorso misurabile" in html and "Urbano di Jesi" in html
+    s = rb.summary_of(d)
+    assert s["incassoEur"] == 86.32 and s["serviceKmPercorsi"] == 30.0 and s["margineEur"] == round(86.32 - 688.0, 2)
+    assert "9. Costi, incasso e margine" in s["sections"]
+
+
+def test_senza_incasso_il_capitolo_lo_dice():
+    d = _dossier()
+    html = rb.build(d)
+    assert rb.economia(d) is None
+    assert "Incasso non calcolato" in html and "Incasso giornaliero" not in html
+    assert "km di linea (stima)" in html
+    d["incasso"] = {"errore": "incasso non calcolato: reti non lette"}
+    assert "reti non lette" in rb.build(d)
+    assert "incassoEur" not in rb.summary_of(d)

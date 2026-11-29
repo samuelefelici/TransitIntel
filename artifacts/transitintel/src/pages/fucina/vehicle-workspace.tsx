@@ -38,7 +38,7 @@ import { SaveScenarioDialog, LoadScenarioDialog } from "./ScenarioDialogs";
 import { exportScenarioToPrint } from "./VehicleShiftsPrintExport";
 import DeadheadEditorDialog, { type DeadheadChange } from "./DeadheadEditorDialog";
 import { AddVehicleShiftDialog, createEmptyVehicleShift, nextVehicleId } from "./AddVehicleShiftDialog";
-import { ReportOptionsDialog, lineeDelPiano } from "./ReportOptionsDialog";
+import { ReportOptionsDialog, lineeDelPiano, type TurnoGuidaDaScegliere } from "./ReportOptionsDialog";
 import { useDeadheadOperations } from "./useDeadheadOperations";
 import { InlineDeadheadPopover } from "./InlineDeadheadPopover";
 import WorkWindowPanel, { type WorkShiftView } from "@/components/WorkWindowPanel";
@@ -610,13 +610,26 @@ export default function VehicleWorkspace({
   // Prima di generare si chiede che cosa metterci dentro: il capitolo delle
   // coincidenze con tutte le linee insieme non si legge.
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
-  const generateProcessReport = useCallback(async (opts: { coincidenzeLinee: string[] }) => {
+  // I turni guida salvati su questi turni macchina: la relazione ne racconta
+  // uno, e si sceglie quale (prima prendeva in silenzio l'ultimo).
+  const [turniGuidaRelazione, setTurniGuidaRelazione] = useState<TurnoGuidaDaScegliere[] | null>(null);
+  useEffect(() => {
+    if (!reportDialogOpen || !savedId) return;
+    let annullato = false;
+    setTurniGuidaRelazione(null);
+    fetch(`${getApiBase()}/api/driver-shifts/${savedId}/scenarios`)
+      .then(r => (r.ok ? r.json() : []))
+      .then(d => { if (!annullato) setTurniGuidaRelazione(Array.isArray(d) ? d.map((x: any) => ({ id: String(x.id), name: String(x.name ?? "Turni guida"), createdAt: x.createdAt ?? null })) : []); })
+      .catch(() => { if (!annullato) setTurniGuidaRelazione([]); });
+    return () => { annullato = true; };
+  }, [reportDialogOpen, savedId]);
+  const generateProcessReport = useCallback(async (opts: { coincidenzeLinee: string[]; dssId?: string | null }) => {
     if (!savedId) return;
     setReportBusy(true);
     try {
       const resp = await fetch(`${getApiBase()}/api/service-program/scenarios/${savedId}/report`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ coincidenzeLinee: opts.coincidenzeLinee }),
+        body: JSON.stringify({ coincidenzeLinee: opts.coincidenzeLinee, ...(opts.dssId ? { dssId: opts.dssId } : {}) }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
@@ -3034,9 +3047,10 @@ export default function VehicleWorkspace({
       )}
 
       {/* ── Che cosa mettere nella relazione, prima di generarla ── */}
-      {reportDialogOpen && (
+      {reportDialogOpen && turniGuidaRelazione != null && (
         <ReportOptionsDialog
           lines={lineeDelPiano(result?.shifts)}
+          turniGuida={turniGuidaRelazione}
           busy={reportBusy}
           onClose={() => setReportDialogOpen(false)}
           onConfirm={opts => void generateProcessReport(opts)}

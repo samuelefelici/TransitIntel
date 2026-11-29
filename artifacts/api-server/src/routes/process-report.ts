@@ -20,6 +20,9 @@ import { eseguiPython, jsonDallUscita } from "../lib/lavori/python";
 import { getVehicleScenarioAccess, requireVehicleScenarioRead, vehicleScenariosAccessibleWhere } from "../lib/scenario-access";
 import { coincidenceMapFor } from "./service-program";
 import { hasIsochroneProvider, fetchIsochronesMulti, pointInIsoGeometry } from "../lib/isochrones";
+import { incassoDelPiano } from "../lib/incasso";
+import { lunghezzePercorsi } from "../lib/km-programmati";
+import { rileggiReti } from "../lib/reti-lettura";
 
 const router: IRouter = Router();
 const UUID_RE = /^[0-9a-f-]{36}$/i;
@@ -587,6 +590,33 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
       clusters = [...perFirma.values()].sort((a, b) => b.stops.length - a.stops.length || a.name.localeCompare(b.name));
     }
   }
+  // L'INCASSO: il corrispettivo €/km di ogni rete sui km in linea VERI (il
+  // percorso di ogni corsa, non la stima durata × velocità del motore) e, dove
+  // la rete li paga, sui km a vuoto. Un errore qui non costa la relazione: il
+  // capitolo dei costi dice che l'incasso non è stato calcolato.
+  let incasso: any = null;
+  try {
+    await rileggiReti();
+    const idCorse = [...new Set(shifts.flatMap((s: any) => (s?.trips ?? [])
+      .filter((t: any) => t?.type === "trip").map((t: any) => String(t?.tripId ?? ""))))]
+      .filter((x) => UUID_RE.test(x));
+    const kmPerCorsa = new Map<string, number>();
+    if (psId && idCorse.length > 0) {
+      const lunghezze = await lunghezzePercorsi(String(psId));
+      const varianti = rows(await db.execute(sql`
+        SELECT id, variant_id FROM ps_trips
+         WHERE project_id = ${psId}::uuid AND id = ANY(${uuidArray(idCorse)})`));
+      for (const r of varianti) {
+        const m = lunghezze.get(String(r.variant_id));
+        if (m && m > 0) kmPerCorsa.set(String(r.id), m / 1000);
+      }
+    }
+    incasso = incassoDelPiano(shifts, (id) => kmPerCorsa.get(id) ?? null);
+  } catch (e: any) {
+    (extra.logger ?? { info: () => {} }).info(`incasso non calcolato: ${e?.message ?? e}`);
+    incasso = { errore: `incasso non calcolato: ${e?.message ?? e}` };
+  }
+
   // La copertura pedonale di ogni percorso: un errore qui non deve costare la
   // relazione, e senza provider il capitolo esce senza le aree.
   let isocroneCalcolate = 0;
@@ -782,6 +812,7 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
       params,
     },
     costs: { unit: [], notes: [] },
+    incasso,
     // Le analisi che accompagnano il piano ma non nascono dai solver.
     analisi: { coincidenze, territorio },
   };
