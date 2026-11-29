@@ -991,6 +991,24 @@ router.post("/planning-studio/projects/:id/trips/from-table", async (req, res): 
     percorsi.get(k)!.push({ id: String(v.id), routeId: k, codice: v.code ?? null, direzione: Number(v.direction ?? 0),
       nome: String(v.name ?? ""), headsign: v.headsign ?? null, fermate: perVariante.get(String(v.id)) ?? [] });
   }
+  // quante corse ha ogni percorso e quanto durano di solito (mediana): fra più
+  // percorsi con gli stessi capolinea decidono la durata della riga e l'uso
+  const uso = (await db.execute<any>(sql`
+    SELECT variant_id, count(*)::int AS corse,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY durata) AS durata
+      FROM (SELECT t.variant_id,
+                   EXTRACT(EPOCH FROM max(NULLIF(st.arrival_time, '')::interval)
+                                    - min(NULLIF(st.departure_time, '')::interval)) AS durata
+              FROM ps_trips t JOIN ps_stop_times st ON st.trip_id = t.id
+             WHERE t.project_id = ${projId}::uuid AND t.variant_id IS NOT NULL
+               AND COALESCE(t.attributes->>'prototype', 'false') <> 'true'
+             GROUP BY t.id, t.variant_id) x
+     WHERE durata > 0
+     GROUP BY variant_id`)).rows ?? [];
+  const usoDi = new Map(uso.map((u: any) => [String(u.variant_id), { corse: Number(u.corse) || 0, durata: u.durata == null ? null : Number(u.durata) }]));
+  for (const ps of percorsi.values()) {
+    for (const p of ps) { const u = usoDi.get(p.id); p.corse = u?.corse ?? 0; p.durataTipica = u?.durata ?? null; }
+  }
   const tm = (await db.execute<any>(sql`
     SELECT DISTINCT ON (t.variant_id) t.id, t.variant_id, t.headsign, t.service_label
       FROM ps_trips t

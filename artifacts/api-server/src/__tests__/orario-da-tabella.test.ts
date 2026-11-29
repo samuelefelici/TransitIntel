@@ -43,6 +43,36 @@ describe("orario da tabella", () => {
     expect(sc({ linea: "1/3", percorso: "9Z", partenza: "", arrivo: "" }, [andata]).errore).toMatch(/nessun percorso/);
   });
 
+  it("il percorso per id della variante, e con un capolinea solo", () => {
+    const sc = (r: any, ps: PercorsoDelProgetto[]) => scegliPercorso(r, ps) as any;
+    const a = { ...andata, id: "0b6f4c1e-1111-4a2b-9c3d-0123456789ab" };
+    expect(sc({ linea: "1/3", percorso: a.id.toUpperCase(), partenza: "", arrivo: "" }, [a, ritorno]).scelta).toBe("id");
+    expect(sc({ linea: "1/3", percorso: "0b6f4c1e-2222-4a2b-9c3d-0123456789ab", partenza: "", arrivo: "" }, [a]).errore).toMatch(/con id/);
+    // l'arrivo non si legge: basta la partenza
+    const soloDa = sc({ linea: "1/3", percorso: "1/3X", da: "Posatora Capolinea", partenza: "", arrivo: "" }, [andata, ritorno]);
+    expect(soloDa.percorso.id).toBe("v-r");
+    expect(soloDa.scelta).toBe("capolinea");
+    // partenza e arrivo che non stanno sullo stesso percorso: niente scelta a caso
+    expect(sc({ linea: "1/3", da: "Posatora Capolinea", a: "Posatora Capolinea", partenza: "", arrivo: "" }, [andata, ritorno]).errore)
+      .toMatch(/nessun percorso della linea va da/);
+  });
+
+  it("fra più percorsi con gli stessi capolinea vince la durata più vicina, poi il più usato", () => {
+    const sc = (r: any, ps: PercorsoDelProgetto[]) => scegliPercorso(r, ps) as any;
+    const vecchia: PercorsoDelProgetto = { ...andata, id: "v-vecchia", codice: null, nome: "Strada Vecchia", corse: 7, durataTipica: 30 * 60 };
+    const variante: PercorsoDelProgetto = { ...andata, id: "v-variante", codice: null, nome: "Variante", corse: 24, durataTipica: 25 * 60 };
+    const doppione: PercorsoDelProgetto = { ...variante, id: "v-doppione", corse: 2 };
+    const r = { linea: "22", percorso: "22P", da: "P.zza IV Novembre - Passetto", a: "Posatora Capolinea" };
+    const lenta = sc({ ...r, partenza: "17:10", arrivo: "17:41" }, [variante, vecchia, doppione]);
+    expect(lenta.percorso.id).toBe("v-vecchia");
+    expect(lenta.scelta).toBe("durata");
+    expect(lenta.alternative).toBe(3);
+    expect(sc({ ...r, partenza: "17:10", arrivo: "17:35" }, [doppione, vecchia, variante]).percorso.id).toBe("v-variante");
+    // senza durate note: il più usato
+    const senza = [vecchia, variante].map((p) => ({ ...p, durataTipica: null }));
+    expect(sc({ ...r, partenza: "17:10", arrivo: "17:35" }, senza).percorso.id).toBe("v-variante");
+  });
+
   it("dal modello: le soste restano, la marcia si stira fino all'arrivo", () => {
     const m = [{ stopId: "a", arrivo: 0, partenza: 0 }, { stopId: "b", arrivo: 600, partenza: 660 }, { stopId: "c", arrivo: 1260, partenza: 1260 }];
     const t = orariDaModello(m, 36000, 36000 + 1860);   // 31 minuti invece di 21
@@ -81,5 +111,7 @@ describe("orario da tabella", () => {
     expect(e.errori[0]!.errore).toMatch(/linea «8» non trovata/);
     const r = riepilogoTabella(e);
     expect(r.map((x) => [x.linea, x.percorso, x.corse])).toEqual([["1/3", "1/3A", 2], ["91", "91A", 1]]);
+    expect(r[0]!.nome).toBe("Posatora");
+    expect(r[0]!.alternative).toBe(0);
   });
 });
