@@ -10,9 +10,13 @@
  * Funzioni pure: le linee, i percorsi, le fermate e le corse modello le passa
  * chi chiama (la rotta in planning-studio-trips-ext).
  *
- *  - Il percorso si sceglie per CODICE (quello della tabella, «1/3A»; «91»
- *    vale anche «91A» se l'andata è una sola), altrimenti per CAPOLINEA (la
- *    prima e l'ultima fermata somigliano a «da» e «a» della riga).
+ *  - Il percorso si sceglie per ID della variante, per CODICE (quello della
+ *    tabella, «1/3A»; «91» vale anche «91A» se l'andata è una sola), altrimenti
+ *    per CAPOLINEA (la prima e l'ultima fermata somigliano a «da» e «a» della
+ *    riga; se uno dei due manca o non si legge, basta l'altro). Se più percorsi
+ *    hanno quei capolinea (le varianti senza codice di una linea importata dal
+ *    GTFS) vince quello con la DURATA tipica più vicina alla riga, poi il più
+ *    usato: l'anteprima dice quale e fra quanti.
  *  - Gli orari intermedi vengono da una corsa MODELLO dello stesso percorso,
  *    di qualunque validità (le soste alle fermate restano, i tempi di marcia si
  *    stirano fino all'arrivo della riga); se il percorso non ha corse, dalle
@@ -44,6 +48,10 @@ export interface PercorsoDelProgetto {
   nome: string;
   headsign: string | null;
   fermate: FermataDelPercorso[];
+  /** le corse del percorso nel progetto (qualunque validità): a parità, vince il più usato */
+  corse?: number;
+  /** la durata tipica (mediana) delle sue corse, in secondi */
+  durataTipica?: number | null;
 }
 
 export interface OrarioModello {
@@ -68,7 +76,12 @@ export interface CorsaDaCreare {
   direzione: number;
   serviceLabel: string | null;
   /** come è stato scelto il percorso */
-  scelta: "codice" | "codice+A" | "capolinea";
+  scelta: Scelta;
+  /** il nome del percorso e la sua durata tipica, per l'anteprima */
+  nomePercorso: string;
+  durataTipica: number | null;
+  /** con scelta «durata»: fra quanti percorsi con gli stessi capolinea */
+  alternative: number;
   /** da dove vengono gli orari intermedi */
   modello: "corsa" | "distanze";
   fermate: { stopId: string; arrivo: number; partenza: number; pickup: number; dropOff: number; timepoint: number }[];
@@ -79,6 +92,10 @@ export interface EsitoTabella {
   corse: CorsaDaCreare[];
   errori: { riga: number; linea: string; percorso: string | null; partenza: string; errore: string }[];
 }
+
+export type Scelta = "id" | "codice" | "codice+A" | "capolinea" | "durata";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const ORA_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
 
@@ -114,28 +131,48 @@ export function stessoPosto(a: unknown, b: unknown): boolean {
 }
 
 /**
- * Il percorso della riga fra quelli della linea: per codice, per codice con la
- * «A» dell'andata, per capolinea. null se nessuno o più d'uno.
+ * Il percorso della riga fra quelli della linea: per id della variante, per
+ * codice, per codice con la «A» dell'andata, per capolinea; fra più percorsi
+ * con gli stessi capolinea, quello con la durata tipica più vicina alla riga
+ * (poi il più usato). Errore se nessuno.
  */
 export function scegliPercorso(riga: RigaTabella, percorsi: PercorsoDelProgetto[]):
-  { percorso: PercorsoDelProgetto; scelta: CorsaDaCreare["scelta"] } | { errore: string } {
+  { percorso: PercorsoDelProgetto; scelta: Scelta; alternative: number } | { errore: string } {
+  const grezzo = String(riga.percorso ?? "").trim();
+  if (UUID_RE.test(grezzo)) {
+    const p = percorsi.find((x) => x.id.toLowerCase() === grezzo.toLowerCase());
+    return p ? { percorso: p, scelta: "id", alternative: 0 } : { errore: `nessun percorso della linea con id «${grezzo}»` };
+  }
   const cod = codiceNorm(riga.percorso);
   if (cod) {
     const esatti = percorsi.filter((p) => codiceNorm(p.codice) === cod);
-    if (esatti.length === 1) return { percorso: esatti[0]!, scelta: "codice" };
+    if (esatti.length === 1) return { percorso: esatti[0]!, scelta: "codice", alternative: 0 };
     if (esatti.length > 1) {
       const per = esatti.filter((p) => capolineaCombaciano(riga, p));
-      if (per.length === 1) return { percorso: per[0]!, scelta: "codice" };
+      if (per.length === 1) return { percorso: per[0]!, scelta: "codice", alternative: 0 };
     }
     const conA = percorsi.filter((p) => codiceNorm(p.codice) === `${cod}A`);
-    if (conA.length === 1) return { percorso: conA[0]!, scelta: "codice+A" };
+    if (conA.length === 1) return { percorso: conA[0]!, scelta: "codice+A", alternative: 0 };
   }
-  if (riga.da && riga.a) {
-    const per = percorsi.filter((p) => capolineaCombaciano(riga, p));
-    if (per.length === 1) return { percorso: per[0]!, scelta: "capolinea" };
-    if (per.length > 1) {
-      return { errore: `più percorsi della linea vanno da «${riga.da}» a «${riga.a}» (${per.map((p) => p.codice ?? p.nome).join(", ")}): indica il codice` };
+  let cand: PercorsoDelProgetto[] = [];
+  if (riga.da && riga.a) cand = percorsi.filter((p) => capolineaCombaciano(riga, p));
+  if (cand.length === 0 && (riga.da || riga.a)) {
+    // un capolinea solo (l'altro manca o non si legge): basta quello, se non contraddice l'altro
+    const perDa = riga.da ? percorsi.filter((p) => p.fermate.length >= 2 && stessoPosto(riga.da, p.fermate[0]!.nome)) : [];
+    const perA = riga.a ? percorsi.filter((p) => p.fermate.length >= 2 && stessoPosto(riga.a, p.fermate[p.fermate.length - 1]!.nome)) : [];
+    if (perDa.length > 0 && perA.length > 0) {
+      return { errore: `nessun percorso della linea va da «${riga.da}» a «${riga.a}»: indica il codice` };
     }
+    cand = perDa.length > 0 ? perDa : perA;
+  }
+  if (cand.length === 1) return { percorso: cand[0]!, scelta: "capolinea", alternative: 0 };
+  if (cand.length > 1) {
+    const dep = secondi(riga.partenza), arr = secondi(riga.arrivo);
+    const durata = dep != null && arr != null ? arr - dep : null;
+    const scarto = (p: PercorsoDelProgetto) =>
+      durata == null || p.durataTipica == null ? Number.POSITIVE_INFINITY : Math.abs(p.durataTipica - durata);
+    const migliore = [...cand].sort((x, y) => scarto(x) - scarto(y) || (y.corse ?? 0) - (x.corse ?? 0) || x.id.localeCompare(y.id))[0]!;
+    return { percorso: migliore, scelta: "durata", alternative: cand.length };
   }
   return { errore: cod ? `nessun percorso della linea con codice «${riga.percorso}»` : "riga senza codice del percorso e senza capolinea riconoscibili" };
 }
@@ -257,7 +294,8 @@ export function corseDallaTabella(
       riga: i + 1, routeId, variantId: p.id, linea: String(r.linea), percorso: p.codice,
       partenza: dep, arrivo: arr, codice: r.codice ? String(r.codice).slice(0, 80) : null,
       headsign: m?.headsign ?? p.headsign ?? p.nome, direzione: p.direzione, serviceLabel: m?.serviceLabel ?? null,
-      scelta: scelto.scelta, modello, fermate, avvisi,
+      scelta: scelto.scelta, nomePercorso: p.nome, durataTipica: p.durataTipica ?? null, alternative: scelto.alternative,
+      modello, fermate, avvisi,
     });
   });
   return esito;
@@ -265,12 +303,20 @@ export function corseDallaTabella(
 
 /** Il riepilogo per linea e percorso, per l'anteprima. */
 export function riepilogoTabella(e: EsitoTabella) {
-  const per = new Map<string, { linea: string; percorso: string | null; corse: number; modello: string; scelta: string; avvisi: number }>();
+  const per = new Map<string, {
+    linea: string; percorso: string | null; nome: string; durataTipicaMin: number | null; corse: number;
+    modello: string; scelta: string; alternative: number; avvisi: number;
+  }>();
   for (const c of e.corse) {
-    const k = `${c.linea}|${c.percorso ?? c.variantId}`;
-    const v = per.get(k) ?? { linea: c.linea, percorso: c.percorso, corse: 0, modello: c.modello, scelta: c.scelta, avvisi: 0 };
+    const k = `${c.linea}|${c.variantId}`;
+    const v = per.get(k) ?? { linea: c.linea, percorso: c.percorso, nome: c.nomePercorso,
+      durataTipicaMin: c.durataTipica == null ? null : Math.round(c.durataTipica / 60),
+      corse: 0, modello: c.modello, scelta: c.scelta, alternative: 0, avvisi: 0 };
     v.corse += 1; v.avvisi += c.avvisi.length > 0 ? 1 : 0;
+    v.alternative = Math.max(v.alternative, c.alternative);
+    if (c.scelta === "durata") v.scelta = "durata";
     per.set(k, v);
   }
-  return [...per.values()].sort((a, b) => a.linea.localeCompare(b.linea, "it", { numeric: true }) || String(a.percorso).localeCompare(String(b.percorso)));
+  return [...per.values()].sort((a, b) => a.linea.localeCompare(b.linea, "it", { numeric: true })
+    || String(a.percorso ?? a.nome).localeCompare(String(b.percorso ?? b.nome)));
 }
