@@ -12,16 +12,35 @@
  *   · nessuna                → tutta la rete, come prima.
  *
  * Il taglio è del DOCUMENTO, non del dato: il dossier archiviato resta intero.
+ *
+ * QUALE TURNO GUIDA. La relazione racconta un piano intero: turni macchina e
+ * UN turno guida. Dallo scenario dei turni guida lo si sa già; dallo scenario
+ * dei turni macchina prima si prendeva in silenzio l'ultimo salvato, e due
+ * relazioni dello stesso scenario potevano parlare di turni diversi senza
+ * dirlo. Ora lì si sceglie (proposto il più recente).
  */
 import { useMemo, useState } from "react";
-import { X, FileText, Waypoints } from "lucide-react";
+import { X, FileText, Waypoints, Users } from "lucide-react";
+
+export interface TurnoGuidaDaScegliere { id: string; name: string; createdAt?: string | null }
 
 interface Props {
   /** Le linee del piano, così come si chiamano sul quadro orario. */
   lines: string[];
   busy?: boolean;
+  /** Dallo scenario dei turni macchina: i turni guida salvati fra cui scegliere.
+   *  Assente: il turno guida è già deciso (si genera da quello aperto). */
+  turniGuida?: TurnoGuidaDaScegliere[] | null;
   onClose: () => void;
-  onConfirm: (opts: { coincidenzeLinee: string[] }) => void;
+  onConfirm: (opts: { coincidenzeLinee: string[]; dssId?: string | null }) => void;
+}
+
+/** Il turno guida proposto: il più recente salvato. */
+export function turnoGuidaProposto(turni: readonly TurnoGuidaDaScegliere[] | null | undefined): string | null {
+  const elenco = [...(turni ?? [])];
+  if (elenco.length === 0) return null;
+  elenco.sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
+  return elenco[0]!.id;
 }
 
 /** In ordine alfabetico «24» viene prima di «3»: per un quadro orario è sbagliato. */
@@ -64,9 +83,10 @@ export function lineeDelPiano(turni: unknown): string[] {
   return ordinaLinee([...fuori]);
 }
 
-export function ReportOptionsDialog({ lines, busy, onClose, onConfirm }: Props) {
+export function ReportOptionsDialog({ lines, busy, turniGuida, onClose, onConfirm }: Props) {
   const tutte = useMemo(() => ordinaLinee([...new Set(lines.filter(Boolean))]), [lines]);
   const [scelte, setScelte] = useState<Set<string>>(new Set());
+  const [dss, setDss] = useState<string | null>(() => turnoGuidaProposto(turniGuida));
 
   const attiva = (l: string) => {
     setScelte(prev => {
@@ -99,6 +119,34 @@ export function ReportOptionsDialog({ lines, busy, onClose, onConfirm }: Props) 
         </div>
 
         <div className="p-4 space-y-3">
+          {turniGuida != null && (
+            <div className="space-y-1.5 border-b border-border/40 pb-3">
+              <div className="flex items-center gap-2">
+                <Users className="w-3.5 h-3.5 text-muted-foreground" />
+                <label htmlFor="relazione-turno-guida" className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  Turni guida della relazione
+                </label>
+              </div>
+              {turniGuida.length === 0 ? (
+                <div className="text-xs text-muted-foreground">
+                  Nessun turno guida salvato per questi turni macchina: la relazione userà quelli del giro, se ci sono.
+                </div>
+              ) : (
+                <select
+                  id="relazione-turno-guida"
+                  value={dss ?? ""}
+                  onChange={e => setDss(e.target.value || null)}
+                  className="w-full text-xs px-2 py-1.5 rounded border border-border/50 bg-background"
+                >
+                  {turniGuida.map(t => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}{t.createdAt ? ` · ${String(t.createdAt).slice(0, 16).replace("T", " ")}` : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <Waypoints className="w-3.5 h-3.5 text-muted-foreground" />
             <label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -159,7 +207,7 @@ export function ReportOptionsDialog({ lines, busy, onClose, onConfirm }: Props) 
             Annulla
           </button>
           <button
-            onClick={() => onConfirm({ coincidenzeLinee: [...scelte] })}
+            onClick={() => onConfirm({ coincidenzeLinee: [...scelte], ...(turniGuida != null ? { dssId: dss } : {}) })}
             disabled={busy}
             className="text-xs px-3 py-1.5 rounded bg-teal-600 text-white hover:bg-teal-500 disabled:opacity-50 transition"
           >

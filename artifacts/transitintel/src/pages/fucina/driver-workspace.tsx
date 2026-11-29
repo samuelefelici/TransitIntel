@@ -65,6 +65,7 @@ import { Bds5Report } from "@/pages/fucina/turni-guida/bds5-costs";
 import { AMBITO_VUOTO, conAutoAziendali, configPerIlSolver, scelteAttive, type AmbitoDelCalcolo } from "@/pages/fucina/turni-guida/config-solver";
 import { AmbitoDelCalcoloPanel, type ClusterDelCalcolo } from "@/pages/fucina/turni-guida/AmbitoDelCalcoloPanel";
 import { DssCompareDialog } from "@/pages/fucina/turni-guida/DssCompareDialog";
+import { ReportOptionsDialog, lineeDelPiano } from "@/pages/fucina/ReportOptionsDialog";
 import { LetturaDelRisultato, CoperturaTurniMacchina } from "@/pages/fucina/turni-guida/lettura-risultato";
 import { AlgoGuide, CSP_GUIDE } from "@/components/StepGuide";
 import WorkWindowPanel, { type WorkShiftView } from "@/components/WorkWindowPanel";
@@ -118,6 +119,9 @@ export default function DriverWorkspace({
   /* Gli scenari turni guida già salvati per questi turni macchina (per il confronto) */
   const [savedDss, setSavedDss] = useState<Array<{ id: string; name: string; createdAt: string; summary?: any }>>([]);
   const [showCompare, setShowCompare] = useState(false);
+  /* La relazione nasce dal turno guida aperto e si porta dietro i suoi turni macchina e il progetto */
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [reportBusy, setReportBusy] = useState(false);
   /* Lettura del risultato sotto il Gantt: analisi, classifica, distribuzioni, conformità, riassunti, elenco */
   const [letturaOpen, setLetturaOpen] = useState(true);
   /* I turni macchina dello scenario: servono alla copertura */
@@ -514,6 +518,26 @@ export default function DriverWorkspace({
   }, [solverMode, launchCPSAT, launchGreedy]);
 
   // Scenari turni guida già salvati: servono al confronto fianco a fianco
+  const generaRelazione = useCallback(async (opts: { coincidenzeLinee: string[] }) => {
+    if (!vehicleScenarioId || !dssAperto) return;
+    setReportBusy(true);
+    try {
+      const resp = await fetch(`${getApiBase()}/api/service-program/scenarios/${vehicleScenarioId}/report`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dssId: dssAperto, coincidenzeLinee: opts.coincidenzeLinee }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+      toast.success("Relazione generata", { description: `${data.summary?.duties ?? "?"} turni guida · ${data.summary?.vehicles ?? "?"} vetture` });
+      window.open(data.path, "_blank");
+    } catch (e: any) {
+      toast.error("Relazione non generata", { description: e?.message });
+    } finally {
+      setReportBusy(false);
+      setReportDialogOpen(false);
+    }
+  }, [vehicleScenarioId, dssAperto]);
+
   const refetchSavedDss = useCallback(() => {
     if (!vehicleScenarioId) return;
     fetch(`${getApiBase()}/api/driver-shifts/${vehicleScenarioId}/scenarios`)
@@ -1575,6 +1599,16 @@ export default function DriverWorkspace({
               className="flex items-center gap-1.5 text-[11px] text-purple-300/80 px-2.5 py-1 rounded border border-purple-500/30 hover:bg-purple-500/10 transition"
             >
               <ArrowRightLeft className="w-3 h-3" /> Confronta salvati ({savedDss.length})
+            </button>
+          )}
+          {vehicleScenarioId && dssAperto && (
+            <button
+              onClick={() => setReportDialogOpen(true)}
+              disabled={reportBusy}
+              title="Relazione per gli stakeholder di questo turno guida salvato, con i suoi turni macchina e il progetto di Planning Studio (le modifiche non salvate non ci sono)"
+              className="flex items-center gap-1.5 text-[11px] text-cyan-300 px-2.5 py-1 rounded border border-cyan-500/40 hover:bg-cyan-500/10 disabled:opacity-50 transition"
+            >
+              <FileText className="w-3 h-3" /> {reportBusy ? "Relazione…" : "Relazione"}
             </button>
           )}
           <button
@@ -2653,6 +2687,16 @@ export default function DriverWorkspace({
           defaultLeftId={dssId ?? savedDss[0]?.id}
           defaultRightId={savedDss.find(s => s.id !== (dssId ?? savedDss[0]?.id))?.id ?? savedDss[1]?.id}
           onClose={() => setShowCompare(false)}
+        />
+      )}
+
+      {/* ── Che cosa mettere nella relazione del turno guida aperto ── */}
+      {reportDialogOpen && (
+        <ReportOptionsDialog
+          lines={lineeDelPiano(vehicleShifts)}
+          busy={reportBusy}
+          onClose={() => setReportDialogOpen(false)}
+          onConfirm={opts => void generaRelazione(opts)}
         />
       )}
 
