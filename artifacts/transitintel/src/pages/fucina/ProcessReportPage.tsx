@@ -68,10 +68,12 @@ export default function ProcessReportPage() {
           {meta && (
             <div className="text-[10px] text-muted-foreground truncate">
               {meta.isTest ? "VERSIONE DI PROVA · " : ""}
+              {s.confronto ? `Confronto · A: ${s.a?.turni ?? "?"} turni, ${s.a?.vetture ?? "?"} vetture · B: ${s.b?.turni ?? "?"} turni, ${s.b?.vetture ?? "?"} vetture · ` : ""}
               {s.vehicles != null ? `${s.vehicles} vetture · ` : ""}
               {s.duties != null ? `${s.duties} turni guida · ` : ""}
               {s.violations != null ? `${s.violations} violazioni · ` : ""}
               {s.totalCostEur != null ? `€ ${Number(s.totalCostEur).toLocaleString("it-IT", { maximumFractionDigits: 0 })}/giorno · ` : ""}
+              {s.margineEur != null ? `margine € ${Number(s.margineEur).toLocaleString("it-IT", { maximumFractionDigits: 0 })}/giorno · ` : ""}
               generata il {new Date(meta.createdAt).toLocaleString("it-IT")}
             </div>
           )}

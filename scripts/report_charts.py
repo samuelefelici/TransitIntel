@@ -70,8 +70,9 @@ def fmt_eur(v: float | None, dec: int = 0) -> str:
     n = _numero(v)
     if n is None:
         return "–"
-    s = f"{n:,.{dec}f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"€ {s}"
+    s = f"{abs(n):,.{dec}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    # un importo negativo (un margine in perdita) col segno davanti: «−€ 602», non «€ -602»
+    return f"−€ {s}" if n < 0 and s.strip("0,.") else f"€ {s}"
 
 
 def fmt_n(v: float | None, dec: int = 0) -> str:
