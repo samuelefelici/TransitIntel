@@ -37,14 +37,33 @@ def test_regge_un_dossier_vuoto_e_dice_tutti_i_capitoli():
     assert "non e' stato prodotto" not in html.replace("&#x27;", "'")
 
 
-def test_il_titolo_e_il_nome_dello_scenario_e_ci_sono_i_due_marchi():
-    html = rb.build(_con_linee(_dossier()))
+def test_il_titolo_e_il_progetto_con_la_data_e_ci_sono_i_due_marchi():
+    d = _con_linee(_dossier())
+    d["meta"].update(projectName="Rete festiva", udpName="Rete festiva · Festivo · Domenica (340 corse)",
+                     dayType="Festivo · Domenica (scuole aperte) (festivo/domenica_aperte/-)",
+                     dssName="32 turni tutti interi", generatedAt="2026-09-21 17:06")
+    html = rb.build(d)
+    # il <title> (il nome proposto per il PDF) e' il nome completo dello scenario
     assert "<title>Scenario di prova · 6 corse</title>" in html
-    assert "<h1>Scenario di prova · 6 corse</h1>" in html
+    cop = html[html.index('class="copertina"'):html.index('id="cruscotto"')]
+    assert "<h1>Rete festiva</h1>" in cop and '<div class="sottotitolo">domenica 20 settembre 2026</div>' in cop
+    assert "Programma di esercizio · Festivo</div>" in cop
+    # i dati: lo scenario per intero, l'UdP senza il conteggio vecchio, il giorno-tipo
+    # col suo nome (parentesi comprese) ma senza il codice, la data di produzione
+    assert "<dd>Scenario di prova · 6 corse</dd>" in cop
+    assert "<dd>Rete festiva · Festivo · Domenica</dd>" in cop and "340 corse" not in html
+    assert "<dd>Festivo · Domenica (scuole aperte)</dd>" in cop and "domenica_aperte" not in html
+    assert "<dd>32 turni tutti interi</dd>" in cop and "<dd>21/09/2026 17:06</dd>" in cop
+    assert "Giorno di servizio" not in cop, "la data e' gia' nel sottotitolo"
+    # la testatina delle pagine stampate e il titolo salvato in Cerbero sono la stessa riga
+    assert '@top-left { content: "Rete festiva · domenica 20 settembre 2026"' in html
+    assert rb.summary_of(d)["title"] == "Rete festiva · domenica 20 settembre 2026"
+    assert "relazione generata da Cerbero Scheduling Engine il 21/09/2026 17:06" in html
     # Cerbero · Scheduling Engine, dall'immagine del repository (dentro il documento)
     assert 'class="m-cerbero"' in html and 'src="data:image/png;base64,' in html and "Scheduling Engine" in html
-    # <sf/>: parentesi nell'arancio del marchio
+    # <sf/>: parentesi nell'arancio del marchio, a pie' di pagina e non in testata
     assert '<span class="sf-k">&lt;</span>sf<span class="sf-k">/&gt;</span>' in html and "samuelefelici.com" in html
+    assert "marchio-sf" not in cop and "marchio-sf" in html[html.index('class="chiusura"'):]
     # la filigrana geometrica, fitta e leggera, su tutte le pagine: un'immagine
     # fissa e non uno sfondo, cosi' esce in stampa anche senza «grafica di sfondo»
     assert '<img class="filigrana" src="data:image/svg+xml;base64,' in html and "body.uff::before" not in html
@@ -61,7 +80,17 @@ def test_i_capitoli_seguono_l_ordine_del_ragionamento():
 def test_il_cruscotto_ha_i_numeri_che_contano_coi_colori_dei_temi():
     d = _con_incasso(_con_linee(_dossier()))
     html = rb.build(d)
+    # pagina 1: la sintesi, i quattro numeri che contano e la giornata
+    cop = html[html.index('class="copertina"'):html.index('id="cruscotto"')]
+    assert cop.index("In sintesi") < cop.index('class="numeri"') < cop.index("La giornata")
+    numeri = cop[cop.index('class="numeri"'):cop.index("La giornata")]
+    for voce in ("Costo giornaliero", "Corse", "Vetture", "Turni guida"):
+        assert f'<div class="t-l">{voce}</div>' in numeri, voce
+    assert f'<b style="color:{ru.CRITICO}">margine −€ 602</b>' in numeri, "il margine sotto il costo, in rosso"
+    assert "Il turno più pesante è" in cop
+    # pagina 2: il cruscotto, che comincia col suo titolo e finisce con l'indice
     cr = html[html.index('id="cruscotto"'):html.index('id="domanda"')]
+    assert cr.index('<div class="pag-t">Cruscotto</div>') < cr.index('class="intero gruppi"') < cr.index("Dove va il costo") < cr.index('class="indice"')
     for voce in ("Costo giornaliero", "Incasso giornaliero", "Margine", "Corse", "km in linea", "Vetture (turni macchina)",
                  "Turni guida", "Lavoro medio", "Conformità", "Carico medio", "Cambi in linea"):
         assert voce in cr, voce
@@ -69,7 +98,7 @@ def test_il_cruscotto_ha_i_numeri_che_contano_coi_colori_dei_temi():
     assert f'<div class="t-v" style="color:{ru.CRITICO}">−€ 602</div>' in cr, "il margine negativo in rosso"
     for tema in ("economia", "servizio", "vetture", "guida", "qualita", "cambi"):
         assert f'--tema:{ru.TEMA[tema]}' in cr, tema
-    assert "In sintesi" in cr and "La giornata" in cr
+    assert "Carico dei turni guida" in cr and "In sintesi" not in cr
 
 
 def test_linee_coi_loro_colori_e_tempi_di_percorrenza_nella_giornata():
@@ -134,9 +163,37 @@ def test_la_testatina_di_stampa_non_esce_dalla_stringa_css():
     assert ru._stringa_css("x</style><script>") == "x\\3C /style\\3E \\3C script\\3E "
     assert ru._stringa_css("riga\nnuova") == "riga\\A nuova"
     d = _con_linee(_dossier())
-    d["meta"]["scenarioName"] = 'Prova "x" </style><script>alert(1)</script>'
+    d["meta"]["projectName"] = 'Prova "x" </style><script>alert(1)</script>'
     html = rb.build(d)
     stile = html[html.index("<style>"):html.index("</style>") + 8]
     assert "<script" not in stile and "alert(1)" in stile, "il nome resta nel CSS, neutralizzato"
     assert "<script>alert(1)" not in html
     assert '@top-left { content: "Prova \\"x\\" \\3C /style\\3E ' in stile
+
+
+def test_date_in_un_solo_formato():
+    """Per esteso nel titolo, gg/mm/aaaa hh:mm per la data di produzione."""
+    assert ru._data_lunga("2026-11-29") == "domenica 29 novembre 2026"
+    assert ru._data_lunga("2026-02-02T08:00") == "lunedì 2 febbraio 2026"
+    assert ru._data_lunga("") == "" and ru._data_lunga("ieri") == ""
+    assert ru._data_ora("2026-11-30 17:06") == "30/11/2026 17:06"
+    assert ru._data_ora("2026-11-30T09:05:00Z") == "30/11/2026 09:05"
+    assert ru._data_ora("2026-11-30") == "30/11/2026" and ru._data_ora("") == ""
+
+
+def test_i_dati_della_copertina_senza_ripetizioni():
+    # il conteggio nel nome dell'UdP e' quello di quando e' stata creata: via
+    assert ru._senza_conteggio("Rete · Festivo (340 corse)") == "Rete · Festivo"
+    assert ru._senza_conteggio("Rete (scuole aperte)") == "Rete (scuole aperte)"
+    assert ru._giorno_tipo({"dayType": "Feriale (invernale) (fer/inv)"}) == "Feriale (invernale)"
+    # la riga «Turni guida» c'e' solo se dice qualcosa di diverso dallo scenario
+    d = _dossier()
+    d["meta"]["dssName"] = d["meta"]["scenarioName"]
+    cop = rb.build(d)
+    cop = cop[cop.index('class="copertina"'):cop.index('id="cruscotto"')]
+    assert "<dt>Turni guida</dt>" not in cop and "<dt>Scenario</dt>" in cop
+    # senza progetto ne' data il titolo regge
+    d["meta"] = {"scenarioName": "Solo scenario"}
+    html = rb.build(d)
+    assert "<h1>Solo scenario</h1>" in html and 'class="sottotitolo"' not in html
+    assert rb.summary_of(d)["title"] == "Solo scenario"

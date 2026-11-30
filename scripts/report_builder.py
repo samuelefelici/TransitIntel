@@ -536,7 +536,7 @@ def render_carico(d: dict) -> str:
     piu = turni[0]
     out = ["<h3>1.1 Carico di lavoro dei turni guida</h3>"]
     frase = (f'Su {c["n"]} turni guida, {classi_in_parole(c, grassetto=True)}; '
-             f'indice medio <b>{fmt_n(c["indiceMedio"], 0)} su 100</b>. Il più pesante è il <b>{esc(piu["turno"])}</b> '
+             f'indice medio <b>{fmt_n(c["indiceMedio"], 0)} su 100</b>. Il turno più pesante è <b>{esc(piu["turno"])}</b> '
              f'({piu["indice"]}' + (f': {esc("; ".join(piu["motivi"]))}' if piu["motivi"] else "") + ").")
     if c["oltre2hSenzaScendere"]:
         frase += (f' {c["oltre2hSenzaScendere"]} {"turno guida" if c["oltre2hSenzaScendere"] == 1 else "turni guidano"} '
@@ -2879,6 +2879,9 @@ def summary_of(dossier: dict) -> dict:
         "planningEvents": len(g(dossier, "planning", "timeline", default=[]) or []),
         "isTest": bool(g(dossier, "meta", "isTest", default=False)),
         "sections": [t for _, t in __import__("report_ufficiale").TOC],
+        # il titolo con cui Cerbero salva la relazione: lo stesso della testatina
+        # stampata (progetto e giorno di servizio), deciso in un posto solo
+        "title": __import__("report_ufficiale").titolo_completo(dossier),
     }
 
 
