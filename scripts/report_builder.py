@@ -2829,9 +2829,17 @@ def _capitolo(render, dossier: dict, nome: str) -> str:
 
 
 def build(dossier: dict) -> str:
+    """La relazione: quella ufficiale e compatta (report_ufficiale.py), o il
+    confronto fra programmi. Il documento lungo di prima resta come
+    build_esteso, per chi ne ha bisogno (cronologia, metodo, ciclo, allegati)."""
     if isinstance(dossier.get("confronto"), dict):
         import report_confronto
         return report_confronto.build(dossier)
+    import report_ufficiale
+    return report_ufficiale.build(dossier)
+
+
+def build_esteso(dossier: dict) -> str:
     m = dossier.get("meta") or {}
     title = m.get("title") or "Relazione del piano di esercizio"
     capitoli = [(render_cover, "copertina"), (render_summary, "sintesi"), (render_network, "rete"),
@@ -2870,7 +2878,7 @@ def summary_of(dossier: dict) -> dict:
         "lines": len(g(dossier, "network", "lines", default=[]) or []),
         "planningEvents": len(g(dossier, "planning", "timeline", default=[]) or []),
         "isTest": bool(g(dossier, "meta", "isTest", default=False)),
-        "sections": [t for _, t in TOC],
+        "sections": [t for _, t in __import__("report_ufficiale").TOC],
     }
 
 
