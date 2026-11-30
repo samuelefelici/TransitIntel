@@ -171,7 +171,8 @@ def test_le_tessere_non_si_spezzano(stampa):
         for parte in (valore, nota):
             # la nota lunga va a capo: basta che ci sia la sua ultima parola
             fine = _norm(parte).split(" ")[-1] if parte else ""
-            assert fine in pagine[dove], f"tessera «{etichetta}» a pagina {dove + 1}, «{parte}» no"
+            # un valore stretto puo' andare a capo («5:40–» / «1:40⁺¹»): si confronta senza spazi
+            assert fine.replace(" ", "") in pagine[dove].replace(" ", ""), f"tessera «{etichetta}» a pagina {dove + 1}, «{parte}» no"
         da = dove
 
 
@@ -268,3 +269,11 @@ def test_nessun_testo_sotto_i_7_punti(stampa):
             if h * 0.06 < float(y0) < h * 0.94 and float(y1) - float(y0) < ALTEZZA_7PT:
                 piccoli.append((n, parola, round((float(y1) - float(y0)) * 7 / 11.94, 1)))
     assert not piccoli, f"{len(piccoli)} parole sotto i 7 pt, per esempio {piccoli[:8]}"
+
+
+def test_il_capitolo_delle_linee_sta_in_due_pagine(stampa):
+    """La tabella delle linee in una pagina; il grafico a scala comune, i
+    pannelli delle sole linee che cambiano e la nota delle costanti nella
+    seconda (prima erano 20 pannelli su tre pagine)."""
+    _, inizio = _capitoli(stampa)
+    assert inizio["scambi"] - inizio["linee"] <= 2, inizio

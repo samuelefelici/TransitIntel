@@ -39,6 +39,12 @@ DEEMPH = "#c3c2b7"      # serie di contesto (enfasi su una sola)
 FONT = '"Inter Relazione",system-ui,-apple-system,"Segoe UI",sans-serif'
 
 
+def ora_asse(minuti) -> str:
+    """L'ora su un asse dei tempi: «5:00»; dopo mezzanotte «1:00⁺¹», non «25:00»."""
+    m = int(minuti)
+    return f"{(m // 60) % 24}:{m % 60:02d}" + ("⁺¹" if m >= 1440 else "")
+
+
 def _luminanza(hex_: str) -> float:
     """Luminanza relativa WCAG di un colore «#rrggbb»."""
     c = [int(hex_[k:k + 2], 16) / 255 for k in (1, 3, 5)]
@@ -295,7 +301,8 @@ def columns(categories: Sequence[str], series: Sequence[tuple[str, Sequence[floa
 # ── Linee (andamento nel tempo; enfasi su una serie con le altre in grigio) ──
 def lines(x_labels: Sequence[str], series: Sequence[tuple[str, Sequence[float]]], title: str,
           unit: str = "", subtitle: str = "", width: int = 720, height: int = 280, emphasis: str | None = None,
-          fmt=None, note: str = "", step_line: bool = False, colori: Sequence[str] | None = None) -> str:
+          fmt=None, note: str = "", step_line: bool = False, colori: Sequence[str] | None = None,
+          y_min: float | None = None) -> str:
     fmt = fmt or (lambda v: fmt_n(v, 0))
     n = len(x_labels)
     if n == 0 or not series:
@@ -303,12 +310,15 @@ def lines(x_labels: Sequence[str], series: Sequence[tuple[str, Sequence[float]]]
     left, right, top, bottom = 48, 40, 12, 40
     pw, ph = width - left - right, height - top - bottom
     vmax = max(max(s[1]) for s in series) or 1
-    step = _nice_step(vmax)
+    # y_min: l'asse puo' non partire da zero (una velocita' fra 20 e 35 km/h si
+    # legge meglio su 15-35 che su 0-35); la base e' scritta sull'asse
+    base = float(y_min) if y_min is not None and y_min < vmax else 0.0
+    step = _nice_step(vmax - base)
     vmax_axis = math.ceil(vmax / step) * step
     out = [f'<svg class="chart" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="{esc(title)}">']
-    g = 0.0
+    g = base
     while g <= vmax_axis + 1e-9:
-        gy = top + ph - ph * g / vmax_axis
+        gy = top + ph - ph * (g - base) / (vmax_axis - base)
         out.append(f'<line x1="{left}" y1="{gy:.1f}" x2="{left + pw}" y2="{gy:.1f}" stroke="{GRID}" stroke-width="1"/>')
         out.append(f'<text x="{left - 8}" y="{gy + 4:.1f}" font-size="11" fill="{MUTED}" text-anchor="end" font-family=\'{FONT}\'>{esc(fmt(g))}</text>')
         g += step
@@ -324,18 +334,18 @@ def lines(x_labels: Sequence[str], series: Sequence[tuple[str, Sequence[float]]]
         colors.append(col)
         pts = []
         for i, v in enumerate(vals):
-            y = top + ph - ph * v / vmax_axis
+            y = top + ph - ph * (v - base) / (vmax_axis - base)
             if step_line and i > 0:
-                pts.append(f"{xs[i]:.1f},{top + ph - ph * vals[i - 1] / vmax_axis:.1f}")
+                pts.append(f"{xs[i]:.1f},{top + ph - ph * (vals[i - 1] - base) / (vmax_axis - base):.1f}")
             pts.append(f"{xs[i]:.1f},{y:.1f}")
         out.append(f'<polyline points="{" ".join(pts)}" fill="none" stroke="{col}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><title>{esc(sname)}</title></polyline>')
         # marcatore finale con anello di superficie + etichetta all'estremo
-        yl = top + ph - ph * vals[-1] / vmax_axis
+        yl = top + ph - ph * (vals[-1] - base) / (vmax_axis - base)
         out.append(f'<circle cx="{xs[-1]:.1f}" cy="{yl:.1f}" r="6" fill="{SURFACE}"/><circle cx="{xs[-1]:.1f}" cy="{yl:.1f}" r="4" fill="{col}"/>')
         out.append(f'<text x="{xs[-1] + 8:.1f}" y="{yl + 4:.1f}" font-size="11" fill="{INK2}" font-family=\'{FONT}\'>{esc(fmt(vals[-1]))}</text>')
         # etichetta al massimo
         imax = max(range(len(vals)), key=lambda i: vals[i])
-        ym = top + ph - ph * vals[imax] / vmax_axis
+        ym = top + ph - ph * (vals[imax] - base) / (vmax_axis - base)
         if imax != len(vals) - 1:
             anchor = "start" if imax == 0 else "middle"
             out.append(f'<circle cx="{xs[imax]:.1f}" cy="{ym:.1f}" r="6" fill="{SURFACE}"/><circle cx="{xs[imax]:.1f}" cy="{ym:.1f}" r="4" fill="{col}"/>')
@@ -389,7 +399,7 @@ GANTT_KIND_NAMES = {"trip": "corsa", "deadhead": "fuorilinea", "pullout": "depos
 def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900, row_h: int = 16,
           t_min: int | None = None, t_max: int | None = None, note: str = "", label_w: int = 120,
           kinds: Sequence[str] = ("trip", "deadhead", "pullout", "layover", "break", "car"),
-          colori: dict | None = None) -> str:
+          colori: dict | None = None, etichette: bool = False) -> str:
     """rows: [{label, sub, segments: [{start, end, kind, text}]}] (minuti dalla mezzanotte).
     colori: {tipo: colore} al posto di quelli di GANTT_KIND_COLORS."""
     tinte = {**GANTT_KIND_COLORS, **(colori or {})}
@@ -410,7 +420,7 @@ def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900
     while t <= t1:
         x = px + pw * (t - t0) / span
         out.append(f'<line x1="{x:.1f}" y1="{top - 4}" x2="{x:.1f}" y2="{height - bottom}" stroke="{GRID}" stroke-width="1"/>')
-        out.append(f'<text x="{x:.1f}" y="{top - 8}" font-size="10" fill="{MUTED}" text-anchor="middle" font-family=\'{FONT}\'>{hm(t)}</text>')
+        out.append(f'<text x="{x:.1f}" y="{top - 8}" font-size="10" fill="{MUTED}" text-anchor="middle" font-family=\'{FONT}\'>{ora_asse(t)}</text>')
         t += hstep
     for i, r in enumerate(rows):
         y = top + i * (row_h + gap)
@@ -427,6 +437,11 @@ def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900
                 out.append(f'<rect x="{x0:.1f}" y="{y + row_h / 2 - 1:.1f}" width="{max(0.0, x1 - x0):.1f}" height="2" fill="{col}"><title>{esc(txt)}</title></rect>')
             else:
                 out.append(f'<rect x="{x0:.1f}" y="{y}" width="{w:.1f}" height="{row_h}" rx="2" fill="{col}"><title>{esc(txt)}</title></rect>')
+                # il numero di linea dentro il blocco, solo dove ci sta (18 unita')
+                if etichette and s.get("label") and w >= 18 and w >= 6 * len(str(s["label"])) + 4:
+                    testo_c = "#ffffff" if contrasto_su_bianco(col) >= 4.5 else INK
+                    out.append(f'<text x="{x0 + w / 2:.1f}" y="{y + row_h / 2 + 3.3:.1f}" font-size="9.5" fill="{testo_c}" '
+                               f'text-anchor="middle" font-family=\'{FONT}\' pointer-events="none">{esc(s["label"])}</text>')
                 if s.get("label") and w > 26:
                     out.append(f'<text x="{x0 + w / 2:.1f}" y="{y + row_h - 4}" font-size="9" fill="#ffffff" text-anchor="middle" font-family=\'{FONT}\'>{esc(s["label"])}</text>')
     out.append("</svg>")
@@ -434,7 +449,7 @@ def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900
     trows = []
     for r in rows:
         for s in r.get("segments", []):
-            trows.append((r.get("label", ""), GANTT_KIND_NAMES.get(s.get("kind"), s.get("kind")), hm(s["start"]), hm(s["end"]), s.get("text", "")))
+            trows.append((r.get("label", ""), GANTT_KIND_NAMES.get(s.get("kind"), s.get("kind")), ora_asse(s["start"]), ora_asse(s["end"]), s.get("text", "")))
     tbl = _table(["Riga", "Tipo", "Inizio", "Fine", "Dettaglio"], trows, caption="Segmenti del diagramma", numeric_from=2)
     return figure(title, "".join(out), subtitle=subtitle, legend=legend, table=tbl, note=note)
 
@@ -473,7 +488,7 @@ def schema_cambi(rows: Sequence[dict], markers: Sequence[dict], title: str, subt
     t = t0
     while t <= t1:
         out.append(f'<line x1="{X(t):.1f}" y1="{top - 4}" x2="{X(t):.1f}" y2="{height - bottom}" stroke="{GRID}" stroke-width="1"/>')
-        out.append(f'<text x="{X(t):.1f}" y="{top - 16}" font-size="10" fill="{MUTED}" text-anchor="middle" font-family=\'{FONT}\'>{hm(t)}</text>')
+        out.append(f'<text x="{X(t):.1f}" y="{top - 16}" font-size="10" fill="{MUTED}" text-anchor="middle" font-family=\'{FONT}\'>{ora_asse(t)}</text>')
         t += hstep
     riga_y = {}
     for i, r in enumerate(rows):
@@ -512,7 +527,7 @@ def schema_cambi(rows: Sequence[dict], markers: Sequence[dict], title: str, subt
               '<span class="lg"><i style="background:' + GRID + '"></i>turno macchina: fuorilinea, soste e rientri</span>'
               '<span class="lg">○ cambio in linea · □ cambio in deposito (numero = riga della tabella)</span>'
               '<span class="lg"><i style="background:' + STATUS["critical"] + ';opacity:.55"></i>vettura ferma senza conducente</span></div>')
-    trows = [(m.get("n", ""), m.get("row", ""), hm(m["at"]), m.get("text", "")) for m in markers]
+    trows = [(m.get("n", ""), m.get("row", ""), ora_asse(m["at"]), m.get("text", "")) for m in markers]
     tbl = _table(["N.", "Vettura", "Ora", "Cambio"], trows, caption="I cambi dello schema", numeric_from=2)
     return figure(title, "".join(out), subtitle=subtitle, legend=legend, table=tbl, note=note)
 
@@ -1101,7 +1116,7 @@ def griglia_coincidenze(righe: Sequence[dict], title: str, subtitle: str = "",
             testo = "#ffffff" if q > 0.5 else INK
             out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{cell_w - 2:.1f}" height="{cell_h:.1f}" rx="2" '
                        f'fill="{tinta}" opacity="{opacita:.2f}">'
-                       f'<title>{esc(r.get("label", ""))} · ore {ora:02d}: {n} coincidenze</title></rect>')
+                       f'<title>{esc(r.get("label", ""))} · ore {ora_asse(ora * 60)}: {n} {"coincidenza" if n == 1 else "coincidenze"}</title></rect>')
             if cell_w >= 20:
                 out.append(f'<text x="{x + (cell_w - 2) / 2:.1f}" y="{y + cell_h - 4.5:.1f}" font-size="9.5" '
                            f'fill="{testo}" text-anchor="middle" font-family=\'{FONT}\'>{n}</text>')
@@ -1111,7 +1126,7 @@ def griglia_coincidenze(righe: Sequence[dict], title: str, subtitle: str = "",
     out.append(f'<text x="{label_w + n_ore * cell_w + 8:.1f}" y="{top - 9}" font-size="9.5" fill="{MUTED}" '
                f'font-family=\'{FONT}\'>tot</text>')
     out.append("</svg>")
-    trows = [(r.get("label", ""), ", ".join(f"{o:02d}:00 ×{n}" for o, n in sorted((r.get("ore") or {}).items())),
+    trows = [(r.get("label", ""), ", ".join(f"{ora_asse(o * 60)} ×{n}" for o, n in sorted((r.get("ore") or {}).items())),
               int(r.get("totale") or 0)) for r in righe]
     tbl = _table(["Relazione", "Coincidenze ora per ora", "Totale"], trows,
                  caption="La griglia in numeri", numeric_from=2)

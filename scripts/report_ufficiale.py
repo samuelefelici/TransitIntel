@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import datetime as _dt
+import math
 import os
 import re
 from collections import Counter, defaultdict
@@ -79,6 +80,9 @@ TOC = [("cruscotto", "Cruscotto"), ("domanda", "1. Domanda e territorio"),
 # posto): le sue unita' sono px, e TESTO_MIN = 9,5 unita' = 7,1 pt, il minimo
 # che si legge su carta (vedi _testo_minimo).
 LARGO, META, TERZO = 684, 324, 222
+# una linea ha il suo pannello ora per ora se la durata delle corse cambia
+# di almeno tanti minuti nella giornata; sotto, la percorrenza e' costante
+VARIAZIONE_MIN = 3
 TESTO_MIN = 9.5
 
 _ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
@@ -179,6 +183,15 @@ def ore_del_giorno(corse: list[dict]) -> list[int]:
     return list(range(h0, h1 + 1))
 
 
+def _numerati(cambi: list[dict]) -> list[dict]:
+    """I cambi numerati da 1 in ordine di ora, senza buchi. report_builder li
+    numera tutti insieme (in linea e in deposito), e i cambi in linea finivano
+    3, 5, 7, 8…: qui ogni elenco ha la sua numerazione, la stessa nello schema e
+    nella tabella."""
+    ordinati = sorted(cambi, key=lambda c: (c["at"], str(c["vettura"])))
+    return [{**c, "n": i + 1} for i, c in enumerate(ordinati)]
+
+
 def in_servizio_per_ora(intervalli: list[tuple[int, int]], ore: list[int]) -> list[int]:
     return [sum(1 for a, b in intervalli if a <= h * 60 + 30 < b) for h in ore]
 
@@ -218,7 +231,8 @@ def numeri(d: dict) -> dict:
         "lavoroTotale": sum(st["work"]),
         "ore": ore, "vettureOra": vett_ora, "conducentiOra": cond_ora, "corseOra": corse_ora,
         "piccoVetture": max(vett_ora) if vett_ora else 0,
-        "cambi": cambi, "cambiLinea": [c for c in cambi if not c["deposito"]], "cambiDeposito": [c for c in cambi if c["deposito"]],
+        "cambi": cambi, "cambiLinea": _numerati([c for c in cambi if not c["deposito"]]),
+        "cambiDeposito": _numerati([c for c in cambi if c["deposito"]]),
         "carico": car,
         "autoPicco": cs.get("companyCarsMaxSimultaneous"), "autoDisponibili": _g(d, "final", "params", "companyCars", default=None),
     }
@@ -262,6 +276,105 @@ def riquadri(tessere: list[str], tema: str) -> str:
     di una griglia, e in stampa l'etichetta restava su una pagina e il valore
     sulla successiva. Un blocco intero, invece, va avanti tutto insieme."""
     return f'<div class="intero"><div class="riquadri" style="--tema:{TEMA[tema]}">{"".join(tessere)}</div></div>'
+
+
+# ── Testi: orari, plurali, nomi delle fermate ──────────────────────────────
+
+def ora(minuti) -> str:
+    """L'ora del giorno di un minuto di servizio, l'unico formato del documento:
+    «7:20»; dopo mezzanotte «1:40⁺¹» (il giorno dopo), non «25:40» ne'
+    «01:40 (+1)». Accetta anche «25:40» scritto come testo."""
+    if isinstance(minuti, str):
+        m_ = re.match(r"^\s*(\d{1,2}):(\d{2})", minuti)
+        if not m_:
+            return minuti.strip() or "–"
+        minuti = int(m_.group(1)) * 60 + int(m_.group(2))
+    if minuti is None:
+        return "–"
+    m = int(minuti)
+    return f"{(m // 60) % 24}:{m % 60:02d}" + ("⁺¹" if m >= 1440 else "")
+
+
+def orari_nel_testo(testo: str) -> str:
+    """Ogni «hh:mm» di un testo nel formato del documento (ora): «07:20» →
+    «7:20», «24:19» → «0:19⁺¹». Per i testi che arrivano gia' scritti da
+    report_builder (le didascalie dei blocchi nei Gantt)."""
+    return re.sub(r"\b(\d{1,2}):([0-5]\d)\b", lambda m: ora(int(m.group(1)) * 60 + int(m.group(2))), str(testo or ""))
+
+
+def ritocca_righe(righe: list[dict], nomi: bool = False) -> list[dict]:
+    """Le righe di un Gantt di report_builder coi testi nel formato del
+    documento: orari sempre con ora(), e (nomi=True) le fermate con nome_fermata."""
+    def testo(t):
+        t = orari_nel_testo(t)
+        return nome_fermata(t) if nomi else t
+    return [{**r, "segments": [{**sg, **({"text": testo(sg["text"])} if sg.get("text") else {})} for sg in r.get("segments") or []]}
+            for r in righe]
+
+
+def plurale(n, singolare: str, plurale_: str) -> str:
+    """«1 volta», «2 volte»: il numero col nome giusto."""
+    return f"{fmt_n(n)} {singolare if n == 1 else plurale_}"
+
+
+_MINUSCOLE = {"di", "del", "della", "dello", "dei", "degli", "delle", "da", "dal", "dalla", "dallo", "dai", "dalle",
+              "e", "ed", "in", "a", "al", "alla", "allo", "ai", "agli", "alle", "per", "con", "su", "sul", "sulla",
+              "sullo", "sui", "tra", "fra", "nel", "nella", "nei"}
+_APOSTROFO = {"d", "l", "dell", "all", "sull", "nell", "dall", "un", "quell"}
+_ROMANO = re.compile(r"^(?=[IVXL]+$)L?X{0,3}(IX|IV|V?I{0,3})$")
+# sigle senza punti che restano maiuscole (le sigle puntate si riconoscono da sole)
+_SIGLE = {"FS", "RFI", "ASL", "SS", "SP", "SR", "CC", "UE", "ITIS", "IPSIA", "IIS", "INAIL", "INPS", "CUS", "CNR", "AV", "ZIPA"}
+
+
+def nome_fermata(nome) -> str:
+    """Il nome di una fermata o di un luogo come si scrive. «PIAZZA IV NOVEMBRE»
+    e «Piazza Iv Novembre» diventano «Piazza IV Novembre», «P.ZA» «P.za»,
+    «STAZIONE F.S. (CAP. 6)» «Stazione F.S. (Cap. 6)», «VIA DELL'ORTO» «Via
+    dell'Orto». Restano maiuscoli i numeri romani, le sigle puntate di sole
+    iniziali (F.S., C.D.) e quelle note (FS, RFI); articoli e preposizioni vanno
+    in minuscolo dopo la prima parola. Serve solo a mostrarlo: i nomi nei dati,
+    con cui si cercano coordinate e corrispondenze, non cambiano."""
+    testo = " ".join(str(nome or "").split())
+
+    def cap(x: str) -> str:
+        return x[:1].upper() + x[1:].lower()
+
+    def parola(w: str, prima: bool) -> str:
+        if "-" in w and w.strip("-"):
+            return "-".join(parola(x, prima and i == 0) if x else x for i, x in enumerate(w.split("-")))
+        for ap in ("'", "’"):
+            if ap in w:
+                a, b = w.split(ap, 1)
+                sx = a.lower() if (not prima and a.lower() in _APOSTROFO) else cap(a)
+                return sx + ap + (parola(b, True) if b else "")
+        m = re.match(r"^([(\[«\"]*)(.*?)([)\]»\",;:]*)$", w)
+        pre, core, post = m.groups()
+        if not core:
+            return w
+        if "." in core:
+            pezzi = core.split(".")
+            pieni = [x for x in pezzi if x]
+            if pieni and all(len(x) == 1 and x.isalpha() for x in pieni):
+                return pre + core.upper() + post                      # F.S., C.D.
+            fatti = []
+            for j, x in enumerate(pezzi):
+                if not x:
+                    fatti.append(x)
+                elif j == 0:
+                    fatti.append(cap(x))
+                elif len(x) <= 3 and x.isalpha():
+                    fatti.append(x.lower())                           # P.za, V.le, C.so
+                else:
+                    fatti.append(cap(x))                              # U.Rossi
+            return pre + ".".join(fatti) + post
+        u = core.upper()
+        if u in _SIGLE or _ROMANO.match(u):
+            return pre + u + post
+        if not prima and core.lower() in _MINUSCOLE:
+            return pre + core.lower() + post
+        return pre + cap(core) + post
+
+    return " ".join(parola(w, i == 0) for i, w in enumerate(testo.split(" "))) if testo else testo
 
 
 def nota(testo: str) -> str:
@@ -397,7 +510,7 @@ def render_cruscotto(d: dict, N: dict) -> str:
                              f'copre il {fmt_n(eco["copertura"], 0)}% del costo' if eco["copertura"] is not None else "",
                              "buono" if eco["margine"] >= 0 else "critico"))
     g_eco.append(tessera("Costo per km di linea", fmt_eur(N["costo"] / N["kmLinea"], 2) if N["kmLinea"] else "–",
-                         f'{fmt_eur(N["costo"] / max(1, N["nCorse"]), 2)} a corsa'))
+                         f'{fmt_eur(N["costo"] / max(1, N["nCorse"]))} a corsa'))
     # ── servizio
     prima = min((int(t["departureMin"]) for t in N["corse"]), default=0)
     ultima = max((int(t["arrivalMin"]) for t in N["corse"]), default=0)
@@ -405,8 +518,7 @@ def render_cruscotto(d: dict, N: dict) -> str:
              tessera("km in linea", fmt_n(N["kmLinea"], 0), f'{fmt_n(N["kmVuoto"], 0)} km a vuoto ({_pct(N["quotaVuoto"])})',
                      "attenzione" if (N["quotaVuoto"] or 0) > 0.12 else None),
              tessera("Ore di servizio", _durata(N["servizioVetture"]), "corse in linea, vetture"),
-             tessera("Arco del servizio", f'{hm(prima % 1440)}–{hm(ultima % 1440)}',
-                     "l'ultimo arrivo è dopo mezzanotte" if ultima >= 1440 else "dalla prima partenza all'ultimo arrivo")]
+             tessera("Arco del servizio", f'{ora(prima)}–{ora(ultima)}', "dalla prima partenza all'ultimo arrivo")]
     # ── vetture
     g_vet = [tessera("Vetture (turni macchina)", fmt_n(N["vetture"]), f'picco {fmt_n(N["piccoVetture"])} in linea insieme'),
              tessera("Nastro medio vettura", _durata(N["nastroVetture"] / max(1, len(N["vs"]))), "dall'uscita al rientro"),
@@ -483,8 +595,9 @@ def punti_chiave(d: dict, N: dict) -> list[tuple[str, str]]:
     if N["cambiLinea"]:
         luoghi = Counter(c["luogo"] for c in N["cambiLinea"])
         lg, n = luoghi.most_common(1)[0]
-        out.append(("cambi", f'<b>{len(N["cambiLinea"])} cambi in linea</b>, il più frequentato è {esc(lg)} ({n}); '
-                             f'{len(N["cambiDeposito"])} passaggi di vettura in deposito per la centrale operativa.'))
+        out.append(("cambi", f'<b>{plurale(len(N["cambiLinea"]), "cambio", "cambi")} in linea</b>, il luogo più frequentato è '
+                             f'{esc(nome_fermata(lg))} ({n}); {plurale(len(N["cambiDeposito"]), "passaggio", "passaggi")} di vettura '
+                             f'in deposito per la centrale operativa.'))
     return out
 
 
@@ -524,7 +637,7 @@ def render_domanda(d: dict, N: dict) -> str:
     p_ = t.get("pendolari") if isinstance(t.get("pendolari"), dict) else None
     tess = []
     if com.get("abitanti"):
-        tess.append(tessera("Abitanti sotto la rete", fmt_n(com["abitanti"]), f'comune di {com.get("nome") or "–"}'))
+        tess.append(tessera("Abitanti sotto la rete", fmt_n(com["abitanti"]), f'comune di {com["nome"]}' if com.get("nome") else ""))
     # copertura linea per linea: il percorso predefinito (o il piu' capiente) di ogni linea
     per_linea: dict[str, dict] = {}
     for p in perc:
@@ -580,13 +693,23 @@ def render_domanda(d: dict, N: dict) -> str:
     ore_tr = [x for x in ((tr or {}).get("perOra") or []) if isinstance(x, dict)]
     if ore_tr:
         vuoto = False
-        out.append(rc.lines([f'{int(x.get("ora") or 0):02d}' for x in ore_tr],
-                            [("velocità reale", [float(x.get("velocita") or 0) for x in ore_tr]),
-                             ("a strada libera", [float(x.get("libera") or 0) for x in ore_tr])],
-                            "Il traffico sulla rete, ora per ora", unit="km/h",
-                            subtitle=f'Velocità media sui segmenti stradali della rete ({fmt_n(tr.get("rilievi") or 0)} rilievi): '
-                                     f'è il motivo per cui i tempi di percorrenza (capitolo 2) cambiano nelle ore.', width=LARGO, height=200,
-                            colori=[GENERICO, "#a8a29e"]))
+        reale = [float(x.get("velocita") or 0) for x in ore_tr]
+        libera = [float(x.get("libera") or 0) for x in ore_tr]
+        if max(reale) - min(reale) < 5:
+            # una velocita' quasi piatta in un grafico dice solo «niente»: meglio dirlo
+            out.append(nota(f'<b>Il traffico sulla rete.</b> Nella giornata la velocità media sui segmenti della rete resta fra '
+                            f'{fmt_n(min(reale), 0)} e {fmt_n(max(reale), 0)} km/h'
+                            + (f' (a strada libera {fmt_n(max(libera), 0)} km/h)' if any(libera) else "")
+                            + f': il traffico cambia poco i tempi di percorrenza ({fmt_n(tr.get("rilievi") or 0)} rilievi).'))
+        else:
+            fondo = max(0.0, math.floor((min(reale + [v for v in libera if v > 0]) - 5) / 5) * 5)
+            out.append(rc.lines([f'{int(x.get("ora") or 0):02d}' for x in ore_tr],
+                                [("velocità reale", reale), ("a strada libera", libera)],
+                                "Il traffico sulla rete, ora per ora", unit="km/h",
+                                subtitle=f'Velocità media sui segmenti stradali della rete ({fmt_n(tr.get("rilievi") or 0)} rilievi), '
+                                         f'in km/h; l\'asse parte da {fmt_n(fondo, 0)}. È il motivo per cui i tempi di percorrenza '
+                                         f'(capitolo 2) cambiano nelle ore.', width=LARGO, height=200,
+                                colori=[GENERICO, "#a8a29e"], y_min=fondo))
     if vuoto:
         out.append(nota("<i>Il dossier non porta dati di territorio per questo piano: popolazione, poli e pendolari "
                         "compaiono quando il progetto ha i percorsi e i dati ISTAT collegati.</i>"))
@@ -613,7 +736,7 @@ def versi_della_linea(corse: list[dict]) -> list[dict]:
             continue
         a = Counter(str(t.get("lastStopName") or "") for t in gruppo_).most_common(1)[0][0]
         circ = a == capo and not ritorno
-        out.append({"nome": "circolare" if circ else f"verso {a.title()}" if a else nome,
+        out.append({"nome": "circolare" if circ else f"verso {nome_fermata(a)}" if a else nome,
                     "corse": [(int(t["departureMin"]), int(t["arrivalMin"]) - int(t["departureMin"])) for t in gruppo_]})
     return out
 
@@ -655,11 +778,11 @@ def render_linee(d: dict, N: dict) -> str:
         ts, l = per_linea.get(k) or [], info.get(k) or {}
         dur = sorted(int(t["arrivalMin"]) - int(t["departureMin"]) for t in ts)
         lungo = re.sub(r"^\s*LINEA\s+\S+\s+", "", str(l.get("longName") or ""), flags=re.I)
-        righe.append(f'<tr><td>{bollino(k, colori)}</td><td class="lungo">{esc(lungo)}</td>'
+        righe.append(f'<tr><td>{bollino(k, colori)}</td><td class="lungo">{esc(nome_fermata(lungo))}</td>'
                      f'<td class="num">{fmt_n(len(ts) or l.get("trips") or 0)}</td>'
                      f'<td class="num">{fmt_n(l.get("km") or 0, 0) if l.get("km") else "–"}</td>'
-                     f'<td class="num">{hm(min(int(t["departureMin"]) for t in ts)) if ts else rb.ora_del_giorno(l.get("firstDep"))}</td>'
-                     f'<td class="num">{hm(max(int(t["departureMin"]) for t in ts)) if ts else rb.ora_del_giorno(l.get("lastDep"))}</td>'
+                     f'<td class="num">{ora(min(int(t["departureMin"]) for t in ts)) if ts else ora(l.get("firstDep"))}</td>'
+                     f'<td class="num">{ora(max(int(t["departureMin"]) for t in ts)) if ts else ora(l.get("lastDep"))}</td>'
                      f'<td class="num">{esc(l.get("headway") or "–")}</td>'
                      f'<td class="num">{f"{dur[0]}–{dur[-1]}′" if dur else "–"}</td>'
                      f'<td>{esc(rb._mezzo(l.get("vehicleType")) or "–")}</td></tr>')
@@ -667,18 +790,31 @@ def render_linee(d: dict, N: dict) -> str:
         out.append('<table class="linee"><thead><tr><th>Linea</th><th>Percorso</th><th class="num">Corse</th><th class="num">km</th>'
                    '<th class="num">Prima</th><th class="num">Ultima</th><th class="num">Cadenza</th><th class="num">Durata</th>'
                    '<th>Vettura</th></tr></thead><tbody>' + "".join(righe) + "</tbody></table>")
-    pannelli = []
-    for k in nomi:
-        ts = per_linea.get(k) or []
-        if len(ts) < 2:
-            continue
-        pannelli.append({"linea": k, "colore": colori.get(k), "versi": versi_della_linea(ts)})
-    if pannelli:
+    # le percorrenze: prima tutte le linee su una scala sola, ordinate per quanto
+    # cambiano nella giornata; poi il dettaglio ora per ora solo di quelle che
+    # cambiano di almeno VARIAZIONE_MIN minuti; le altre in una riga
+    versi = {k: versi_della_linea(per_linea.get(k) or []) for k in nomi if per_linea.get(k)}
+    righe_f = [{"linea": k, "colore": colori.get(k), "verso": v["nome"], "durate": [b for _, b in v["corse"]]}
+               for k, vv in versi.items() for v in vv]
+    righe_f.sort(key=lambda r: (-(max(r["durate"]) - min(r["durate"])), -len(r["durate"]), str(r["linea"])))
+    out.append(rg.fasce_percorrenza(righe_f, "Quanto dura una corsa, linea per linea",
+                                    sottotitolo="Una riga per linea e verso, sulla stessa scala: dalla corsa più breve alla "
+                                                "più lunga, il trattino è la mediana. In alto le linee che cambiano di più.",
+                                    width=LARGO, row_h=12))
+    variazione = {k: max((max(b for _, b in v["corse"]) - min(b for _, b in v["corse"]) for v in vv), default=0)
+                  for k, vv in versi.items()}
+    mobili = [k for k in nomi if variazione.get(k, 0) >= VARIAZIONE_MIN and len(per_linea.get(k) or []) >= 2]
+    costanti = [k for k in nomi if k in variazione and k not in mobili]
+    if mobili:
         out.append(rg.percorrenze_per_linea(
-            pannelli, "Tempi di percorrenza nell'arco della giornata",
-            sottotitolo="Ogni punto è una corsa: in orizzontale l'ora di partenza, in verticale quanto dura. "
-                        "Pieno il primo verso, vuoto il secondo.",
-            nota="Una linea che sale nelle ore di punta ha l'orario tarato sul traffico; una linea piatta ha la stessa percorrenza tutto il giorno.", larghezza=TERZO))
+            [{"linea": k, "colore": colori.get(k), "versi": versi[k]} for k in mobili],
+            "Le linee la cui percorrenza cambia nelle ore",
+            sottotitolo=f'Quelle che cambiano di almeno {VARIAZIONE_MIN}′. Ogni punto è una corsa: ora di partenza e durata; '
+                        "pieno un verso, vuoto l'altro.",
+            larghezza=TERZO, altezza=78))
+    if costanti:
+        out.append(nota(f'<b>Percorrenza costante tutto il giorno</b> (meno di {VARIAZIONE_MIN}′ fra la corsa più breve e la più lunga): '
+                        + " ".join(bollino(k, colori) for k in costanti) + "."))
     out.append(chiudi_capitolo())
     return "".join(out)
 
@@ -708,7 +844,8 @@ def render_scambi(d: dict, N: dict) -> str:
                  tessera("Corse esaminate", fmt_n(co.get("corse") or 0), "dall'orario del piano")]
     out.append(riquadri(tess, "pianificazione"))
     if gruppi:
-        out.append(rc.cluster_map(gruppi, "Dove si cambia linea", width=LARGO, height=380, colore=GENERICO,
+        out.append(rc.cluster_map([{**c, "name": nome_fermata(c.get("name"))} for c in gruppi], "Dove si cambia linea",
+                                  width=LARGO, height=380, colore=GENERICO,
                                   subtitle="Ogni cerchio è un nodo: il gruppo di fermate fra cui si passa a piedi."))
     if esistenti:
         out.append(_senza_numero(rb.render_nodi_coincidenza(esistenti, larghezza=LARGO)))
@@ -756,7 +893,7 @@ def render_distribuzione(d: dict, N: dict) -> str:
             per_linea[str(t.get("routeName") or "–")][ore.index(h)] += 1
     linee = sorted(per_linea, key=lambda k: -sum(per_linea[k]))
     picco = max(range(len(ore)), key=lambda i: N["corseOra"][i])
-    tess = [tessera("Ora di punta", f'{ore[picco] % 24:02d}:00', f'{N["corseOra"][picco]} corse in partenza'),
+    tess = [tessera("Ora di punta", ora(ore[picco] * 60), f'{N["corseOra"][picco]} corse in partenza'),
             tessera("Corse per ora", fmt_n(sum(N["corseOra"]) / max(1, sum(1 for x in N["corseOra"] if x)), 1), "media sulle ore di servizio"),
             tessera("Vetture in linea al picco", fmt_n(N["piccoVetture"]), f'su {fmt_n(N["vetture"])} impiegate'),
             tessera("Conducenti al picco", fmt_n(max(N["conducentiOra"] or [0])), f'su {fmt_n(N["turni"])} turni guida')]
@@ -790,10 +927,11 @@ def render_turni(d: dict, N: dict) -> str:
         tessera("km a vuoto", fmt_n(N["kmVuoto"], 0), f'{_pct(N["quotaVuoto"])} dei km totali'),
     ], "turni"))
     if vs:
-        out.append(rc.gantt(rb.vehicle_gantt_rows(sorted(vs, key=lambda v: int(v.get("startMin") or 0))),
-                            "La giornata di ogni vettura", subtitle="Corse (col numero di linea), fuorilinea e uscite dal deposito.",
+        out.append(rc.gantt(ritocca_righe(rb.vehicle_gantt_rows(sorted(vs, key=lambda v: int(v.get("startMin") or 0))), nomi=True),
+                            "La giornata di ogni vettura",
+                            subtitle="Corse, fuorilinea e uscite dal deposito; nelle corse abbastanza lunghe il numero della linea.",
                             row_h=13, kinds=("trip", "deadhead", "pullout"), width=LARGO,
-                            colori={"trip": VETTURE, "deadhead": "#a8a29e", "pullout": "#d6d3d1"}))
+                            colori={"trip": VETTURE, "deadhead": "#a8a29e", "pullout": "#d6d3d1"}, etichette=True))
     # ── turni guida
     out.append('<h3 class="tema">Turni guida</h3>')
     composizione = " · ".join(f'{st["byType"].get(k, 0)} {rb.DUTY_TYPE_LABEL[k].lower()}' for k in rb.DUTY_TYPE_ORDER if st["byType"].get(k))
@@ -807,10 +945,10 @@ def render_turni(d: dict, N: dict) -> str:
     ], "turni"))
     if ds:
         ordinati = sorted(ds, key=lambda x: (int(x.get("nastroStartMin") or 0), str(x.get("driverId") or "")))
-        out.append(rc.gantt(rb.duty_gantt_rows(ordinati), "La giornata di ogni turno guida",
-                            subtitle="Corse col numero di linea; la linea sottile è lo stacco fra le riprese.",
+        out.append(rc.gantt(ritocca_righe(rb.duty_gantt_rows(ordinati)), "La giornata di ogni turno guida",
+                            subtitle="Corse (col numero della linea dove ci sta); la linea sottile è lo stacco fra le riprese.",
                             row_h=12, label_w=110, kinds=("trip", "break", "car"), width=LARGO,
-                            colori={"trip": CONDUCENTI_SFUMATURE[0], "break": "#a8a29e", "car": "#57534e"}))
+                            colori={"trip": CONDUCENTI_SFUMATURE[0], "break": "#a8a29e", "car": "#57534e"}, etichette=True))
         out.append('<div class="due">')
         out.append(rc.histogram([x / 60 for x in st["work"]], "Ore di lavoro per turno", 4, 0.5, 8, unit="turni",
                                 subtitle="Quanti turni per mezz'ora di lavoro.", label=lambda lo, hi: f"{lo:.1f}".replace(".", ","),
@@ -836,8 +974,8 @@ def render_conti(d: dict, N: dict) -> str:
     ds, eco = N["ds"], N["eco"]
     out = ['<h3 class="tema">I conti del piano</h3>']
     tess = [tessera("Costo giornaliero", fmt_eur(N["costo"]), "vetture + conducenti"),
-            tessera("Per corsa", fmt_eur(N["costo"] / max(1, N["nCorse"]), 2), "costo medio"),
-            tessera("Per ora in linea", fmt_eur(N["costo"] / max(1e-9, N["servizioVetture"] / 60), 2), "costo medio")]
+            tessera("Per corsa", fmt_eur(N["costo"] / max(1, N["nCorse"])), "costo medio"),
+            tessera("Per ora in linea", fmt_eur(N["costo"] / max(1e-9, N["servizioVetture"] / 60)), "costo medio")]
     if eco:
         tess.append(tessera("Margine", fmt_eur(eco["margine"]), f'incasso {fmt_eur(eco["incasso"])}', "buono" if eco["margine"] >= 0 else "critico"))
     out.append(riquadri(tess, "turni"))
@@ -859,7 +997,7 @@ def render_conti(d: dict, N: dict) -> str:
         out.append(rb.table(["Rete", "Corrispettivo", "km in linea", "km a vuoto pagati", "Incasso"],
                             [(r.get("nome") or r.get("rete") or "–",
                               f'{fmt_eur(r.get("corrispettivoKm"), 2)}/km' if r.get("corrispettivoKm") is not None else "–",
-                              fmt_n(r.get("kmLinea") or 0, 1), fmt_n(r.get("kmVuotoPagati") or 0, 1), fmt_eur(r.get("euro") or 0, 2))
+                              fmt_n(r.get("kmLinea") or 0, 1), fmt_n(r.get("kmVuotoPagati") or 0, 1), fmt_eur(r.get("euro") or 0))
                              for r in reti], numeric_from=1))
     senza = [str(x) for x in ((eco or {}).get("retiSenzaCorrispettivo") or [])]
     if senza:
@@ -880,24 +1018,30 @@ def render_vetture(d: dict, N: dict) -> str:
     out = [apri_capitolo(6, "vetture", "Assegnazione delle vetture", "turni",
                          "Per la centrale operativa: chi porta ogni vettura, quando esce e quando rientra, "
                          "e i passaggi in deposito che i fogli dei conducenti non scrivono.")]
-    righe_schema = rb.righe_schema_cambi(d)
+    righe_schema = ritocca_righe(rb.righe_schema_cambi(d))
     dep = N["cambiDeposito"]
     if righe_schema:
-        marker = [{"row": c["vettura"], "at": c["at"], "until": None, "n": i + 1, "depot": True,
-                   "text": f'{i + 1}. {hm(c["at"])} in deposito: {c["lascia"]} → {c["prende"]}'} for i, c in enumerate(dep)]
+        # lo schema unico della giornata: i passaggi in deposito (□, numerati come
+        # la tabella qui sotto) e i cambi in linea (○, numerati come la tabella del
+        # capitolo 7), col tratteggio rosso dove la vettura resta senza conducente
+        marker = [{"row": c["vettura"], "at": c["at"], "until": None, "n": c["n"], "depot": True,
+                   "text": f'{c["n"]}. {ora(c["at"])} in deposito: {c["lascia"]} → {c["prende"]}'} for c in dep]
+        marker += [{"row": c["vettura"], "at": c["at"], "until": c["presa"] if c["ferma"] > 0 else None, "n": c["n"], "depot": False,
+                    "text": f'{c["n"]}. {ora(c["at"])} {nome_fermata(c["luogo"])}: {c["lascia"]} → {c["prende"]}'}
+                   for c in N["cambiLinea"]]
         out.append(rc.schema_cambi(righe_schema, marker, "Chi guida ogni vettura, ora per ora",
-                                   subtitle="Ogni riga è una vettura: i tratti colorati sono i turni guida che la portano, col loro codice; "
-                                            "i quadrati numerati sono i passaggi in deposito.",
+                                   subtitle="Ogni riga è una vettura, coi turni guida che la portano. I numeri nei quadrati sono le "
+                                            "righe dei passaggi in deposito qui sotto, quelli nei cerchi le righe dei cambi in linea del capitolo 7.",
                                    colori=CONDUCENTI_SFUMATURE[:1] + ("#475569",), width=LARGO))
     tabella = []
     per_v = {r["label"]: r for r in righe_schema}
     for v in sorted(vs, key=lambda v: int(v.get("startMin") or 0)):
         segs = sorted((per_v.get(str(v.get("vehicleId"))) or {}).get("segments") or [], key=lambda s: s["start"])
-        catena = " → ".join(f'<b>{esc(s["duty"])}</b> {hm(s["start"] % 1440)}–{hm(s["end"] % 1440)}' for s in segs)
+        catena = " → ".join(f'<b>{esc(s["duty"])}</b> {ora(s["start"])}–{ora(s["end"])}' for s in segs)
         rientri = int(v.get("depotReturns") or 0)
-        tabella.append(f'<tr><td><b>{esc(v.get("vehicleId"))}</b></td><td class="num">{hm(int(v.get("startMin") or 0) % 1440)}</td>'
+        tabella.append(f'<tr><td><b>{esc(v.get("vehicleId"))}</b></td><td class="num">{ora(int(v.get("startMin") or 0))}</td>'
                        f'<td>{catena or "–"}</td><td class="num">{fmt_n(rientri) if rientri else "–"}</td>'
-                       f'<td class="num">{rb.ora_del_giorno(hm(v.get("endMin")))}</td></tr>')
+                       f'<td class="num">{ora(v.get("endMin"))}</td></tr>')
     if tabella:
         out.append("<h3>Il programma di ogni vettura</h3>")
         out.append('<table class="compatta"><thead><tr><th>Vettura</th><th class="num">Esce</th><th>Turni guida, in ordine</th>'
@@ -905,8 +1049,8 @@ def render_vetture(d: dict, N: dict) -> str:
     if dep:
         out.append("<h3>Passaggi di vettura in deposito</h3>")
         out.append(rb.table(["N.", "Vettura", "Rientra alle", "Riportata da", "Ripresa alle", "Ripresa da", "In deposito"],
-                            [(i + 1, c["vettura"], hm(c["at"]), c["lascia"], hm(c["presa"]), c["prende"],
-                              rb._durata_riserva(c["presa"] - c["at"]) if c["presa"] > c["at"] else "–") for i, c in enumerate(dep)],
+                            [(c["n"], c["vettura"], ora(c["at"]), c["lascia"], ora(c["presa"]), c["prende"],
+                              rb._durata_riserva(c["presa"] - c["at"]) if c["presa"] > c["at"] else "–") for c in dep],
                             numeric_from=6))
         out.append(nota("I fogli turno dei conducenti non riportano questi passaggi: in deposito l'assegnazione delle vetture "
                         "spetta alla centrale operativa, che li trova qui in ordine di ora."))
@@ -934,7 +1078,7 @@ def render_cambi(d: dict, N: dict) -> str:
     gruppi = [c for c in (_g(d, "network", "clusters", default=[]) or _g(d, "final", "crew", "clusters", default=[]) or [])
               if isinstance(c, dict) and c.get("stops")]
     out = [apri_capitolo(7, "cambi", "Cambi in linea", "turni",
-                         f'{fmt_n(len(cambi))} volte al giorno una vettura passa da un conducente all\'altro lungo la linea: '
+                         f'{plurale(len(cambi), "volta", "volte")} al giorno una vettura passa da un conducente all\'altro lungo la linea: '
                          f'dove succede, a che ora, e se la vettura resta mai senza nessuno.')]
     if not cambi:
         out.append(nota("Nessun cambio in linea: ogni vettura resta allo stesso conducente per tutta la ripresa."))
@@ -943,10 +1087,12 @@ def render_cambi(d: dict, N: dict) -> str:
     piedi = sum(1 for c in cambi if c["arriva"] == "a piedi")
     fermi = [c["ferma"] for c in cambi if c["ferma"] > 0]
     out.append(riquadri([
-        tessera("Cambi in linea", fmt_n(len(cambi)), f'in {fmt_n(len({c["luogo"] for c in cambi}))} luoghi'),
+        tessera("Cambi in linea", fmt_n(len(cambi)), f'in {plurale(len({c["luogo"] for c in cambi}), "luogo", "luoghi")}'),
         tessera("Chi prende arriva a piedi", fmt_n(piedi), f'{fmt_n(len(cambi) - piedi)} con l\'auto aziendale'),
-        tessera("Vettura ferma senza conducente", f'{len(fermi)} volte', f'al massimo {max(fermi)}′' if fermi else "mai",
-                "attenzione" if fermi else "buono"),
+        # come nel cruscotto: il valore e' il fermo piu' lungo, la nota in quanti cambi
+        tessera("Vettura ferma senza conducente (max)", f'{max(fermi)}′' if fermi else "0′",
+                f'in {plurale(len(fermi), "cambio", "cambi")}' if fermi else "mai",
+                "attenzione" if fermi and max(fermi) > 10 else "buono"),
         tessera("Picco auto aziendali", f'{N["autoPicco"]}' if N["autoPicco"] is not None else "–",
                 f'su {N["autoDisponibili"]} disponibili' if N["autoDisponibili"] is not None else ""),
     ], "turni"))
@@ -958,18 +1104,26 @@ def render_cambi(d: dict, N: dict) -> str:
         xy = _coordinate_luogo(lg, gruppi)
         p = sum(1 for c in cs if c["arriva"] == "a piedi")
         f = max((c["ferma"] for c in cs), default=0)
-        luoghi.append({"nome": lg, "lat": xy[0] if xy else None, "lon": xy[1] if xy else None, "n": len(cs),
+        luoghi.append({"nome": nome_fermata(lg), "lat": xy[0] if xy else None, "lon": xy[1] if xy else None, "n": len(cs),
                        "dettaglio": f'{p} a piedi, {len(cs) - p} in auto' + (f', vettura ferma fino a {f}′' if f else "")})
-    out.append(rg.mappa_luoghi(luoghi, "Dove si cambia vettura", colore=CONDUCENTI, width=LARGO, height=400,
-                               sottotitolo="Ogni cerchio è un luogo di cambio, grande quanto i cambi del giorno."))
-    marker = [{"row": c["vettura"], "at": c["at"], "until": c["presa"] if c["ferma"] > 0 else None, "n": c["n"], "depot": False,
-               "text": f'{c["n"]}. {hm(c["at"])} {c["luogo"]}: {c["lascia"]} → {c["prende"]}'} for c in cambi]
-    out.append(rc.schema_cambi(rb.righe_schema_cambi(d), marker, "Lo schema dei cambi in linea",
-                               subtitle="Ogni riga è una vettura; i cerchi numerati sono i cambi, il tratteggio rosso la vettura ferma.",
-                               colori=CONDUCENTI_SFUMATURE[:1] + ("#475569",), width=LARGO))
+    # i luoghi senza coordinate non stanno sulla mappa: li dice la nota, cosi' il totale torna
+    fuori = sorted((x for x in luoghi if x["lat"] is None or x["lon"] is None), key=lambda x: (-x["n"], x["nome"]))
+    nota_fuori = ("Senza coordinate, quindi non sulla mappa: "
+                  + ", ".join(f'{x["nome"]} ({plurale(x["n"], "cambio", "cambi")})' for x in fuori) + ".") if fuori else ""
+    mappa = rg.mappa_luoghi(luoghi, "Dove si cambia vettura", colore=CONDUCENTI, width=LARGO, height=400,
+                            sottotitolo="Ogni cerchio è un luogo di cambio, grande quanto i cambi del giorno.", nota=nota_fuori)
+    if mappa:
+        out.append(mappa)
+    elif luoghi:
+        # nessun luogo ha le coordinate: niente mappa, ma i luoghi coi loro cambi si dicono lo stesso
+        out.append(nota("<b>Dove si cambia vettura.</b> I luoghi di cambio non hanno coordinate nel progetto, quindi qui non c'è "
+                        "la mappa: " + ", ".join(f'{esc(x["nome"])} ({plurale(x["n"], "cambio", "cambi")})'
+                                                for x in sorted(luoghi, key=lambda x: (-x["n"], x["nome"]))) + "."))
+    out.append(nota("Lo schema della giornata, vettura per vettura, è nel capitolo 6 («Chi guida ogni vettura, ora per ora»): "
+                    "i cerchi numerati sono i cambi di questa tabella."))
     out.append(rb.table(["N.", "Ora", "Vettura", "Luogo", "Lascia", "Prende", "Chi prende arriva", "Vettura ferma"],
-                        [(c["n"], hm(c["at"]), c["vettura"], c["luogo"], c["lascia"], c["prende"], c["arriva"],
-                          f'{c["ferma"]}′ ({hm(c["at"])}–{hm(c["presa"])})' if c["ferma"] else "–") for c in cambi],
+                        [(c["n"], ora(c["at"]), c["vettura"], nome_fermata(c["luogo"]), c["lascia"], c["prende"], c["arriva"],
+                          f'{c["ferma"]}′ ({ora(c["at"])}–{ora(c["presa"])})' if c["ferma"] else "–") for c in cambi],
                         numeric_from=7))
     out.append(chiudi_capitolo())
     return "".join(out)
@@ -1185,6 +1339,8 @@ body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: {rc.FONT}; fo
 .uff .tile-h {{ font-size: 9.5px; }}
 .bl {{ display: inline-block; min-width: 26px; text-align: center; font-weight: 800; font-size: 10.5px; border-radius: 5px; padding: 1px 6px; margin: 1px 3px 1px 0; }}
 table.linee td.lungo {{ color: #57534e; font-size: 10.5px; }}
+/* orari e durate non vanno a capo («27–31′» su una riga): il percorso prende il resto */
+table.linee td.num, table.linee th.num {{ white-space: nowrap; }}
 table.compatta td {{ font-size: 11px; }}
 /* tempi di percorrenza */
 .pannelli {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }}
