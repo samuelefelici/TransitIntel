@@ -1434,3 +1434,26 @@ def test_nel_foglio_ogni_cambio_compare_una_volta():
     assert '<span class="richiamo">·</span>' not in html
     turno.pop("handovers")
     assert '<span class="richiamo">·</span>' in rb.foglio_turno_guida(turno, d["meta"], {})
+
+
+def test_lo_stacco_fra_le_riprese_si_chiama_per_tipo_di_turno():
+    """Interruzione solo nei semiunici e negli spezzati; nell'intero sosta (fino a 45′) o riserva."""
+    assert rb.genere_stacco("semiunico", 80) == "interruzione"
+    assert rb.genere_stacco("spezzato", 190) == "interruzione"
+    assert rb.genere_stacco("intero", 36) == "sosta"
+    assert rb.genere_stacco("intero", 45) == "sosta"
+    assert rb.genere_stacco("intero", 64) == "riserva"
+
+    def turno(tipo, stacco):
+        a = _piece("V1", 440, 610, [("1/4", 440, 520), ("1/4", 530, 610)])
+        b = _piece("V1", 610 + stacco, 800, [("3", 610 + stacco, 800)])
+        d = _duty("U9", tipo, [a, b], 360, 330, stacco)
+        d["interruptionMin"] = stacco
+        return d
+
+    for tipo, stacco, atteso in (("intero", 36, "SOSTA"), ("intero", 64, "RISERVA"), ("semiunico", 90, "INTERRUZIONE")):
+        html = rb.foglio_turno_guida(turno(tipo, stacco), {}, {})
+        assert f"{atteso} " in html, (tipo, stacco)
+        assert f'<span class="k">{atteso.capitalize()}</span>' in html
+        if atteso != "INTERRUZIONE":
+            assert "INTERRUZIONE" not in html and ">Interruzione<" not in html

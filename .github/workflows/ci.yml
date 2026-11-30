@@ -931,6 +931,10 @@ jobs:
       # dei suoi turni in Planning Studio, senza il feed GTFS del progetto
       - name: Il confronto a piani sul database migrato
         run: TEST_DATABASE_URL=$PG_APP/vuoto pnpm --filter @workspace/api-server exec vitest run src/__tests__/confronto-piani-db.test.ts
+      # Il quadro orario di una linea: per ogni corsa variante, codice percorso
+      # e capolinea veri (prima e ultima fermata servite)
+      - name: Il quadro orario con percorso e capolinea sul database migrato
+        run: TEST_DATABASE_URL=$PG_APP/vuoto pnpm --filter @workspace/api-server exec vitest run src/__tests__/quadro-orario-capolinea-db.test.ts
       # Pronto per lo scheduler: l'UDP che non ha una linea che circola nei
       # suoi giorni, la linea senza tipo di mezzo, i capolinea senza fuorilinea,
       # il ritorno senza sosta; il riallineamento che allarga l'UDP
