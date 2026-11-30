@@ -33,6 +33,7 @@ import json
 import sys
 
 from optimizer_common import DriverDutyV3, VShiftTrip, min_to_time, parse_clusters_from_config
+import crew_scheduler_v4 as _v4
 from crew_scheduler_v4 import (
     BDSConfig,
     _make_segment,
@@ -155,7 +156,15 @@ def duty_from_segments(driver_id: str, segments: list, bds, clusters) -> DriverD
         transfer = seg_transfer_out(s1, clusters)
         transfer_back = seg_transfer_back(s2, clusters)
         pt = pre_turno_for(transfer)
-        nastro, work = pair_nastro_work(s1, s2, bds, clusters)
+        # INTERO COMPOSTO: due pezzi con lo stacco sotto l'interruzione minima
+        # del semiunico. Per il motore (_feasible_pair → pair_nastro_work con
+        # "intero") lo stacco è attesa retribuita e il lavoro è il nastro; qui
+        # mancava, e la verifica toglieva lo stacco dal lavoro dei turni che
+        # ricontrollava (lavoro più corto del nastro, o più lungo per il
+        # pre-ripresa).
+        stacco = s2.start_min - s1.end_min
+        composto = len(segments) == 2 and 0 <= stacco < _v4.SHIFT_RULES["semiunico"]["intMin"]
+        nastro, work = pair_nastro_work(s1, s2, bds, clusters, "intero" if composto else None)
         # lavoro dei segmenti intermedi (caso anomalo >2 riprese)
         for mid in segments[1:-1]:
             work += mid.work_min

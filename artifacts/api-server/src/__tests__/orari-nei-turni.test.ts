@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from "vitest";
 import {
-  aggiornaTurniMacchina, aggiornaTurniGuida, applicaVerifica, ricalcolaRiepilogo, testiDelCambio,
+  aggiornaTurniMacchina, aggiornaTurniGuida, applicaVerifica, ricalcolaRiepilogo, testiDelCambio, sistemaCambi,
   hhmm, durata, minutiDa, type CorsaOggi,
 } from "../lib/orari-nei-turni";
 
@@ -186,6 +186,37 @@ describe("turni guida", () => {
     corse.set(T1, corsa(T1, "07:55:00", "08:30:00", "NODO VECCHIO", "CAPOLINEA EST"));
     const e = aggiornaTurniGuida(turniGuida(), corse, punti);
     expect(e.conflitti.some(c => c.includes("G1"))).toBe(true);
+  });
+});
+
+describe("i passaggi di vettura: chi prende non prende prima del rilascio", () => {
+  it("la presa all'arrivo slitta con l'arrivo (13:54 → 13:55 per tutti e due)", () => {
+    const tg = turniGuida();
+    // G1 lascia all'arrivo delle 08:54 e G2 prende nello stesso minuto
+    for (const h of [...tg.handovers, ...tg.driverShifts.flatMap((d: any) => d.handovers)]) { h.takenMin = 534; if ("takenTime" in h) h.takenTime = "08:54"; h.unattendedMin = 0; }
+    const corse = new Map([
+      [T1, corsa(T1, "07:55:00", "08:25:16", "NODO VECCHIO", "CAPOLINEA EST")],
+      [T2, corsa(T2, "08:28:00", "08:55:00", "CAPOLINEA EST", "NODO VECCHIO")],
+      [T3, corsa(T3, "08:55:24", "09:25:40", "NODO VECCHIO", "CAPOLINEA EST")],
+    ]);
+    const e = aggiornaTurniGuida(tg, corse, punti);
+    for (const h of [e.valore.handovers[0], ...e.valore.driverShifts.flatMap((d: any) => d.handovers)]) {
+      expect(h.atMin).toBe(535);
+      expect(h.takenMin).toBe(535);
+      expect(h.unattendedMin).toBe(0);
+    }
+  });
+
+  it("sistemaCambi rimette in ordine i passaggi già salvati storti, con le frasi", () => {
+    const tg: any = turniGuida();
+    const h = tg.driverShifts[0].handovers[0];
+    Object.assign(h, { atMin: 535, atTime: "08:55", takenMin: 534, takenTime: "08:54", unattendedMin: 0 });
+    tg.driverShifts[1].handovers[0].takenMin = 536;   // questo è giusto: resta
+    expect(sistemaCambi(tg)).toEqual(["G1"]);
+    expect(h).toMatchObject({ takenMin: 535, takenTime: "08:55", unattendedMin: 0 });
+    expect(tg.driverShifts[0].vehicleHandoverLabels).toEqual([h.label]);
+    expect(tg.driverShifts[1].handovers[0].takenMin).toBe(536);
+    expect(sistemaCambi(tg)).toEqual([]);
   });
 });
 
