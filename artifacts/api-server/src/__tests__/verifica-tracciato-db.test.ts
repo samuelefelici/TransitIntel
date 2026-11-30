@@ -57,6 +57,28 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("la verifica del tracciato, sul 
     expect(r.body.tratti[1].suggerita).toMatchObject({ linea: "2", codice: "2A", retta: false });
   });
 
+  it("la copia di lavoro dell'editor si controlla senza salvarla", async () => {
+    const app = appDiProva(router, utenteDiProva(OWNER, [], "admin"));
+    // Lo stesso percorso, ma l'operatore ha già ridisegnato il secondo tratto
+    // sulla strada che curva: il controllo lo vede corretto.
+    const r = await request(app).post(`/api/planning-studio/projects/${P}/variants/${V1}/verifica-tracciato`).send({
+      fermate: [{ nome: "Prima", lat: 43.6, lon: 13.5 }, { nome: "Seconda", lat: 43.6, lon: 13.503 }, { nome: "Terza", lat: 43.603, lon: 13.503 }],
+      tracciato: [[13.5, 43.6], [13.5015, 43.6], [13.503, 43.6], [13.504, 43.601], [13.504, 43.602], [13.503, 43.603]],
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body).toMatchObject({ linea: "1", fermate: 3, tracciato: true, problemi: 0 });
+    // e quello salvato resta com'era
+    const salvato = await request(app).get(`/api/planning-studio/projects/${P}/variants/${V1}/verifica-tracciato`);
+    expect(salvato.body.problemi).toBe(1);
+  });
+
+  it("una copia di lavoro malformata si rifiuta", async () => {
+    const app = appDiProva(router, utenteDiProva(OWNER, [], "admin"));
+    const r = await request(app).post(`/api/planning-studio/projects/${P}/variants/${V1}/verifica-tracciato`)
+      .send({ fermate: [{ lat: "x", lon: 13.5 }], tracciato: [] });
+    expect(r.status).toBe(400);
+  });
+
   it("una variante di un altro progetto non si legge", async () => {
     const app = appDiProva(router, utenteDiProva(OWNER, [], "admin"));
     const r = await request(app).get(`/api/planning-studio/projects/${P}/variants/${u(99)}/verifica-tracciato`);

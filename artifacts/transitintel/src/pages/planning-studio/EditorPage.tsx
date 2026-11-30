@@ -13,7 +13,7 @@
  */
 import { useAzienda } from "@/hooks/use-azienda";
 import { vistaIniziale } from "@/lib/azienda";
-import { useEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "wouter";
 import Map, {
   Marker, Source, Layer, NavigationControl, Popup,
@@ -29,7 +29,7 @@ import {
   PenLine, MousePointer2, Settings2, Users, Activity, ChevronRight,
   Palette, Upload, AlertTriangle, FileArchive, FolderOpen, Database,
   ChevronDown, ChevronUp, Pencil, Search, Flame, Building2, Grip, Share2, Ban, Undo2,
-  Eye, EyeOff, PanelLeft, Copy,
+  Eye, EyeOff, PanelLeft, Copy, ChevronLeft, Maximize2, MapPinPlus, ShieldCheck,
 } from "lucide-react";
 import SharePsProjectDialog from "@/components/planning-studio/SharePsProjectDialog";
 import TripCountBadge from "@/components/planning-studio/TripCountBadge";
@@ -37,6 +37,10 @@ import PsProjectNav from "@/components/planning-studio/PsProjectNav";
 import ConfirmDialog, { type ConfirmRequest } from "@/components/planning-studio/ConfirmDialog";
 import { getApiBase, apiFetch } from "@/lib/api";
 import { waypointsLeggibili } from "@/lib/waypoints-leggibili";
+import {
+  proiettaInOrdine, posizioniInOrdine, posizioneSulTracciato, indiceViaSulTracciato, indiceViaPiuEconomico,
+  infoTratti, riquadro, descriviProblema, type InfoTratto,
+} from "@/lib/tratti-editor";
 import OperationalEditWarning from "@/components/planning-studio/OperationalEditWarning";
 import {
   getPsProject, type PsProject,
@@ -46,6 +50,7 @@ import {
   setPsVariantStops, setPsVariantShape, type PsVariant, type PsVariantStop,
   type PsWaypoint, type PsShape,
   routeSnap, listPsRicalchi, type PsRicalco,
+  verificaPsTracciatoInLavoro, type PsEsitoTratto,
   listPsNoGoZones, createPsNoGoZone, deletePsNoGoZone, type PsNoGoZone,
   listPsCalendars, type PsCalendar,
   importPsGtfs, previewPsGtfs, type PsImportCounts, type PsGtfsPreviewRoute, type PsMergeImportCounts,
@@ -149,56 +154,6 @@ function sampleVertexIndices(n: number): number[] {
   const idx: number[] = [];
   for (let i = 0; i < n; i += step) idx.push(i);
   if (idx[idx.length - 1] !== n - 1) idx.push(n - 1);
-  return idx;
-}
-
-/* Indice di inserimento di un via-point lungo il percorso (drag stile Google
- * Maps): proietta il punto di presa sulla polyline, ne calcola l'ascissa
- * curvilinea e la mappa sul tratto waypoint→waypoint corrispondente usando le
- * legDistances OSRM. Fallback: coppia di waypoint col segmento retto più vicino. */
-function viaInsertIndex(
-  geom: [number, number][] | null,
-  legs: number[] | null,
-  wpts: { lng: number; lat: number }[],
-  p: [number, number],
-): number {
-  const kx = Math.cos((p[1] * Math.PI) / 180) * 111320; // metri per grado di longitudine
-  const ky = 110540;                                     // metri per grado di latitudine
-  const projT = (a: [number, number], b: [number, number]): { d2: number; t: number } => {
-    const ax = (a[0] - p[0]) * kx, ay = (a[1] - p[1]) * ky;
-    const bx = (b[0] - p[0]) * kx, by = (b[1] - p[1]) * ky;
-    const dx = bx - ax, dy = by - ay;
-    const len2 = dx * dx + dy * dy;
-    const t = len2 > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
-    const px = ax + t * dx, py = ay + t * dy;
-    return { d2: px * px + py * py, t };
-  };
-  if (geom && geom.length >= 2 && legs && legs.length === wpts.length - 1 && wpts.length >= 2) {
-    let best = Infinity, bestArc = 0, arc = 0;
-    for (let i = 0; i < geom.length - 1; i++) {
-      const segLen = lineLengthM([geom[i], geom[i + 1]]);
-      const { d2, t } = projT(geom[i], geom[i + 1]);
-      if (d2 < best) { best = d2; bestArc = arc + segLen * t; }
-      arc += segLen;
-    }
-    // Le legs OSRM ≈ lunghezza polyline ma non identiche: normalizza in proporzione.
-    const legsTotal = legs.reduce((s, l) => s + l, 0);
-    if (arc > 0 && legsTotal > 0) {
-      const target = (bestArc / arc) * legsTotal;
-      let cum = 0;
-      for (let k = 0; k < legs.length; k++) {
-        cum += legs[k];
-        if (target <= cum) return k + 1; // tra wpts[k] e wpts[k+1]
-      }
-      return wpts.length - 1;
-    }
-  }
-  // Fallback: coppia col segmento retto più vicino al punto di presa.
-  let best = Infinity, idx = Math.max(1, wpts.length - 1);
-  for (let i = 0; i < wpts.length - 1; i++) {
-    const { d2 } = projT([wpts[i].lng, wpts[i].lat], [wpts[i + 1].lng, wpts[i + 1].lat]);
-    if (d2 < best) { best = d2; idx = i + 1; }
-  }
   return idx;
 }
 
@@ -574,6 +529,26 @@ export default function PlanningStudioEditorPage() {
   const [mostraPunti, setMostraPunti] = useState(false);
   const [ricalchiTratto, setRicalchiTratto] =
     useState<{ tratto: number; elenco: PsRicalco[] | null; errore?: string } | null>(null);
+  // Ref sempre fresco del tratto selezionato: il clic sulla mappa arriva da un
+  // useCallback che non si ricrea a ogni selezione.
+  const trattoSelRef = useRef(trattoSel);
+  trattoSelRef.current = trattoSel;
+  // «Punto di passaggio»: col tratto selezionato, il clic sulla mappa mette un
+  // punto DENTRO quel tratto (dove la linea deve passare) e rifà solo lui.
+  const [viaClic, setViaClic] = useState(false);
+  const viaClicRef = useRef(viaClic);
+  viaClicRef.current = viaClic;
+  // Anteprima sulla mappa della strada di una linea da cui ricalcare il tratto
+  // (passando col mouse sull'elenco), prima di applicarla.
+  const [anteprimaRicalco, setAnteprimaRicalco] = useState<[number, number][] | null>(null);
+  // Controllo del percorso sulla copia di lavoro: giri, rette, tratti che non
+  // passano dalle fermate. Acceso, si ripete da solo a ogni modifica (così il
+  // tratto corretto si spegne mentre lo si sistema). `chiave` = la sequenza
+  // controllata: se cambia, i numeri dei tratti non valgono più.
+  const [verifica, setVerifica] = useState<{
+    attiva: boolean; busy: boolean; esiti: PsEsitoTratto[] | null; chiave: string | null; errore?: string;
+  }>({ attiva: false, busy: false, esiti: null, chiave: null });
+  const verificaSeqRef = useRef(0);
   const suppressClickRef = useRef(false);
   const [lineHover, setLineHover] = useState(false);
   const [snapBusy, setSnapBusy] = useState(false);
@@ -1062,6 +1037,14 @@ export default function PlanningStudioEditorPage() {
     // Click sintetico generato dal rilascio di un drag della linea: ignora.
     if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     const { lng, lat } = e.lngLat;
+
+    // «Punto di passaggio» acceso col tratto selezionato: il clic mette un
+    // punto dentro quel tratto (anche sopra una fermata: qui non se ne
+    // aggiungono alla sequenza, per non cambiarla per sbaglio).
+    if (viaClicRef.current && trattoSelRef.current != null && editorRef.current) {
+      aggiungiPuntoNelTratto([lng, lat]);
+      return;
+    }
 
     // Modalità "disegna zona vietata": ogni clic aggiunge un vertice.
     // Doppio click chiude e salva (gestito in onDblClick).
@@ -1781,11 +1764,23 @@ export default function PlanningStudioEditorPage() {
   useEffect(() => {
     if (!editor) return;
     const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
-        const t = e.target as HTMLElement | null;
-        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
         e.preventDefault();
         undoEditor();
+        return;
+      }
+      // Esc: spegne il punto di passaggio, poi chiude il tratto selezionato.
+      if (e.key === "Escape") {
+        if (viaClicRef.current) { setViaClic(false); return; }
+        if (trattoSelRef.current != null) { setTrattoSel(null); setRicalchiTratto(null); setAnteprimaRicalco(null); }
+        return;
+      }
+      // Alt+← / Alt+→: tratto precedente / successivo.
+      if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && trattoSelRef.current != null) {
+        e.preventDefault();
+        vaiAlTratto(trattoSelRef.current + (e.key === "ArrowRight" ? 1 : -1));
       }
     };
     window.addEventListener("keydown", onKey);
@@ -2109,20 +2104,7 @@ export default function PlanningStudioEditorPage() {
    * passaggi doppi sulla stessa strada): per ogni waypoint cerca il vertice
    * più vicino a partire da quello del waypoint precedente. */
   function projectWaypointsOnCoords(coords: [number, number][], wpts: { lng: number; lat: number }[]): number[] {
-    const out: number[] = [];
-    let start = 0;
-    for (const w of wpts) {
-      const kx = Math.cos((w.lat * Math.PI) / 180) * 111320, ky = 110540;
-      let best = Infinity, bi = start;
-      for (let i = start; i < coords.length; i++) {
-        const dx = (coords[i][0] - w.lng) * kx, dy = (coords[i][1] - w.lat) * ky;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < best) { best = d2; bi = i; }
-      }
-      out.push(bi);
-      start = bi;
-    }
-    return out;
+    return proiettaInOrdine(coords, wpts);
   }
 
   /** ═══ CHIRURGIA LOCALE DEL TRACCIATO ═══
@@ -2333,6 +2315,7 @@ export default function PlanningStudioEditorPage() {
     for (let i = lo; i <= lo + vie.length; i++) sporchi.add(i);
     void applyLocalEdit(cur.stops, wpts, oldIndexOf, sporchi);
     setRicalchiTratto(null);
+    setAnteprimaRicalco(null);
     toast.info(modo === "strada" ? "Tratto su strada: ricalcolato solo questo tratto"
       : modo === "diretto" ? "Tratto diretto: trascina la linea per farla passare dalla strada giusta"
       : `Tratto ricalcato dalla linea ${ricalco?.linea}${ricalco?.codice ? ` (${ricalco.codice})` : ""}`, {
@@ -2355,6 +2338,121 @@ export default function PlanningStudioEditorPage() {
       setRicalchiTratto({ tratto: k, elenco: [], errore: e?.message || "ricerca non riuscita" });
     }
   }
+
+  /** Dove entra un punto afferrato sulla LINEA: proiezione sul tracciato, la
+   * stessa che lo ritaglia — prima si stimava in proporzione sui km delle
+   * tratte e a metà linea il punto finiva nel tratto accanto. Col tratto
+   * selezionato, se il punto è sul suo passaggio resta dentro di lui (conta
+   * dove la linea passa due volte sulla stessa strada). */
+  function indiceViaDallaLinea(p: [number, number]): number {
+    const cur = editorRef.current!;
+    const coords = (cur.geometry?.coordinates ?? []) as [number, number][];
+    if (coords.length < 2) return indiceViaPiuEconomico(cur.waypoints, 0, cur.waypoints.length - 1, p);
+    const pos = posizioniInOrdine(coords, cur.waypoints);
+    const r = rangeDelTratto(cur.waypoints, cur.stops, trattoSelRef.current);
+    let limiti: [number, number] | undefined;
+    if (r) {
+      const dSel = posizioneSulTracciato(coords, p, Math.floor(pos[r[0]]), Math.min(coords.length - 1, Math.ceil(pos[r[1]])))?.d ?? Infinity;
+      const dTutto = posizioneSulTracciato(coords, p, 0, coords.length - 1)?.d ?? Infinity;
+      const zoom = mapRef.current?.getZoom() ?? 15;
+      const mPerPx = (78271.52 * Math.cos((p[1] * Math.PI) / 180)) / Math.pow(2, zoom);
+      if (dSel <= dTutto + 6 * mPerPx) limiti = r;
+    }
+    return indiceViaSulTracciato(coords, pos, cur.waypoints, p, limiti);
+  }
+
+  /** Inquadra il tratto k, lasciando liberi il pannello a sinistra e quello
+   * del tratto in alto. */
+  function inquadraTratto(k: number) {
+    const cur = editorRef.current;
+    const map = mapRef.current;
+    if (!cur || !map) return;
+    const r = rangeDelTratto(cur.waypoints, cur.stops, k);
+    const coords = (cur.geometry?.coordinates ?? []) as [number, number][];
+    let pts: [number, number][] = [];
+    if (r && coords.length >= 2) {
+      const proj = projectWaypointsOnCoords(coords, cur.waypoints);
+      pts = coords.slice(proj[r[0]], proj[r[1]] + 1);
+    }
+    const a = cur.stops[k], b = cur.stops[k + 1];
+    if (a && b) pts = [...pts, [Number(a.lon), Number(a.lat)], [Number(b.lon), Number(b.lat)]];
+    const box = riquadro(pts);
+    if (box) map.fitBounds(box, { padding: { top: 240, bottom: 60, left: 400, right: 60 }, maxZoom: 17.5, duration: 600 });
+  }
+
+  /** Seleziona il tratto k (dall'elenco, dalle frecce, dal controllo) e lo inquadra. */
+  function vaiAlTratto(k: number) {
+    const cur = editorRef.current;
+    if (!cur || k < 0 || k >= cur.stops.length - 1) return;
+    setTrattoSel(k);
+    trattoSelRef.current = k;
+    setRicalchiTratto(null);
+    setAnteprimaRicalco(null);
+    inquadraTratto(k);
+  }
+
+  /** Clic sulla mappa con «Punto di passaggio» acceso: il punto entra nel
+   * tratto selezionato, fra la coppia di punti che allunga meno il giro, e si
+   * rifà solo quel pezzo. */
+  function aggiungiPuntoNelTratto(p: [number, number]) {
+    const cur = editorRef.current;
+    const k = trattoSelRef.current;
+    if (!cur || k == null) return;
+    const r = rangeDelTratto(cur.waypoints, cur.stops, k);
+    if (!r) return;
+    insertViaLocally(indiceViaPiuEconomico(cur.waypoints, r[0], r[1], p), p);
+  }
+
+  /** Il suggerimento del controllo: ricalca il tratto dalla linea indicata. */
+  async function applicaSuggerita(k: number, variantId: string) {
+    const cur = editorRef.current;
+    if (!cur) return;
+    const a = cur.stops[k], b = cur.stops[k + 1];
+    if (!a || !b) return;
+    try {
+      const elenco = await listPsRicalchi(projectId,
+        [Number(a.lon), Number(a.lat)], [Number(b.lon), Number(b.lat)], cur.variantId);
+      const r = elenco.find(x => x.variantId === variantId);
+      if (r) { rifaiTratto(k, "ricalco", r); return; }
+      setRicalchiTratto({ tratto: k, elenco });
+      toast.info("La linea suggerita non fa più questo tratto: scegline una dall'elenco");
+    } catch (e: any) {
+      toast.error("Ricalco non riuscito", { description: e?.message });
+    }
+  }
+
+  /** Controllo del percorso sulla copia di lavoro (non serve salvare). */
+  const verificaGeomRef = useRef<unknown>(null);
+  async function controllaPercorso(silenzioso = false) {
+    const cur = editorRef.current;
+    if (!cur?.geometry || cur.stops.length < 2) return;
+    const seq = ++verificaSeqRef.current;
+    const chiave = cur.stops.map(s => s.stopId).join("|");
+    verificaGeomRef.current = cur.geometry;
+    setVerifica(v => ({ ...v, attiva: true, busy: true, errore: undefined }));
+    try {
+      const r = await verificaPsTracciatoInLavoro(projectId, cur.variantId,
+        cur.stops.map(s => ({ nome: s.stopName, lat: Number(s.lat), lon: Number(s.lon) })),
+        cur.geometry.coordinates as [number, number][]);
+      if (seq !== verificaSeqRef.current) return;
+      setVerifica({ attiva: true, busy: false, esiti: r.tratti, chiave });
+      if (!silenzioso) {
+        if (r.problemi === 0) toast.success("Percorso controllato: nessun tratto da correggere");
+        else toast.warning(`${r.problemi} tratt${r.problemi === 1 ? "o" : "i"} da guardare`, {
+          description: "Sono segnati in rosso sulla mappa e nell'elenco delle fermate: clicca per andarci.",
+        });
+      }
+    } catch (e: any) {
+      if (seq !== verificaSeqRef.current) return;
+      setVerifica(v => ({ ...v, busy: false, errore: e?.message || "controllo non riuscito" }));
+    }
+  }
+  // Acceso, il controllo si ripete da solo dopo ogni modifica del disegno.
+  useEffect(() => {
+    if (!verifica.attiva || !editor?.geometry || editor.geometry === verificaGeomRef.current) return;
+    const t = setTimeout(() => { void controllaPercorso(true); }, 900);
+    return () => clearTimeout(t);
+  }, [editor?.geometry, verifica.attiva]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Strumento «Tratto manuale»: alterna il modo del TRATTO fermata→fermata
    * che contiene il waypoint-leg cliccato. In entrambe le direzioni il tratto
@@ -2565,6 +2663,7 @@ export default function PlanningStudioEditorPage() {
                   : dragViaPos ? "grabbing"
                   : (clusterDraw && clusterDraw.mode === "draw") ? "crosshair"
                   : (clusterDraw && clusterDraw.mode === "stops") ? "pointer"
+                  : (editor && viaClic && trattoSel != null) ? "crosshair"
                   : (editor && legTool && lineHover) ? "pointer"
                   : (editor && lineHover) ? "grab"
                   : tool === "addStop" ? "crosshair"
@@ -2612,8 +2711,39 @@ export default function PlanningStudioEditorPage() {
   const kmTrattoSel = rangeSel && editor?.legDistances && editor.legDistances.length === editor.waypoints.length - 1
     ? editor.legDistances.slice(rangeSel[0], rangeSel[1]).reduce((t, d) => t + d, 0) / 1000 : null;
   useEffect(() => {
-    if (!editor) { setTrattoSel(null); setRicalchiTratto(null); }
+    if (!editor) {
+      setTrattoSel(null); setRicalchiTratto(null); setViaClic(false); setAnteprimaRicalco(null);
+      ++verificaSeqRef.current;
+      setVerifica({ attiva: false, busy: false, esiti: null, chiave: null });
+    }
   }, [!!editor]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Chiuso il pannello del tratto, il punto di passaggio si spegne.
+  useEffect(() => { if (trattoSel == null) { setViaClic(false); setAnteprimaRicalco(null); } }, [trattoSel]);
+
+  // I numeri di ogni tratto (elenco fermate) e i problemi del controllo, se
+  // il controllo è di questa sequenza.
+  const tratti: InfoTratto[] = useMemo(() => editor
+    ? infoTratti(editor.waypoints, editor.stops.map(s => s.stopId), editor.legDistances)
+    : [], [editor?.waypoints, editor?.stops, editor?.legDistances]); // eslint-disable-line react-hooks/exhaustive-deps
+  const chiaveSequenza = editor ? editor.stops.map(s => s.stopId).join("|") : "";
+  const problemiTratti: Record<number, PsEsitoTratto> = useMemo(() => {
+    const out: Record<number, PsEsitoTratto> = {};
+    if (!verifica.esiti || verifica.chiave !== chiaveSequenza) return out;
+    for (const e of verifica.esiti) if (e.problema) out[e.tratto - 1] = e;
+    return out;
+  }, [verifica.esiti, verifica.chiave, chiaveSequenza]);
+  const problemiGeoJSON = useMemo(() => {
+    const ks = Object.keys(problemiTratti).map(Number);
+    if (!editor?.geometry || ks.length === 0) return null;
+    const coords = editor.geometry.coordinates as [number, number][];
+    const proj = projectWaypointsOnCoords(coords, editor.waypoints);
+    const features = ks.map(k => tratti[k]?.range)
+      .filter((r): r is [number, number] => !!r)
+      .map(r => coords.slice(proj[r[0]], proj[r[1]] + 1))
+      .filter(sl => sl.length >= 2)
+      .map(sl => ({ type: "Feature" as const, properties: {}, geometry: { type: "LineString" as const, coordinates: sl } }));
+    return features.length ? { type: "FeatureCollection" as const, features } : null;
+  }, [problemiTratti, editor?.geometry, editor?.waypoints, tratti]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ─── Import GTFS ─── */
   const isEmpty = !loading && stops.length === 0 && routes.length === 0;
@@ -2986,40 +3116,81 @@ export default function PlanningStudioEditorPage() {
             diretto o ricalcato da un'altra linea, senza toccare il resto. */}
         {editor && rangeSel && trattoSel != null && editor.stops[trattoSel + 1] && (() => {
           const k = trattoSel;
+          const nTratti = editor.stops.length - 1;
           const a = editor.stops[k], b = editor.stops[k + 1];
           const manuale = editor.waypoints[rangeSel[0]]?.legMode === "manual";
           const punti = rangeSel[1] - rangeSel[0] - 1;
           const elenco = ricalchiTratto?.tratto === k ? ricalchiTratto : null;
+          const problema = problemiTratti[k];
+          const testo = problema ? descriviProblema(problema) : null;
+          const daCorreggere = Object.keys(problemiTratti).map(Number).sort((x, y) => x - y);
+          const prossimo = daCorreggere.find(x => x > k) ?? daCorreggere.find(x => x !== k);
+          const kmFmt = (m: number) => `${(m / 1000).toFixed(2).replace(".", ",")} km`;
           return (
             <div role="dialog" aria-label={`Tratto ${k + 1}: ${a.stopName} → ${b.stopName}`}
-              className="absolute top-14 left-1/2 -translate-x-1/2 z-20 w-[24rem] max-w-[calc(100%-2rem)] rounded-lg bg-slate-900/95 border border-slate-700 shadow-xl p-3 text-xs text-slate-200">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-semibold text-slate-100">Tratto {k + 1} → {k + 2}</div>
+              className="absolute top-14 left-1/2 -translate-x-1/2 z-20 w-[27rem] max-w-[calc(100%-2rem)] rounded-lg bg-slate-900/95 border border-slate-700 shadow-xl p-3 text-xs text-slate-200">
+              <div className="flex items-start gap-1.5">
+                <button onClick={() => vaiAlTratto(k - 1)} disabled={k === 0}
+                  aria-label="Tratto precedente" title="Tratto precedente (Alt+←)"
+                  className="p-1 rounded text-slate-300 hover:bg-slate-800 disabled:opacity-30"><ChevronLeft className="w-4 h-4" /></button>
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-slate-100">
+                    Tratto {k + 1} di {nTratti} <span className="font-normal text-slate-400">· fermate {k + 1} → {k + 2}</span>
+                  </div>
                   <div className="text-slate-300 truncate" title={`${a.stopName} → ${b.stopName}`}>{a.stopName} → {b.stopName}</div>
                   <div className="text-slate-400 mt-0.5">
                     {kmTrattoSel != null ? `${kmTrattoSel.toFixed(2).replace(".", ",")} km · ` : ""}
                     {manuale ? "a mano libera" : "su strada"}
-                    {punti > 0 ? ` · ${punti} punt${punti === 1 ? "o" : "i"} intermed${punti === 1 ? "io" : "i"}` : ""}
+                    {punti > 0 ? ` · ${punti} punt${punti === 1 ? "o" : "i"} di passaggio` : ""}
                   </div>
                 </div>
-                <button onClick={() => { setTrattoSel(null); setRicalchiTratto(null); }} aria-label="Chiudi il pannello del tratto"
+                <button onClick={() => vaiAlTratto(k + 1)} disabled={k >= nTratti - 1}
+                  aria-label="Tratto successivo" title="Tratto successivo (Alt+→)"
+                  className="p-1 rounded text-slate-300 hover:bg-slate-800 disabled:opacity-30"><ChevronRight className="w-4 h-4" /></button>
+                <button onClick={() => inquadraTratto(k)} aria-label="Inquadra il tratto sulla mappa" title="Inquadra il tratto sulla mappa"
+                  className="p-1 rounded text-slate-300 hover:bg-slate-800"><Maximize2 className="w-3.5 h-3.5" /></button>
+                <button onClick={() => { setTrattoSel(null); setRicalchiTratto(null); }} aria-label="Chiudi il pannello del tratto" title="Chiudi (Esc)"
                   className="p-1 rounded text-slate-400 hover:bg-slate-800 hover:text-slate-100"><X className="w-3.5 h-3.5" /></button>
               </div>
+              {testo && problema && (
+                <div className="mt-2 rounded border border-rose-500/50 bg-rose-500/10 px-2 py-1.5 text-rose-100">
+                  <div className="flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-rose-300" aria-hidden />
+                    <span>{testo.lunga}</span>
+                  </div>
+                  {problema.suggerita && (
+                    <button onClick={() => void applicaSuggerita(k, problema.suggerita!.variantId)} disabled={snapBusy}
+                      title="Copia la strada di questa linea solo per questo tratto (il resto del percorso non si tocca)"
+                      className="mt-1.5 px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium disabled:opacity-50">
+                      Ricalca dalla linea {problema.suggerita.linea}{problema.suggerita.codice ? ` (${problema.suggerita.codice})` : ""} · {kmFmt(problema.suggerita.metri)}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap gap-1.5 mt-2">
                 <button onClick={() => rifaiTratto(k, "strada")} disabled={snapBusy}
-                  title="Ricalcola solo questo tratto seguendo le strade (snap)"
+                  title="Ricalcola solo questo tratto seguendo le strade (snap); i punti di passaggio del tratto cadono"
                   className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-50">Su strada</button>
                 <button onClick={() => rifaiTratto(k, "diretto")} disabled={snapBusy}
-                  title="A mano libera: retta fra le due fermate, poi trascina la linea lungo la strada"
+                  title="A mano libera: retta fra le due fermate, poi trascina la linea o aggiungi punti di passaggio"
                   className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-50">Diretto</button>
                 <button onClick={() => void caricaRicalchi(k)} disabled={snapBusy}
                   title="Copia la strada da una linea che fa già questo tratto (anche dove le auto non passano)"
                   className="px-2 py-1 rounded bg-cyan-600/80 hover:bg-cyan-600 text-white disabled:opacity-50">Ricalca da una linea…</button>
+                <button onClick={() => setViaClic(v => !v)} aria-pressed={viaClic} disabled={snapBusy}
+                  title="Clicca sulla mappa dove la linea deve passare: il punto entra in questo tratto e si rifà solo lui"
+                  className={`px-2 py-1 rounded inline-flex items-center gap-1 disabled:opacity-50 ${viaClic ? "bg-indigo-500 text-white" : "bg-slate-800 hover:bg-slate-700"}`}>
+                  <MapPinPlus className="w-3.5 h-3.5" aria-hidden /> Punto di passaggio
+                </button>
                 <button onClick={() => setMostraPunti(v => !v)} aria-pressed={mostraPunti}
-                  title="Mostra i punti intermedi di tutto il percorso, non solo di questo tratto"
+                  title="Mostra i punti di passaggio di tutto il percorso, non solo di questo tratto"
                   className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700">{mostraPunti ? "Nascondi" : "Mostra"} tutti i punti</button>
               </div>
+              {viaClic && (
+                <div className="mt-2 rounded border border-indigo-400/40 bg-indigo-500/15 px-2 py-1.5 text-indigo-100">
+                  Clicca sulla mappa dove la linea deve passare, uno dopo l'altro: ogni punto entra in questo tratto al posto giusto e si rifà solo lui. <strong>Esc</strong> per smettere.
+                </div>
+              )}
               {elenco && (
                 <div className="mt-2 border-t border-slate-700 pt-2">
                   {elenco.elenco === null ? (
@@ -3027,25 +3198,38 @@ export default function PlanningStudioEditorPage() {
                   ) : elenco.errore ? (
                     <div className="text-red-300">Ricerca non riuscita: {elenco.errore}</div>
                   ) : elenco.elenco.length === 0 ? (
-                    <div className="text-slate-400">Nessuna linea fa questo tratto nello stesso verso. Usa «Diretto» e trascina la linea lungo la strada.</div>
+                    <div className="text-slate-400">Nessuna linea fa questo tratto nello stesso verso. Usa «Punto di passaggio» o «Diretto» e trascina la linea lungo la strada.</div>
                   ) : (
-                    <ul className="space-y-1">
-                      {elenco.elenco.map(r => (
-                        <li key={r.variantId}>
-                          <button onClick={() => rifaiTratto(k, "ricalco", r)} disabled={snapBusy}
-                            className="w-full text-left px-2 py-1 rounded bg-slate-800/70 hover:bg-slate-700 disabled:opacity-50">
-                            <span className="font-medium text-slate-100">Linea {r.linea}</span>
-                            {r.codice ? <span className="text-slate-400"> · {r.codice}</span> : null}
-                            <span className="text-slate-400"> — {r.percorso}</span>
-                            <span className="float-right text-slate-300">{(r.metri / 1000).toFixed(2).replace(".", ",")} km</span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
+                    <>
+                      <div className="text-[10px] text-slate-400 mb-1">Passa col mouse su una linea per vederne la strada (viola), clicca per usarla.</div>
+                      <ul className="space-y-1" onMouseLeave={() => setAnteprimaRicalco(null)}>
+                        {elenco.elenco.map(r => (
+                          <li key={r.variantId}>
+                            <button onClick={() => rifaiTratto(k, "ricalco", r)} disabled={snapBusy}
+                              onMouseEnter={() => setAnteprimaRicalco(r.punti)} onFocus={() => setAnteprimaRicalco(r.punti)}
+                              onBlur={() => setAnteprimaRicalco(null)}
+                              className="w-full text-left px-2 py-1 rounded bg-slate-800/70 hover:bg-slate-700 focus:bg-slate-700 disabled:opacity-50">
+                              <span className="font-medium text-slate-100">Linea {r.linea}</span>
+                              {r.codice ? <span className="text-slate-400"> · {r.codice}</span> : null}
+                              <span className="text-slate-400"> — {r.percorso}</span>
+                              <span className="float-right text-slate-300">{kmFmt(r.metri)}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
                   )}
                 </div>
               )}
-              <div className="text-[10px] text-slate-500 mt-2">Trascina la linea del tratto per aggiungere un punto di passaggio · Ctrl+Z annulla</div>
+              {prossimo !== undefined && (
+                <button onClick={() => vaiAlTratto(prossimo)}
+                  className="mt-2 w-full text-left px-2 py-1 rounded border border-rose-500/40 text-rose-200 hover:bg-rose-500/10">
+                  Prossimo tratto da correggere: {prossimo + 1} → {prossimo + 2} ▶
+                </button>
+              )}
+              <div className="text-[10px] text-slate-500 mt-2 leading-snug">
+                Trascina la linea del tratto o usa «Punto di passaggio» · trascina un punto per spostarlo, tasto destro per toglierlo · Alt+←/→ tratto vicino · Esc chiude · Ctrl+Z annulla
+              </div>
             </div>
           );
         })()}
@@ -3097,12 +3281,7 @@ export default function PlanningStudioEditorPage() {
             const f = (e as any).features?.find((ft: any) => ft?.layer?.id === "editor-shape-line");
             if (!f) return;
             e.preventDefault();
-            const idx = viaInsertIndex(
-              editor.geometry?.coordinates ?? null,
-              editor.legDistances,
-              editor.waypoints,
-              [e.lngLat.lng, e.lngLat.lat],
-            );
+            const idx = indiceViaDallaLinea([e.lngLat.lng, e.lngLat.lat]);
             dragViaRef.current = { insertIdx: idx, downPt: [e.point.x, e.point.y] };
             setDragViaPos([e.lngLat.lng, e.lngLat.lat]);
             mapRef.current?.getMap()?.dragPan.disable();
@@ -3132,6 +3311,9 @@ export default function PlanningStudioEditorPage() {
             }
             // Ricalcolo LOCALE: cambia solo il tratto tra i due waypoint che
             // circondano la deviazione, il resto del tracciato non si muove.
+            // Il tratto modificato diventa quello selezionato: si vede cosa
+            // si è toccato, coi suoi punti.
+            selezionaTratto(d.insertIdx - 1);
             void insertViaLocally(d.insertIdx, [e.lngLat.lng, e.lngLat.lat]);
           }}
           onMouseMove={(e) => {
@@ -3670,6 +3852,31 @@ export default function PlanningStudioEditorPage() {
             </Source>
           )}
 
+          {/* Tratti segnalati dal controllo del percorso: rosso trasparente */}
+          {editor?.geometry && problemiGeoJSON && (
+            <Source id="editor-shape-problemi" type="geojson" data={problemiGeoJSON}>
+              <Layer
+                id="editor-shape-problemi-line"
+                type="line"
+                paint={{ "line-color": "#f43f5e", "line-width": 8, "line-opacity": 0.4 }}
+                layout={{ "line-join": "round", "line-cap": "round" }}
+              />
+            </Source>
+          )}
+
+          {/* Anteprima della strada di una linea da cui ricalcare il tratto */}
+          {editor && anteprimaRicalco && anteprimaRicalco.length >= 2 && (
+            <Source id="editor-anteprima-ricalco" type="geojson"
+              data={{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: anteprimaRicalco } } as any}>
+              <Layer
+                id="editor-anteprima-ricalco-line"
+                type="line"
+                paint={{ "line-color": "#e879f9", "line-width": 4, "line-dasharray": [1, 1.2], "line-opacity": 0.95 }}
+                layout={{ "line-join": "round", "line-cap": "round" }}
+              />
+            </Source>
+          )}
+
           {/* Via-point in trascinamento (drag della linea, stile Google Maps) */}
           {dragViaPos && (
             <Marker longitude={dragViaPos[0]} latitude={dragViaPos[1]} anchor="center">
@@ -3689,7 +3896,7 @@ export default function PlanningStudioEditorPage() {
               <div
                 onClick={(e) => { e.stopPropagation(); toggleWaypointMode(idx); }}
                 onContextMenu={(e) => { e.preventDefault(); removeWaypoint(idx); }}
-                title={`Waypoint ${idx + 1} · ${w.mode === "manual" ? "MANUALE (tratti adiacenti forzati in linea retta)" : "snap su strada"}\nClick: alterna snap/manuale (forza corsie riservate) · Click destro: rimuovi`}
+                title={`${w.stopId ? "Fermata" : "Punto di passaggio"} · ${w.mode === "manual" ? "MANUALE (tratti adiacenti forzati in linea retta)" : "snap su strada"}\nTrascina: sposta · Clic: alterna snap/manuale (forza corsie riservate) · Tasto destro: togli`}
               >
                 <div className={`${w.stopId ? "w-4 h-4 border-2" : "w-2.5 h-2.5 border"} rounded-full border-white shadow-lg ${
                   w.stopId ? "bg-emerald-500" : w.mode === "manual" ? "bg-amber-400" : "bg-indigo-500"
@@ -4261,6 +4468,14 @@ export default function PlanningStudioEditorPage() {
                 onImportKml={() => kmlInputRef.current?.click()}
                 legTool={legTool}
                 onToggleLegTool={() => setLegTool(v => !v)}
+                tratti={tratti}
+                trattoSel={trattoSel}
+                onSelectTratto={vaiAlTratto}
+                problemiTratti={problemiTratti}
+                verifica={verifica}
+                verificaDiQuestaSequenza={verifica.chiave === chiaveSequenza}
+                onControlla={() => void controllaPercorso(false)}
+                onSpegniControllo={() => { ++verificaSeqRef.current; setVerifica({ attiva: false, busy: false, esiti: null, chiave: null }); }}
               />
             </motion.div>
           )}
@@ -5828,6 +6043,7 @@ function VariantEditorPanel({
   insertAfterIdx, onSetInsertAfter, insertSide, onSetInsertSide,
   onFlyToStop, onToggleCurb, onRebuildShape, onUndo, canUndo, savedAt, onChangeMode, onSave, onExit, onImportKml,
   legTool, onToggleLegTool,
+  tratti, trattoSel, onSelectTratto, problemiTratti, verifica, verificaDiQuestaSequenza, onControlla, onSpegniControllo,
 }: {
   editor: VariantEditorState;
   stopsAll: PsStop[];
@@ -5855,8 +6071,24 @@ function VariantEditorPanel({
   onExit: () => void;
   legTool: boolean;
   onToggleLegTool: () => void;
+  /** I numeri di ogni tratto fermata→fermata (k = dalla fermata k alla k+1). */
+  tratti: InfoTratto[];
+  trattoSel: number | null;
+  /** Seleziona il tratto k e lo inquadra sulla mappa. */
+  onSelectTratto: (k: number) => void;
+  problemiTratti: Record<number, PsEsitoTratto>;
+  verifica: { attiva: boolean; busy: boolean; esiti: PsEsitoTratto[] | null; errore?: string };
+  verificaDiQuestaSequenza: boolean;
+  onControlla: () => void;
+  onSpegniControllo: () => void;
 }) {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  // Il tratto selezionato sulla mappa si vede anche nell'elenco.
+  useEffect(() => {
+    if (trattoSel == null) return;
+    document.getElementById(`ps-tratto-${trattoSel}`)?.scrollIntoView({ block: "nearest" });
+  }, [trattoSel]);
+  const daCorreggere = Object.keys(problemiTratti).map(Number).sort((x, y) => x - y);
   const [stopPicker, setStopPicker] = useState("");
   // Selezione multipla di righe della sequenza (per eliminazione in blocco).
   const [selIdx, setSelIdx] = useState<Set<number>>(new Set());
@@ -5959,9 +6191,9 @@ function VariantEditorPanel({
         </div>
         <p className="text-[10px] text-slate-500 mt-1 leading-snug">
           Vale solo per i punti <strong className="text-slate-300">nuovi</strong> — il disegno esistente non si tocca.
-          Se un tratto auto non segue la strada giusta: <strong className="text-slate-300">trascina la linea</strong> per
-          deviarlo; se non basta, <strong className="text-slate-300">clic sul pallino</strong> del via per forzare
-          quel solo tratto in manuale.
+          Per correggere un pezzo di percorso: <strong className="text-slate-300">clicca il tratto</strong> sulla mappa o
+          nell'elenco delle fermate (la riga fra due fermate) e rifallo da lì — su strada, ricalcato da un'altra linea o
+          con i punti di passaggio. Il resto del percorso non si tocca.
         </p>
         {/* Strumento «Tratto manuale»: il tratto tra due fermate diventa a mano
             libera (sensi vietati, corsie, varchi che OSRM rifiuta) e si modella
@@ -6012,6 +6244,43 @@ function VariantEditorPanel({
 
       {/* Sequenza fermate */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        {/* Controllo del percorso sulla copia di lavoro: i tratti da
+            correggere si accendono in rosso nell'elenco e sulla mappa. */}
+        {editor.stops.length > 1 && (
+          <div className="rounded border border-slate-800 bg-slate-900/60 px-2 py-1.5">
+            <div className="flex items-center gap-2">
+              <button onClick={onControlla} disabled={!editor.geometry || verifica.busy}
+                title="Confronta ogni tratto con le altre linee del progetto: giri nelle stradine, rette dove la strada curva, tratti che non passano dalle fermate. Lavora sul disegno attuale, anche non salvato."
+                className="shrink-0 text-[11px] px-2 py-1 rounded bg-sky-600/80 hover:bg-sky-600 text-white inline-flex items-center gap-1.5 font-medium disabled:opacity-40">
+                {verifica.busy ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden /> : <ShieldCheck className="w-3 h-3" aria-hidden />}
+                {verifica.attiva ? "Ricontrolla" : "Controlla percorso"}
+              </button>
+              <span className="text-[10px] leading-snug min-w-0" aria-live="polite">
+                {!verifica.attiva ? <span className="text-slate-500">giri, rette e fermate saltate</span>
+                  : verifica.errore ? <span className="text-red-300">{verifica.errore}</span>
+                  : verifica.busy && !verifica.esiti ? <span className="text-slate-400">controllo in corso…</span>
+                  : !verificaDiQuestaSequenza ? <span className="text-amber-300">la sequenza è cambiata: ricontrolla</span>
+                  : daCorreggere.length === 0 ? <span className="text-emerald-300">✓ nessun tratto da correggere</span>
+                  : <span className="text-rose-300">{daCorreggere.length} tratt{daCorreggere.length === 1 ? "o" : "i"} da correggere</span>}
+              </span>
+              {verifica.attiva && (
+                <button onClick={onSpegniControllo} aria-label="Spegni il controllo" title="Spegni il controllo"
+                  className="ml-auto p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800"><X className="w-3 h-3" /></button>
+              )}
+            </div>
+            {verificaDiQuestaSequenza && daCorreggere.length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-1.5">
+                {daCorreggere.map(k => (
+                  <button key={k} onClick={() => onSelectTratto(k)}
+                    title={`${problemiTratti[k].da} → ${problemiTratti[k].a}`}
+                    className={`text-[10px] px-1.5 py-0.5 rounded ${trattoSel === k ? "bg-rose-500 text-white" : "bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"}`}>
+                    {k + 1} → {k + 2}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           <p className="text-[10px] uppercase tracking-wider text-slate-500">
             Sequenza fermate ({editor.stops.length}
@@ -6059,10 +6328,10 @@ function VariantEditorPanel({
             Aggiungi le fermate cliccandole sulla mappa o cercandole qui sotto.
           </p>
         )}
-        <div className="space-y-1">
+        <div className="space-y-0.5">
           {editor.stops.map((vs, idx) => (
+            <Fragment key={`${vs.stopId}-${idx}`}>
             <div
-              key={`${vs.stopId}-${idx}`}
               draggable
               onDragStart={() => setDragIdx(idx)}
               onDragOver={(e) => e.preventDefault()}
@@ -6125,6 +6394,31 @@ function VariantEditorPanel({
                 </button>
               </span>
             </div>
+            {/* Il TRATTO verso la fermata successiva: clic → selezionato e
+                inquadrato sulla mappa, pronto da modificare. */}
+            {idx < editor.stops.length - 1 && tratti[idx] && (() => {
+              const t = tratti[idx];
+              const pr = problemiTratti[idx];
+              const d = pr ? descriviProblema(pr) : null;
+              const sel = trattoSel === idx;
+              const next = editor.stops[idx + 1];
+              return (
+                <button type="button" id={`ps-tratto-${idx}`} onClick={() => onSelectTratto(idx)} aria-pressed={sel}
+                  disabled={!t.range}
+                  title={`Tratto ${idx + 1}: ${vs.stopName} → ${next.stopName}\nClic: selezionalo e inquadralo sulla mappa per modificarlo`}
+                  className={`w-full flex items-center gap-1.5 pl-6 pr-2 py-0.5 text-[10px] rounded text-left transition disabled:opacity-40 ${
+                    sel ? "bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/50"
+                    : d ? "text-rose-300 hover:bg-rose-500/10"
+                    : "text-slate-500 hover:bg-slate-800/60 hover:text-slate-300"}`}>
+                  <span aria-hidden className={`w-0.5 h-3 rounded shrink-0 ${sel ? "bg-cyan-400" : d ? "bg-rose-400" : t.manuale ? "bg-amber-400/70" : "bg-slate-600"}`} />
+                  <span className="tabular-nums shrink-0">{t.metri != null ? `${(t.metri / 1000).toFixed(2).replace(".", ",")} km` : "—"}</span>
+                  <span className="truncate">· {t.manuale ? "a mano libera" : "su strada"}{t.punti > 0 ? ` · ${t.punti} punt${t.punti === 1 ? "o" : "i"}` : ""}</span>
+                  {d ? <span className="ml-auto shrink-0 inline-flex items-center gap-0.5 font-medium"><AlertTriangle className="w-2.5 h-2.5" aria-hidden />{d.breve}</span>
+                    : sel ? <span className="ml-auto shrink-0">in modifica</span> : null}
+                </button>
+              );
+            })()}
+            </Fragment>
           ))}
         </div>
 

@@ -460,6 +460,54 @@ export async function listPsRicalchi(
   return r.ricalchi ?? [];
 }
 
+/** Una linea che fa lo stesso tratto, come la propone il controllo del percorso. */
+export interface PsAlternativaTratto {
+  variantId: string;
+  linea: string;
+  percorso: string;
+  codice: string | null;
+  metri: number;
+  retta: boolean;
+}
+
+/** Il controllo di un tratto fermata→fermata (tratto 1 = dalla prima alla seconda). */
+export interface PsEsitoTratto {
+  tratto: number;
+  da: string;
+  a: string;
+  /** null = il tracciato non passa da una delle due fermate. */
+  metri: number | null;
+  metriRetta: number;
+  retta: boolean;
+  problema: "giro" | "retta" | "fuori" | null;
+  nota?: string;
+  suggerita?: PsAlternativaTratto;
+  alternative: PsAlternativaTratto[];
+}
+
+export interface PsVerificaTracciato {
+  variantId: string;
+  linea: string | null;
+  fermate: number;
+  tracciato: boolean;
+  tratti: PsEsitoTratto[];
+  problemi: number;
+}
+
+/** Il controllo del percorso sulla COPIA DI LAVORO dell'editor (non salvata):
+ *  giri nelle stradine, rette dove la strada curva, tratti che non passano
+ *  dalle fermate, confrontati con le altre linee del progetto. */
+export async function verificaPsTracciatoInLavoro(
+  projectId: string, variantId: string,
+  fermate: { nome: string; lat: number; lon: number }[],
+  tracciato: [number, number][],
+): Promise<PsVerificaTracciato> {
+  return apiFetch<PsVerificaTracciato>(
+    `/api/planning-studio/projects/${projectId}/variants/${variantId}/verifica-tracciato`,
+    { method: "POST", body: JSON.stringify({ fermate, tracciato }) },
+  );
+}
+
 export async function routeSnap(
   points: [number, number][],
   mode: "driving" | "manual" = "driving",

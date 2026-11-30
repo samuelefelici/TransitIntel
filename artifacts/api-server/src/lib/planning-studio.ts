@@ -2385,8 +2385,19 @@ router.post("/planning-studio/route-snap/ricalchi", async (req, res): Promise<vo
  *  Il tracciato di un percorso misurato tratto per tratto e confrontato con le
  *  altre linee del progetto che fanno lo stesso tratto: i giri nelle stradine,
  *  le rette dove la strada curva, i tratti che non passano dalle fermate, e per
- *  ognuno la linea su cui ricalcarlo. Sola lettura. */
-router.get("/planning-studio/projects/:id/variants/:variantId/verifica-tracciato", async (req, res): Promise<void> => {
+ *  ognuno la linea su cui ricalcarlo. Sola lettura.
+ *
+ *  POST, stesso indirizzo: la stessa verifica sulla COPIA DI LAVORO dell'editor
+ *  (fermate e tracciato non ancora salvati) — l'operatore controlla il disegno
+ *  mentre lo corregge, senza salvare a ogni prova.
+ *  body: { fermate: [{ nome?, lat, lon }, …], tracciato: [[lng, lat], …] } */
+const VERIFICA_MAX_FERMATE = 500;
+const VERIFICA_MAX_PUNTI = 60_000;
+
+async function verificaDellaVariante(
+  req: Request, res: Response,
+  lavoro: ((v: any) => { fermate: { nome: string; lat: number; lon: number }[]; tracciato: [number, number][] } | string) | null,
+): Promise<void> {
   const proj = await requireProject(req, res); if (!proj) return;
   const variantId = String(req.params.variantId);
   if (!UUID_RE.test(variantId)) { badId(res, "variantId"); return; }
@@ -2396,24 +2407,60 @@ router.get("/planning-studio/projects/:id/variants/:variantId/verifica-tracciato
      WHERE v.id = ${variantId}::uuid AND v.project_id = ${proj.id}::uuid LIMIT 1`);
   const v: any = (vr as any).rows?.[0];
   if (!v) { res.status(404).json({ error: "Variante non trovata in questo progetto" }); return; }
-  const sr = await db.execute(sql`
-    SELECT s.name, s.lat, s.lon FROM ps_variant_stops vs JOIN ps_stops s ON s.id = vs.stop_id
-     WHERE vs.variant_id = ${variantId}::uuid ORDER BY vs.seq ASC`);
-  const fermate = ((sr as any).rows ?? [])
-    .map((x: any) => ({ nome: String(x.name ?? ""), lat: Number(x.lat), lon: Number(x.lon) }))
-    .filter((f: any) => Number.isFinite(f.lat) && Number.isFinite(f.lon));
-  const shr = await db.execute(sql`SELECT geometry, distance_m FROM ps_shapes WHERE variant_id = ${variantId}::uuid LIMIT 1`);
-  const sh: any = (shr as any).rows?.[0];
-  const tracciato = coordinateValide(sh?.geometry);
+  let fermate: { nome: string; lat: number; lon: number }[];
+  let tracciato: [number, number][];
+  let km: number | null;
+  if (lavoro) {
+    const l = lavoro(v);
+    if (typeof l === "string") { res.status(400).json({ error: l }); return; }
+    ({ fermate, tracciato } = l);
+    km = null;
+  } else {
+    const sr = await db.execute(sql`
+      SELECT s.name, s.lat, s.lon FROM ps_variant_stops vs JOIN ps_stops s ON s.id = vs.stop_id
+       WHERE vs.variant_id = ${variantId}::uuid ORDER BY vs.seq ASC`);
+    fermate = ((sr as any).rows ?? [])
+      .map((x: any) => ({ nome: String(x.name ?? ""), lat: Number(x.lat), lon: Number(x.lon) }))
+      .filter((f: any) => Number.isFinite(f.lat) && Number.isFinite(f.lon));
+    const shr = await db.execute(sql`SELECT geometry, distance_m FROM ps_shapes WHERE variant_id = ${variantId}::uuid LIMIT 1`);
+    const sh: any = (shr as any).rows?.[0];
+    tracciato = coordinateValide(sh?.geometry);
+    km = sh?.distance_m != null ? Math.round(Number(sh.distance_m) / 10) / 100 : null;
+  }
   const base = {
     variantId, linea: v.linea ?? null, nome: v.name ?? null, codice: v.code ?? null, direzione: v.direction,
-    fermate: fermate.length, km: sh?.distance_m != null ? Math.round(Number(sh.distance_m) / 10) / 100 : null,
+    fermate: fermate.length, km,
   };
   if (fermate.length < 2 || tracciato.length < 2) {
     res.json({ ...base, tracciato: false, tratti: [], problemi: 0 }); return;
   }
   const tratti = verificaTracciato(fermate, tracciato, await tracciatiDelProgetto(proj.id, variantId));
   res.json({ ...base, tracciato: true, tratti, problemi: tratti.filter(t => t.problema).length });
+}
+
+router.get("/planning-studio/projects/:id/variants/:variantId/verifica-tracciato", async (req, res): Promise<void> => {
+  await verificaDellaVariante(req, res, null);
+});
+
+router.post("/planning-studio/projects/:id/variants/:variantId/verifica-tracciato", async (req, res): Promise<void> => {
+  const b = req.body || {};
+  await verificaDellaVariante(req, res, () => {
+    if (!Array.isArray(b.fermate) || b.fermate.length > VERIFICA_MAX_FERMATE) {
+      return `fermate: elenco di al massimo ${VERIFICA_MAX_FERMATE} fermate`;
+    }
+    const fermate: { nome: string; lat: number; lon: number }[] = [];
+    for (const f of b.fermate) {
+      const lat = Number(f?.lat), lon = Number(f?.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+        return "fermate: ogni fermata vuole lat e lon validi";
+      }
+      fermate.push({ nome: typeof f?.nome === "string" ? f.nome.slice(0, 200) : "", lat, lon });
+    }
+    if (!Array.isArray(b.tracciato) || b.tracciato.length > VERIFICA_MAX_PUNTI) {
+      return `tracciato: al massimo ${VERIFICA_MAX_PUNTI} coppie [lng, lat]`;
+    }
+    return { fermate, tracciato: coordinateValide({ type: "LineString", coordinates: b.tracciato }) };
+  });
 });
 
 /** POST /planning-studio/route-snap
