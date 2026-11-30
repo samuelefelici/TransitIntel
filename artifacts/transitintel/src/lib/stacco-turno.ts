@@ -24,3 +24,25 @@ export function etichettaStacco(tipoTurno: string | null | undefined, minuti: nu
   const g = genereStacco(tipoTurno, minuti);
   return g.charAt(0).toUpperCase() + g.slice(1);
 }
+
+/**
+ * I minuti da mostrare fra le due riprese, dallo STACCO di servizio (rilascio
+ * del bus → presa in carico del successivo). Nei semiunici e negli spezzati è
+ * l'INTERRUZIONE netta: lo stacco meno il post-ripresa e il pre-ripresa (0′ e
+ * 12′ di base), che sono lavoro. Negli interi lo stacco è sosta o riserva
+ * retribuita e resta intero. È la regola del motore
+ * (scripts/crew_scheduler_v4.py, interruzione_del_turno): qui serve al valore
+ * provvisorio dopo uno spostamento nel Gantt, finché la verifica del server
+ * non risponde col suo.
+ */
+export function minutiFraRiprese(
+  tipoTurno: string | null | undefined,
+  staccoMin: number,
+  prePost: { preRipresa?: number; postRipresa?: number } = {},
+): number {
+  const stacco = Math.max(0, Math.round(staccoMin) || 0);
+  if (genereStacco(tipoTurno, stacco) !== "interruzione") return stacco;
+  const pre = prePost.preRipresa ?? 12;
+  const post = prePost.postRipresa ?? 0;
+  return Math.max(0, stacco - pre - post);
+}

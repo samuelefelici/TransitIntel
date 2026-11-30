@@ -274,6 +274,13 @@ def duty_gantt_rows(driver_shifts: list[dict]) -> list[dict]:
                 nxt = pieces[i + 1]
                 # stacco di SERVIZIO (come interruptionMin del motore), non di nastro
                 s, e = piece_service_bounds(p)[1], piece_service_bounds(nxt)[0]
+                # Nei semiunici e negli spezzati l'interruzione è quella del
+                # motore, NETTA: finisce dove comincia il pre-ripresa, che è
+                # lavoro. I turni salvati prima della correzione portano lo
+                # stacco lordo e la banda resta com'era.
+                if (len(pieces) == 2 and genere_stacco(d.get("type"), e - s) == "interruzione"
+                        and d.get("interruptionMin") is not None):
+                    e = min(e, s + max(0, int(d.get("interruptionMin") or 0)))
                 if e > s:
                     segs.append({"start": s, "end": e, "kind": "break", "text": f"{genere_stacco(d.get('type'), e - s)} {hm(s)}→{hm(e)} ({e - s}′)"})
         segs = [s for s in segs if s["end"] > s["start"]]

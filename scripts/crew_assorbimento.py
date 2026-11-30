@@ -158,7 +158,7 @@ def turno_da_segmenti(v4: Any, segs: list, rules: dict, bds: Any, clusters: list
             s1, s2 = s2, s1
         if s2.start_min < s1.end_min:
             return None
-        ptype = v4._feasible_pair(s1, s2, rules, cl)
+        ptype = v4._feasible_pair(s1, s2, rules, cl, bds.pre_post)
         if ptype is None:
             return None
         t = v4.seg_transfer_out(s1, cl)

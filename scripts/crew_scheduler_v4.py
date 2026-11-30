@@ -1355,6 +1355,38 @@ def single_nastro_work(s: "Segment", bds: "BDSConfig", clusters: list) -> tuple[
     return nastro, work
 
 
+def interruzione_netta(stacco_min: int, pp: PrePostRules | None = None) -> int:
+    """L'INTERRUZIONE di un semiunico o di uno spezzato: lo stacco fra i due
+    pezzi (ultimo arrivo del primo → prima partenza del secondo) MENO i tempi
+    accessori che sono lavoro, il post-ripresa a fine del primo pezzo e il
+    pre-ripresa prima del secondo (0′ + 12′ di base). Il conducente riprende
+    servizio 12′ prima della prima corsa: quei minuti stanno già nel lavoro
+    (pair_nastro_work) e non possono stare anche nell'interruzione.
+
+    Fino a qui l'interruzione era lo stacco lordo: un semiunico con 80′ di
+    stacco ne ha 68 di interruzione vera e non raggiunge il minimo di 75′, uno
+    «spezzato» con 3h05 di stacco è un semiunico (2h53). E nastro ≠ lavoro +
+    interruzione: i 12′ erano contati due volte."""
+    pp = pp or PrePostRules()
+    return max(0, int(stacco_min) - int(pp.post_ripresa) - int(pp.pre_ripresa))
+
+
+def interruzione_del_turno(duty: "DriverDutyV3", pp: PrePostRules | None = None,
+                           tipo: str | None = None) -> int:
+    """Il numero che si mostra, si verifica e si costa come «interruzione» (o
+    «sosta» negli interi). Il turno porta con sé lo STACCO di servizio fra i
+    pezzi (interruption_min); da qui:
+    - semiunico e spezzato: l'interruzione netta (stacco meno pre/post-ripresa);
+    - intero composto: lo stacco intero, che è attesa retribuita (niente
+      pre-ripresa: lavoro = nastro);
+    - un pezzo solo: 0."""
+    tipo = tipo or duty.duty_type
+    stacco = max(0, int(duty.interruption_min or 0))
+    if tipo in ("semiunico", "spezzato"):
+        return interruzione_netta(stacco, pp)
+    return stacco
+
+
 def pair_nastro_work(s1: "Segment", s2: "Segment", bds: "BDSConfig", clusters: list,
                      ptype: str | None = None) -> tuple[int, int]:
     """(nastro, work) di un turno su due pezzi. FONTE UNICA condivisa fra
@@ -1374,7 +1406,9 @@ def pair_nastro_work(s1: "Segment", s2: "Segment", bds: "BDSConfig", clusters: l
     work = s1.work_min + s2.work_min + pt + tb + bds.pre_post.pre_ripresa
     # Sosta inoperosa: se l'interruzione avviene a un nodo di sosta, una quota
     # del tempo è retribuita (conta nell'orario di lavoro → cap maxLavoro + costo).
-    interruption = s2.start_min - s1.end_min
+    # Sull'interruzione NETTA, la stessa di compute_work_bds: il pre-ripresa è
+    # già lavoro qui sopra.
+    interruption = interruzione_netta(s2.start_min - s1.end_min, bds.pre_post)
     coeff = sosta_inoperosa_coeff(s1.last_stop, interruption, s1.end_min, s2.start_min, nastro)
     if coeff:
         # contributo sosta + pre/post sosta inoperosa (5'+5') in luogo del pre_ripresa
@@ -2722,7 +2756,9 @@ def classify_duty(duty: DriverDutyV3, bds: BDSConfig, clusters: list[Cluster]) -
     """
     nastro = duty.nastro_min
     work = duty.work_min
-    interruzione = duty.interruption_min
+    # Soglie di semiunico e spezzato sull'interruzione NETTA: lo stacco meno i
+    # 12′ di pre-ripresa, che sono lavoro (interruzione_netta).
+    interruzione = interruzione_netta(duty.interruption_min, bds.pre_post)
     n_segs = len(duty.segments)
     rules = SHIFT_RULES
 
@@ -2989,7 +3025,8 @@ def validate_duty_bds(
     classified = classify_duty(duty, bds, clusters)
     if classified == "invalido":
         result.classificazione_valida = False
-        result.violations.append(f"classificazione invalida: nastro={duty.nastro_min}, int={duty.interruption_min}")
+        result.violations.append(f"classificazione invalida: nastro={duty.nastro_min}, "
+                                 f"int={interruzione_netta(duty.interruption_min, bds.pre_post)}")
 
     # Nastro
     rules = SHIFT_RULES.get(duty.duty_type, {})
@@ -3007,15 +3044,16 @@ def validate_duty_bds(
         result.lavoro_ok = False
         result.violations.append(f"lavoro {duty.work_min}min > max {max_lavoro}min")
 
-    # Interruzione
+    # Interruzione (netta: senza i minuti di pre-ripresa, che sono lavoro)
     if duty.duty_type in ("semiunico", "spezzato"):
         int_min = rules.get("intMin", 0)
         int_max = rules.get("intMax", 999)
-        if duty.interruption_min < int_min:
-            result.violations.append(f"interruzione {duty.interruption_min}min < min {int_min}min")
+        netta = interruzione_del_turno(duty, bds.pre_post)
+        if netta < int_min:
+            result.violations.append(f"interruzione {netta}min < min {int_min}min")
             result.classificazione_valida = False
-        if duty.interruption_min > int_max:
-            result.violations.append(f"interruzione {duty.interruption_min}min > max {int_max}min")
+        if netta > int_max:
+            result.violations.append(f"interruzione {netta}min > max {int_max}min")
             result.classificazione_valida = False
 
     # RD 131/1938 guida continuativa
@@ -3162,15 +3200,17 @@ def compute_work_bds(
     # Intero composto: lo stacco al cambio vettura è attesa retribuita
     if len(duty.segments) >= 2 and duty.duty_type == "intero":
         wc.idle_at_terminal_min += max(0, duty.interruption_min)
-    # Soste fra riprese (per semiunico/spezzato)
-    elif len(duty.segments) >= 2 and duty.interruption_min > 0:
+    # Soste fra riprese (per semiunico/spezzato): l'interruzione NETTA, senza
+    # il pre-ripresa che è già nei pre/post qui sopra
+    elif len(duty.segments) >= 2 and interruzione_netta(duty.interruption_min, bds.pre_post) > 0:
+        netta = interruzione_netta(duty.interruption_min, bds.pre_post)
         boundary_stop = duty.segments[0].last_stop
         _r1_end = duty.segments[0].end_min
         _r2_start = duty.segments[1].start_min
-        sosta_coeff = sosta_inoperosa_coeff(boundary_stop, duty.interruption_min, _r1_end, _r2_start, duty.nastro_min)
+        sosta_coeff = sosta_inoperosa_coeff(boundary_stop, netta, _r1_end, _r2_start, duty.nastro_min)
         if sosta_coeff is not None:
             # Sosta inoperosa a un nodo di sosta (fuori residenza): quota retribuita
-            wc.soste_fra_riprese_fr_min = duty.interruption_min
+            wc.soste_fra_riprese_fr_min = netta
             wc.coeff_fr = sosta_coeff
             # pre/post sosta inoperosa (5'+5') in luogo del pre_ripresa standard
             wc.pre_post_min += SOSTA_INOP_PREPOST_MIN - bds.pre_post.pre_ripresa
@@ -3180,11 +3220,11 @@ def compute_work_bds(
             first_seg_last_cluster = duty.segments[0].last_cluster
             if first_seg_last_cluster:
                 # Fuori residenza: il conducente aspetta al cluster
-                wc.soste_fra_riprese_fr_min = duty.interruption_min
+                wc.soste_fra_riprese_fr_min = netta
                 wc.coeff_fr = 0.0  # non retribuita
             else:
                 # In residenza: il conducente torna al deposito
-                wc.soste_fra_riprese_ir_min = duty.interruption_min
+                wc.soste_fra_riprese_ir_min = netta
                 wc.coeff_ir = 0.0  # non retribuita
 
     return wc
@@ -3258,9 +3298,10 @@ def compute_duty_cost_v4(
     if duty.duty_type == "supplemento":
         c.base_salary += rates.supplemento_fixed
 
-    # 9. Interruzione
-    if duty.interruption_min > 0:
-        c.interruption_cost = duty.interruption_min * per_min * rates.interruption_rate_fraction
+    # 9. Interruzione (netta nei semiunici e negli spezzati)
+    _interr = interruzione_del_turno(duty, bds.pre_post)
+    if _interr > 0:
+        c.interruption_cost = _interr * per_min * rates.interruption_rate_fraction
 
     # 10. Penalità sbilanciamento
     # FIX doppio-conteggio: la deviazione dal target è GIÀ addebitata da
@@ -3362,7 +3403,8 @@ def _interval_peak(ivs: list[tuple[int, int]]) -> int:
 
 
 def _feasible_pair(s1: Segment, s2: Segment, rules: dict,
-                   clusters: list[Cluster] | None = None) -> str | None:
+                   clusters: list[Cluster] | None = None,
+                   pp: PrePostRules | None = None) -> str | None:
     """Verifica se due segmenti possono formare un turno biripresa (semiunico/spezzato).
 
     Semiunico/spezzato servono per coprire i picchi (entrata/uscita scuole e uffici):
@@ -3371,9 +3413,13 @@ def _feasible_pair(s1: Segment, s2: Segment, rules: dict,
     if s1.start_min > s2.start_min:
         s1, s2 = s2, s1
 
-    interruption = s2.start_min - s1.end_min
-    if interruption < 0:
+    stacco = s2.start_min - s1.end_min
+    if stacco < 0:
         return None
+    # Le soglie del semiunico e dello spezzato valgono sull'interruzione NETTA
+    # (stacco meno pre/post-ripresa, vedi interruzione_netta); lo stacco lordo
+    # resta per l'intero composto, dove è attesa retribuita.
+    interruption = interruzione_netta(stacco, pp)
 
     if s1.vehicle_id != s2.vehicle_id:
         if not s1.last_cluster or not s2.first_cluster:
@@ -3408,7 +3454,7 @@ def _feasible_pair(s1: Segment, s2: Segment, rules: dict,
     if interruption < sr_semi["intMin"]:
         same_vehicle = s1.vehicle_id == s2.vehicle_id
         same_node = bool(s1.last_cluster) and s1.last_cluster == s2.first_cluster
-        if same_vehicle or same_node or interruption >= 30:
+        if same_vehicle or same_node or stacco >= 30:
             # La sosta di 15' si cerca ma non e' una condizione di esistenza:
             # finche' lo era, un intero composto perfettamente in regola per
             # nastro e lavoro veniva scartato solo perche' non trovava dove
@@ -4065,7 +4111,7 @@ def _compute_scenario_metrics(
         total_work_min += d.work_min
         total_nastro_min += d.nastro_min
         total_driving_min += d.driving_min
-        total_interruption_min += d.interruption_min
+        total_interruption_min += interruzione_del_turno(d, bds.pre_post)
         total_pre_turno_min += d.pre_turno_min
         total_transfer_min += d.transfer_min + d.transfer_back_min
 
@@ -4205,7 +4251,7 @@ def optimize_multi_scenario(
                     continue
                 if s1.end_min > s2.start_min and s2.end_min > s1.start_min:
                     continue
-                pair_type = _feasible_pair(s1, s2, rules, clusters)
+                pair_type = _feasible_pair(s1, s2, rules, clusters, bds.pre_post)
                 if pair_type:
                     feasible_pairs.append((s1.idx, s2.idx, pair_type))
     except _CalcoloInterrotto:
@@ -4741,7 +4787,7 @@ def greedy_fallback(
         for sa in afternoon:
             if sa.idx in used or sa.idx == sm.idx:
                 continue
-            ptype = _feasible_pair(sm, sa, rules, clusters)
+            ptype = _feasible_pair(sm, sa, rules, clusters, bds.pre_post)
             if ptype:
                 combined_work = sm.work_min + sa.work_min
                 dev = abs(combined_work + pre_turno_for(DEPOT_TRANSFER_CENTRAL) + DEPOT_TRANSFER_CENTRAL - TARGET_WORK_MID)
@@ -5129,8 +5175,11 @@ def serialize_output(
             "nastro": fmt_dur(d.nastro_min),
             "workMin": d.work_min,
             "work": fmt_dur(d.work_min),
-            "interruptionMin": d.interruption_min,
-            "interruption": fmt_dur(d.interruption_min) if d.interruption_min > 0 else None,
+            # netta nei semiunici e negli spezzati (senza il pre-ripresa),
+            # lo stacco retribuito negli interi composti
+            "interruptionMin": interruzione_del_turno(d, bds.pre_post),
+            "interruption": (fmt_dur(interruzione_del_turno(d, bds.pre_post))
+                             if interruzione_del_turno(d, bds.pre_post) > 0 else None),
             "transferMin": d.transfer_min,
             "transferBackMin": d.transfer_back_min,
             "preTurnoMin": d.pre_turno_min,
