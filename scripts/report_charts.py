@@ -137,10 +137,15 @@ def _table(headers: Sequence[str], rows: Iterable[Sequence], caption: str = "", 
             f'<tbody>{"".join(body)}</tbody></table></details>')
 
 
-def figure(title: str, svg: str, subtitle: str = "", legend: str = "", table: str = "", note: str = "") -> str:
+def figure(title: str, svg: str, subtitle: str = "", legend: str = "", table: str = "", note: str = "",
+           classe: str = "") -> str:
+    """classe: classi in piu' sul <figure> (per esempio «divisibile», per un
+    grafico fatto di file di pannelli che in stampa puo' andare a pagina nuova
+    fra una fila e l'altra)."""
     sub = f'<p class="fig-sub">{esc(subtitle)}</p>' if subtitle else ""
     nt = f'<p class="fig-note">{esc(note)}</p>' if note else ""
-    return (f'<figure class="viz"><figcaption><strong>{esc(title)}</strong>{sub}</figcaption>'
+    cls = f"viz {classe}".strip()
+    return (f'<figure class="{esc(cls)}"><figcaption><strong>{esc(title)}</strong>{sub}</figcaption>'
             f'{legend}{svg}{nt}{table}</figure>')
 
 
@@ -1174,7 +1179,9 @@ def kpi_row(tiles: Sequence[tuple[str, str, str]]) -> str:
     cells = "".join(
         f'<div class="tile"><div class="tile-l">{esc(l)}</div><div class="tile-v">{esc(v)}</div>'
         f'<div class="tile-h">{esc(h)}</div></div>' for l, v, h in tiles)
-    return f'<div class="kpis">{cells}</div>'
+    # la griglia sta in un blocco che non si spezza: in stampa Chromium non
+    # rispetta sempre break-inside sugli elementi di una griglia
+    return f'<div class="kpis-blocco"><div class="kpis">{cells}</div></div>'
 
 
 CSS = f"""
@@ -1196,6 +1203,7 @@ th, td {{ padding: 5px 8px; border-bottom: 1px solid var(--grid); text-align: le
 th {{ color: var(--ink2); font-weight: 600; background: #f3f2ee; }}
 td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; }}
 tr.total td {{ font-weight: 600; border-top: 1px solid var(--axis); }}
+.kpis-blocco {{ display:block; break-inside:avoid; page-break-inside:avoid; }}
 .kpis {{ display:grid; grid-template-columns: repeat(auto-fit, minmax(150px,1fr)); gap:10px; margin: 14px 0 6px; }}
 .tile {{ border:1px solid var(--grid); border-radius:8px; padding:10px 12px; background:#fff; }}
 .tile-l {{ font-size:12px; color:var(--ink2); }}

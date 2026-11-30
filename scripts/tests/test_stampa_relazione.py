@@ -1,0 +1,202 @@
+"""La relazione ufficiale stampata in A4 (Chromium): niente pagine vuote o mezze
+vuote a meta' capitolo, nessuna tessera e nessuna riga spezzate fra due
+pagine, l'intestazione delle tabelle ripetuta, la testatina e il numero di
+pagina dalla seconda in poi.
+
+Serve Playwright per Python con Chromium, e poppler (pdftotext): se
+mancano il test salta. Il dossier e' quello di prova, anonimizzato
+(fixtures/dossier_relazione.json): i turni veri di un piano da 32 turni, con
+fermate e luoghi rinominati.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from html.parser import HTMLParser
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+playwright = pytest.importorskip("playwright.sync_api")
+if not shutil.which("pdftotext"):
+    pytest.skip("serve pdftotext (poppler)", allow_module_level=True)
+
+import report_builder as rb  # noqa: E402
+import report_ufficiale as ru  # noqa: E402
+
+DOSSIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "dossier_relazione.json")
+
+
+def _pdf(html: str) -> bytes:
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:                                   # noqa: BLE001
+            pytest.skip(f"Chromium non avviabile: {e}")
+        pagina = browser.new_page()
+        pagina.set_content(html, wait_until="load")
+        dati = pagina.pdf(format="A4", print_background=True, prefer_css_page_size=True)
+        browser.close()
+        return dati
+
+
+@pytest.fixture(scope="module")
+def stampa():
+    d = json.load(open(DOSSIER, encoding="utf-8"))
+    html = rb.build(d)
+    cartella = tempfile.mkdtemp(prefix="relazione-")
+    pdf = os.path.join(cartella, "relazione.pdf")
+    with open(pdf, "wb") as f:
+        f.write(_pdf(html))
+    def per_pagina(modo: str) -> list[str]:
+        testo = subprocess.run(["pdftotext", modo, pdf, "-"], capture_output=True, text=True, check=True).stdout
+        pagine = testo.split("\f")
+        return pagine[:-1] if pagine and not pagine[-1].strip() else pagine
+    # -layout tiene le colonne (tabelle), -raw l'ordine del documento (tessere)
+    yield {"html": html, "pdf": pdf, "pagine": per_pagina("-layout"), "pagine_raw": per_pagina("-raw"), "cartella": cartella}
+    shutil.rmtree(cartella, ignore_errors=True)
+
+
+def _riempimento(pdf: str) -> list[float]:
+    """Per ogni pagina, fin dove arriva il contenuto: la posizione dell'ultima
+    parola sopra il piede, come frazione dell'altezza utile. Una pagina «mezza
+    vuota» e' una pagina col bianco in fondo; le etichette dei grafici SVG nel
+    PDF sono testo, quindi contano anche i grafici. La testatina e il piede
+    stanno nei margini (15 mm su 297) e restano fuori."""
+    xml = subprocess.run(["pdftotext", "-bbox", pdf, "-"], capture_output=True, text=True, check=True).stdout
+    out = []
+    for pagina in re.findall(r"<page\b(.*?)</page>", xml, flags=re.S):
+        h = float(re.search(r'height="([\d.]+)"', pagina).group(1))
+        alto, basso = h * 0.06, h * 0.94
+        fondi = [float(y) for y0, y in re.findall(r'<word xMin="[\d.]+" yMin="([\d.]+)" xMax="[\d.]+" yMax="([\d.]+)"', pagina)
+                 if alto < float(y0) and float(y) < basso]
+        out.append(max(0.0, (max(fondi, default=alto) - alto) / (basso - alto)))
+    return out
+
+
+class _Tessere(HTMLParser):
+    """Le tessere nell'ordine del documento, come [etichetta, valore, nota]: quelle
+    della relazione ufficiale (.t-l / .t-v / .t-n) e quelle riusate dalla
+    relazione lunga (.tile-l / .tile-v / .tile-h)."""
+    PARTE = {"t-l": 0, "tile-l": 0, "t-v": 1, "tile-v": 1, "t-n": 2, "tile-h": 2}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tessere, self._dove = [], None
+
+    def handle_starttag(self, tag, attrs):
+        cls = dict(attrs).get("class") or ""
+        if tag == "div" and cls in self.PARTE:
+            self._dove, self._buf = self.PARTE[cls], []
+            if self._dove == 0:
+                self.tessere.append(["", "", ""])
+
+    def handle_endtag(self, tag):
+        if self._dove is not None and tag == "div":
+            if self.tessere:
+                self.tessere[-1][self._dove] = " ".join("".join(self._buf).split())
+            self._dove = None
+
+    def handle_data(self, data):
+        if self._dove is not None:
+            self._buf.append(data)
+
+
+def _norm(s: str) -> str:
+    return " ".join(s.replace(" ", " ").split())
+
+
+def _capitoli(stampa):
+    """Pagina d'inizio di ogni capitolo: dove compare la sua testata (il numero
+    nel riquadro e il titolo sulla stessa riga) fra le prime righe."""
+    titoli = [("domanda", "01", "Domanda e territorio"), ("linee", "02", "Linee, percorsi e tempi di percorrenza"),
+              ("scambi", "03", "Punti di scambio e coincidenze"), ("distribuzione", "04", "Le corse nella giornata"),
+              ("turni", "05", "Turni macchina e turni guida"), ("vetture", "06", "Assegnazione delle vetture"),
+              ("cambi", "07", "Cambi in linea"), ("metodo", "§", "Nota di metodo")]
+    inizio = {}
+    for id_, num, titolo in titoli:
+        # il numero nel riquadro puo' finire sulla riga del titolo o su quella dopo
+        testata = re.compile(rf"^\s*({re.escape(num)}\s+)?{re.escape(titolo)}\s*$")
+        for i, p in enumerate(stampa["pagine"]):
+            righe = [r for r in p.splitlines() if r.strip()]
+            if any(testata.match(r) for r in righe[:6]):
+                inizio[id_] = i
+                break
+    return [(i, t) for i, _, t in titoli], inizio
+
+
+def test_ogni_capitolo_comincia_in_cima_a_una_pagina(stampa):
+    titoli, inizio = _capitoli(stampa)
+    assert set(inizio) == {i for i, _ in titoli}, f"capitoli non trovati in cima a una pagina: {set(i for i, _ in titoli) - set(inizio)}"
+    assert list(inizio.values()) == sorted(inizio.values())
+    assert inizio["domanda"] >= 1, "il cruscotto ha la sua pagina"
+
+
+def test_nessuna_pagina_vuota_ne_mezza_vuota_a_meta_capitolo(stampa):
+    pagine = stampa["pagine"]
+    for i, p in enumerate(pagine):
+        utile = [r for r in p.splitlines() if r.strip() and not re.search(r"pagina \d+ di \d+|^\s*<sf/>\s*$", r)]
+        assert len(utile) > 2, f"pagina {i + 1}: c'e' solo la testatina o il piede"
+    _, inizio = _capitoli(stampa)
+    fine_cap = sorted(inizio.values())[1:] + [len(pagine)]
+    ultime = {f - 1 for f in fine_cap} | {0}          # l'ultima pagina di un capitolo puo' restare corta
+    riemp = _riempimento(stampa["pdf"])
+    assert len(riemp) == len(pagine)
+    vuote = [(i + 1, round(r, 2)) for i, r in enumerate(riemp) if i not in ultime and r < 0.40]
+    assert not vuote, f"pagine a meta' capitolo riempite meno del 40%: {vuote}"
+
+
+def test_le_tessere_non_si_spezzano(stampa):
+    """Etichetta, valore e nota di una tessera stanno sulla stessa pagina."""
+    t = _Tessere()
+    t.feed(stampa["html"])
+    assert len(t.tessere) > 40
+    pagine = [_norm(p) for p in stampa["pagine_raw"]]
+    da = 0
+    for etichetta, valore, nota in t.tessere:
+        e = _norm(etichetta)
+        dove = next((i for i in range(da, len(pagine)) if e and e in pagine[i]), None)
+        if dove is None:
+            continue
+        for parte in (valore, nota):
+            # la nota lunga va a capo: basta che ci sia la sua ultima parola
+            fine = _norm(parte).split(" ")[-1] if parte else ""
+            assert fine in pagine[dove], f"tessera «{etichetta}» a pagina {dove + 1}, «{parte}» no"
+        da = dove
+
+
+def test_le_tabelle_ripetono_l_intestazione(stampa):
+    """Le tabelle che passano alla pagina dopo ripetono la riga d'intestazione
+    in cima alla continuazione."""
+    pagine = stampa["pagine"]
+    controlli = [
+        ("Turni guida, in ordine", re.compile(r"^\s*U\d{3}\s+\d{1,2}:\d{2}\s")),     # programma delle vetture
+        ("Chi prende arriva", re.compile(r"^\s*\d{1,2}\s+\d{1,2}:\d{2}\s+U\d{3}\s")),  # cambi in linea
+    ]
+    for intestazione, riga in controlli:
+        pagine_con_righe = [i for i, p in enumerate(pagine) if any(riga.match(r) for r in p.splitlines())]
+        for i in pagine_con_righe:
+            prima_riga = next(k for k, r in enumerate(pagine[i].splitlines()) if riga.match(r))
+            sopra = "\n".join(pagine[i].splitlines()[:prima_riga])
+            assert intestazione in sopra, f"pagina {i + 1}: righe della tabella senza l'intestazione «{intestazione}»"
+
+
+def test_testatina_e_numero_di_pagina_dalla_seconda(stampa):
+    pagine = stampa["pagine"]
+    n = len(pagine)
+    assert f"pagina 1 di {n}" not in pagine[0], "la prima pagina non ha il numero"
+    for i in range(1, n):
+        assert f"pagina {i + 1} di {n}" in pagine[i], f"pagina {i + 1} senza numero"
+        assert "Argos · Progetto di prova" in pagine[i].splitlines()[0] or "Progetto di prova" in pagine[i][:400], \
+            f"pagina {i + 1} senza testatina"
+
+
+def test_argos_trova_ancora_tutti_i_capitoli(stampa):
+    """ti_report_read divide la relazione agli <h2> e cerca i capitoli per numero."""
+    h2 = re.findall(r'<h2 id="([a-z]+)">(.*?)</h2>', stampa["html"])
+    assert [i for i, _ in h2] == [i for i, _ in ru.TOC[1:]]
+    assert all(re.search(r'class="vh">\d+\. ', t) for i, t in h2 if i != "metodo")
