@@ -1,0 +1,403 @@
+{
+ "nota": "Casi comuni dell'indice di carico: li leggono scripts/tests/test_carico_turni.py e artifacts/api-server/src/__tests__/carico-turni.test.ts. Le due implementazioni devono dare gli stessi numeri.",
+ "casi": [
+  {
+   "nome": "staffetta di sei ore",
+   "turno": {
+    "driverId": "T1",
+    "type": "intero",
+    "workMin": 391,
+    "nastroStartMin": 453,
+    "nastroEndMin": 844,
+    "riprese": [
+     {
+      "trips": [
+       {
+        "departureMin": 475,
+        "arrivalMin": 505
+       },
+       {
+        "departureMin": 508,
+        "arrivalMin": 534
+       },
+       {
+        "departureMin": 535,
+        "arrivalMin": 565
+       },
+       {
+        "departureMin": 568,
+        "arrivalMin": 594
+       },
+       {
+        "departureMin": 595,
+        "arrivalMin": 625
+       },
+       {
+        "departureMin": 628,
+        "arrivalMin": 654
+       },
+       {
+        "departureMin": 655,
+        "arrivalMin": 685
+       },
+       {
+        "departureMin": 688,
+        "arrivalMin": 714
+       },
+       {
+        "departureMin": 715,
+        "arrivalMin": 745
+       },
+       {
+        "departureMin": 748,
+        "arrivalMin": 774
+       },
+       {
+        "departureMin": 775,
+        "arrivalMin": 805
+       },
+       {
+        "departureMin": 808,
+        "arrivalMin": 834
+       }
+      ]
+     }
+    ]
+   },
+   "atteso": {
+    "indice": 84,
+    "classe": "pesante",
+    "guida": 336.0,
+    "quotaGuida": 0.859335,
+    "staffetta": 359.0,
+    "senzaPausa": 359.0,
+    "pause": 0,
+    "punti": {
+     "lavoro": 26.965517,
+     "guida": 22.45844,
+     "staffetta": 25.0,
+     "pause": 10.0,
+     "orario": 0.0
+    }
+   }
+  },
+  {
+   "nome": "pausa di quindici minuti a metà",
+   "turno": {
+    "driverId": "T2",
+    "type": "intero",
+    "workMin": 391,
+    "nastroStartMin": 438,
+    "nastroEndMin": 844,
+    "riprese": [
+     {
+      "trips": [
+       {
+        "departureMin": 460,
+        "arrivalMin": 490
+       },
+       {
+        "departureMin": 493,
+        "arrivalMin": 519
+       },
+       {
+        "departureMin": 520,
+        "arrivalMin": 550
+       },
+       {
+        "departureMin": 553,
+        "arrivalMin": 579
+       },
+       {
+        "departureMin": 580,
+        "arrivalMin": 610
+       },
+       {
+        "departureMin": 613,
+        "arrivalMin": 639
+       },
+       {
+        "departureMin": 655,
+        "arrivalMin": 685
+       },
+       {
+        "departureMin": 688,
+        "arrivalMin": 714
+       },
+       {
+        "departureMin": 715,
+        "arrivalMin": 745
+       },
+       {
+        "departureMin": 748,
+        "arrivalMin": 774
+       },
+       {
+        "departureMin": 775,
+        "arrivalMin": 805
+       },
+       {
+        "departureMin": 808,
+        "arrivalMin": 834
+       }
+      ]
+     }
+    ]
+   },
+   "atteso": {
+    "indice": 74,
+    "classe": "pesante",
+    "guida": 336.0,
+    "quotaGuida": 0.859335,
+    "staffetta": 179.0,
+    "senzaPausa": 179.0,
+    "pause": 1,
+    "punti": {
+     "lavoro": 26.965517,
+     "guida": 22.45844,
+     "staffetta": 24.791667,
+     "pause": 0.0,
+     "orario": 0.0
+    }
+   }
+  },
+  {
+   "nome": "soste di sette e quindici minuti alternate",
+   "turno": {
+    "driverId": "T3",
+    "type": "intero",
+    "workMin": 383,
+    "nastroStartMin": 478,
+    "nastroEndMin": 861,
+    "riprese": [
+     {
+      "trips": [
+       {
+        "departureMin": 500,
+        "arrivalMin": 530
+       },
+       {
+        "departureMin": 545,
+        "arrivalMin": 573
+       },
+       {
+        "departureMin": 580,
+        "arrivalMin": 610
+       },
+       {
+        "departureMin": 625,
+        "arrivalMin": 653
+       },
+       {
+        "departureMin": 660,
+        "arrivalMin": 690
+       },
+       {
+        "departureMin": 705,
+        "arrivalMin": 733
+       },
+       {
+        "departureMin": 740,
+        "arrivalMin": 770
+       },
+       {
+        "departureMin": 785,
+        "arrivalMin": 812
+       },
+       {
+        "departureMin": 820,
+        "arrivalMin": 851
+       }
+      ]
+     }
+    ]
+   },
+   "atteso": {
+    "indice": 38,
+    "classe": "leggero",
+    "guida": 262.0,
+    "quotaGuida": 0.684073,
+    "staffetta": 31.0,
+    "senzaPausa": 66.0,
+    "pause": 4,
+    "punti": {
+     "lavoro": 26.413793,
+     "guida": 11.504569,
+     "staffetta": 0.0,
+     "pause": 0.0,
+     "orario": 0.0
+    }
+   }
+  },
+  {
+   "nome": "spezzato che comincia all'alba e finisce di notte",
+   "turno": {
+    "driverId": "T4",
+    "type": "spezzato",
+    "workMin": 350,
+    "nastroStartMin": 318,
+    "nastroEndMin": 1390,
+    "riprese": [
+     {
+      "trips": [
+       {
+        "departureMin": 340,
+        "arrivalMin": 358
+       },
+       {
+        "departureMin": 380,
+        "arrivalMin": 396
+       }
+      ]
+     },
+     {
+      "trips": [
+       {
+        "departureMin": 1200,
+        "arrivalMin": 1220
+       },
+       {
+        "departureMin": 1222,
+        "arrivalMin": 1240
+       },
+       {
+        "departureMin": 1242,
+        "arrivalMin": 1262
+       },
+       {
+        "departureMin": 1264,
+        "arrivalMin": 1282
+       },
+       {
+        "departureMin": 1284,
+        "arrivalMin": 1304
+       },
+       {
+        "departureMin": 1306,
+        "arrivalMin": 1324
+       },
+       {
+        "departureMin": 1326,
+        "arrivalMin": 1346
+       },
+       {
+        "departureMin": 1348,
+        "arrivalMin": 1366
+       },
+       {
+        "departureMin": 1368,
+        "arrivalMin": 1380
+       }
+      ]
+     }
+    ]
+   },
+   "atteso": {
+    "indice": 63,
+    "classe": "pesante",
+    "guida": 198.0,
+    "quotaGuida": 0.565714,
+    "staffetta": 180.0,
+    "senzaPausa": 180.0,
+    "pause": 2,
+    "punti": {
+     "lavoro": 24.137931,
+     "guida": 4.107143,
+     "staffetta": 25.0,
+     "pause": 0.0,
+     "orario": 10.0
+    }
+   }
+  },
+  {
+   "nome": "turno senza corse",
+   "turno": {
+    "driverId": "T5",
+    "type": "supplemento",
+    "workMin": 0,
+    "riprese": []
+   },
+   "atteso": {
+    "indice": 0,
+    "classe": "leggero",
+    "guida": 0,
+    "quotaGuida": 0.0,
+    "staffetta": 0.0,
+    "senzaPausa": 0.0,
+    "pause": 0,
+    "punti": {
+     "lavoro": 0.0,
+     "guida": 0.0,
+     "staffetta": 0.0,
+     "pause": 0.0,
+     "orario": 0.0
+    }
+   }
+  },
+  {
+   "nome": "dati sporchi: orari mancanti e arrivo prima della partenza",
+   "turno": {
+    "driverId": "T6",
+    "type": "intero",
+    "workMin": 300,
+    "riprese": [
+     {
+      "trips": [
+       {
+        "departureMin": 600,
+        "arrivalMin": 630
+       },
+       {
+        "departureMin": null,
+        "arrivalMin": 640
+       },
+       {
+        "departureMin": 650,
+        "arrivalMin": 640
+       },
+       {
+        "departureMin": 633,
+        "arrivalMin": 660
+       }
+      ]
+     }
+    ]
+   },
+   "atteso": {
+    "indice": 21,
+    "classe": "leggero",
+    "guida": 57.0,
+    "quotaGuida": 0.19,
+    "staffetta": 60.0,
+    "senzaPausa": 60.0,
+    "pause": 0,
+    "punti": {
+     "lavoro": 20.689655,
+     "guida": 0.0,
+     "staffetta": 0.0,
+     "pause": 0.0,
+     "orario": 0.0
+    }
+   }
+  }
+ ],
+ "piano": {
+  "n": 6,
+  "indiceMedio": 46.666667,
+  "indiceMax": 84,
+  "turnoPiuPesante": "T1",
+  "pesanti": 3,
+  "medi": 0,
+  "leggeri": 3,
+  "quotaGuida": 0.655096,
+  "guidaMedia": 198.166667,
+  "staffettaMax": 359.0,
+  "staffettaTurno": "T1",
+  "senzaPausaMax": 359.0,
+  "senzaPausaTurno": "T1",
+  "oltre2hSenzaScendere": 3,
+  "oltre4hSenzaPausa": 1,
+  "comincianoPresto": 1,
+  "finisconoTardi": 1
+ }
+}

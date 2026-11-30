@@ -64,3 +64,18 @@ def test_impostazioni_diverse_si_dichiarano():
         "serviceType": "urbano", "vincoliGlobali": [{"tipo": "numerico", "tipologie": ["semiunico"], "max": 0, "label": "niente semiunici"}]}}}
     html = rb.build(d)
     assert "niente semiunici" in html and "impostazioni diverse" in html
+
+
+def test_il_carico_di_lavoro_si_confronta_con_la_stessa_regola():
+    import carico_turni as ct
+    d = _piani(stessi_tm=True)
+    html = rb.build(d)
+    for voce in ("Indice di carico medio (0–100)", "Turni pesanti (indice ≥ 60)", "Guida senza scendere (max)",
+                 "Senza una pausa di 15′ (max)", "Lavoro passato alla guida"):
+        assert voce in html, voce
+    assert "<h3>Carico di lavoro</h3>" in html and "Con la stessa regola per i due piani" in html
+    ka = rcf.indicatori(d["confronto"]["a"])
+    atteso = ct.carico_del_piano(d["confronto"]["a"]["final"]["crew"]["driverShifts"])
+    assert ka["caricoMedio"] == atteso["indiceMedio"] and ka["pesanti"] == atteso["pesanti"]
+    s = rb.summary_of(d)
+    assert s["a"]["caricoMedio"] == round(atteso["indiceMedio"], 2)

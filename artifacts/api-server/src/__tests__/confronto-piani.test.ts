@@ -71,6 +71,21 @@ describe("i numeri di un piano", () => {
     expect(m.costoDichiarato).toBeNull();
   });
 
+  it("il carico di lavoro dei turni guida, con la stessa regola della relazione", () => {
+    // un turno a staffetta: dodici corse dalle 07:55 alle 13:54 con soste di 1–3′, 6h31 di lavoro
+    const corse = [[475, 505], [508, 534], [535, 565], [568, 594], [595, 625], [628, 654],
+      [655, 685], [688, 714], [715, 745], [748, 774], [775, 805], [808, 834]];
+    const staffetta = { type: "intero", workMin: 391, nastroMin: 391, nastroStartMin: 453, nastroEndMin: 844,
+      riprese: [{ trips: corse.map(([a, b]) => ({ departureMin: a, arrivalMin: b })) }] };
+    const m = metricheDelPiano(vsp, { summary: {}, driverShifts: [staffetta] }, null);
+    expect([m.caricoMedio, m.caricoMax, m.turniPesanti, m.turniLeggeri]).toEqual([84, 84, 1, 0]);
+    expect(m.quotaGuida).toBeCloseTo(85.9, 1);
+    expect([m.guidaSenzaScendereMax, m.turniOltre2hSenzaScendere, m.senzaPausaMax]).toEqual([359, 1, 359]);
+    // senza turni guida il carico non c'è (null, non zero)
+    const solo = metricheDelPiano(vsp, null, null);
+    expect([solo.caricoMedio, solo.turniPesanti, solo.guidaSenzaScendereMax]).toEqual([null, null, null]);
+  });
+
   it("senza percorsi delle corse: km stimati dalla durata, e lo si dice", () => {
     const v = { summary: { totalVehicles: 1 }, shifts: [{ vehicleType: "12m", trips: [{ type: "trip", tripId: "x", departureMin: 600, arrivalMin: 660 }] }] };
     const m = metricheDelPiano(v, null, null);

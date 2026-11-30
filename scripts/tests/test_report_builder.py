@@ -1457,3 +1457,33 @@ def test_lo_stacco_fra_le_riprese_si_chiama_per_tipo_di_turno():
         assert f'<span class="k">{atteso.capitalize()}</span>' in html
         if atteso != "INTERRUZIONE":
             assert "INTERRUZIONE" not in html and ">Interruzione<" not in html
+
+
+def test_il_cruscotto_del_carico_di_lavoro_in_apertura():
+    """Sintesi 1.1: indice medio, classi, il turno più pesante e il perché;
+    turno per turno nella 6.6 (carico_turni.py, stessa regola del Confronto Scenari)."""
+    d = _dossier()
+    # U3: sei andate e ritorni a staffetta, soste di 1–3′, dalle 07:55 alle 13:54
+    staffetta = [(475, 505), (508, 534), (535, 565), (568, 594), (595, 625), (628, 654),
+                 (655, 685), (688, 714), (715, 745), (748, 774), (775, 805), (808, 834)]
+    d["final"]["crew"]["driverShifts"].append(
+        _duty("U3", "intero", [_piece("V1", 475, 834, [("44", s, e) for s, e in staffetta])], 391, 391))
+    html = rb.build(d)
+    sintesi = html.split('id="rete"')[0]
+    assert "1.1 Carico di lavoro dei turni guida" in sintesi
+    # U1 della prova ha una corsa di 3 ore: il più pesante è lui; U3 è fra i pesanti per la staffetta
+    assert "<b>2 pesanti</b>, 1 medio e 0 leggeri" in sintesi
+    assert "Il più pesante è il <b>U1</b> (87: 3h00 di guida senza scendere" in sintesi
+    assert "2 turni guidano più di 2 ore di fila senza scendere dal bus" in sintesi
+    assert "5h59 di guida senza scendere; 5h59 senza una pausa di 15′; 86% del lavoro alla guida" in sintesi
+    assert "Turni per indice di carico" in sintesi and "I turni pesanti" in sintesi
+    assert "6.6 Carico di lavoro turno per turno" in html
+    s = rb.summary_of(d)
+    assert s["carico"]["turnoPiuPesante"] == "U1" and s["carico"]["pesanti"] == 2 and s["carico"]["indiceMax"] == 87
+
+
+def test_senza_turni_guida_niente_cruscotto():
+    d = _dossier()
+    d["final"]["crew"]["driverShifts"] = []
+    html = rb.build(d)
+    assert "Carico di lavoro" not in html and "carico" not in rb.summary_of(d)
