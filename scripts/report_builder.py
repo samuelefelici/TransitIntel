@@ -1403,6 +1403,18 @@ def render_cambi(d: dict) -> str:
                        "in deposito" if c["deposito"] else c["riparte"],
                        f'{c["ferma"]}′ ({hm(c["at"])}–{hm(c["presa"])})' if c["ferma"] else "–") for c in cambi],
                      numeric_from=9))
+    if in_dep:
+        # I fogli turno non li scrivono: in deposito le vetture le assegna la
+        # centrale operativa, che li trova qui in ordine di ora.
+        out.append("<h4>Passaggi di vettura in deposito, per la centrale operativa</h4>")
+        quanti = "il passaggio in deposito" if len(in_dep) == 1 else f"i {len(in_dep)} passaggi in deposito"
+        out.append(para(f'I fogli turno dei conducenti non riportano {quanti}: lì '
+                        'l\'assegnazione delle vetture spetta alla centrale operativa. Per ogni vettura: chi la '
+                        'riporta e a che ora, chi la riprende e quando.'))
+        out.append(table(["Vettura", "Rientra alle", "Riportata da", "Ripresa alle", "Ripresa da", "In deposito"],
+                         [(c["vettura"], hm(c["at"]), c["lascia"], hm(c["presa"]), c["prende"],
+                           _durata_riserva(c["presa"] - c["at"]) if c["presa"] > c["at"] else "–")
+                          for c in sorted(in_dep, key=lambda c: (c["at"], c["vettura"]))], numeric_from=5))
     return "".join(out)
 
 
@@ -2368,9 +2380,11 @@ def render_runs(d: dict) -> str:
 
 # Lo stacco fra due riprese: «interruzione» solo nei semiunici e negli spezzati;
 # in un turno intero (o supplemento) è una «sosta» se corta, una «riserva» se
-# dura più di 45 minuti (il conducente resta a disposizione). Come la web
-# (artifacts/transitintel/src/lib/stacco-turno.ts).
-SOGLIA_RISERVA_MIN = 45
+# dura più di 30 minuti (il conducente resta a disposizione, pagato). Sul foglio
+# turno la riserva è una banda verde come una corsa, anche per le attese lunghe
+# al capolinea fra due corse. Come la web (artifacts/transitintel/src/lib/
+# stacco-turno.ts) e Argos (argos/api/turni_guida.py).
+SOGLIA_RISERVA_MIN = 30
 
 
 def genere_stacco(tipo: object, minuti: int) -> str:
@@ -2411,11 +2425,92 @@ def _mezzo(vt) -> str:
     return MEZZO_BREVE.get(str(vt or ""), str(vt or ""))
 
 
+# Il numero della linea sul foglio sta in un bollino del suo colore: quello con
+# cui la linea è salvata in Planning Studio (lo stesso delle mappe), altrimenti
+# una tinta fissa scelta dal nome. Stessa regola e stessi casi di
+# artifacts/transitintel/src/lib/colore-linea.ts
+# (scripts/tests/fixtures/colori_linea_casi.json).
+TAVOLOZZA_LINEE = ("#1d4ed8", "#b91c1c", "#047857", "#7c3aed", "#c2410c", "#0e7490",
+                   "#be185d", "#4d7c0f", "#a16207", "#4338ca", "#0f766e", "#92400e")
+_TESTO_SCURO, _TESTO_CHIARO = "#0f172a", "#ffffff"
+
+
+def colore_normalizzato(c) -> str | None:
+    """«E2001A», «#e2001a» → «#e2001a»; vuoto, malformato o bianco → None."""
+    t = str(c or "").strip().lstrip("#")
+    if len(t) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in t) or t.lower() == "ffffff":
+        return None
+    return "#" + t.lower()
+
+
+def _impronta(nome: str) -> int:
+    """FNV-1a a 32 bit sui caratteri del nome: un numero fisso per ogni nome."""
+    h = 0x811C9DC5
+    for ch in nome:
+        h ^= ord(ch)
+        h = (h * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def _luminanza(hexa: str) -> float:
+    c = [int(hexa[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def colore_linea(colore, nome) -> tuple[str, str]:
+    """(sfondo, testo) del bollino di una linea."""
+    sfondo = colore_normalizzato(colore) or TAVOLOZZA_LINEE[_impronta(str(nome or "").strip()) % len(TAVOLOZZA_LINEE)]
+    lum = _luminanza(sfondo)
+    su_bianco = 1.05 / (lum + 0.05)
+    su_scuro = (lum + 0.05) / (_luminanza(_TESTO_SCURO) + 0.05)
+    return sfondo, (_TESTO_CHIARO if su_bianco >= su_scuro else _TESTO_SCURO)
+
+
+def cambio_in_deposito(h: dict) -> bool:
+    """Il passaggio di vettura avviene in deposito? Lì le vetture le assegna la
+    centrale operativa: il foglio del conducente non lo scrive (la relazione
+    li elenca al 6.3)."""
+    if h.get("kind"):
+        return h.get("kind") == "depot"
+    if "deposito" in f'{h.get("atStop") or ""} {h.get("clusterName") or ""}'.lower():
+        return True
+    testo = str(h.get("description") or h.get("label") or "").strip()
+    if testo[:6].count(":") == 1 and "·" in testo[:10]:
+        testo = testo.split("·", 1)[1].strip()
+    return testo.lower().startswith("in deposito")
+
+
+def _luogo_dopo(pc: dict, deposito: str) -> str:
+    """Dove sta il conducente dopo un pezzo: in deposito se ci è tornato."""
+    if int(pc.get("transferBackMin") or 0) > 0:
+        return f"Deposito di {deposito}"
+    vuoti = sorted((pc.get("deadheads") or []), key=lambda d: int(d.get("arrivalMin") or 0))
+    corse = sorted((pc.get("trips") or []), key=lambda t: int(t.get("arrivalMin") or 0))
+    ultima = int(corse[-1].get("arrivalMin") or 0) if corse else -1
+    if vuoti and int(vuoti[-1].get("arrivalMin") or 0) >= ultima and vuoti[-1].get("kind") in ("pullin", "depot_in"):
+        return str(vuoti[-1].get("toStop") or f"Deposito di {deposito}")
+    return str(pc.get("lastStop") or (corse[-1].get("lastStopName") if corse else "") or "")
+
+
+def _confini_foglio(pc: dict) -> tuple[int, int]:
+    """I confini di servizio di un pezzo sul foglio: quelli del motore allargati
+    ai fuorilinea, come ripresaServiceBounds della Fucina. Così lo stacco fra
+    due riprese comincia quando la vettura è rientrata, non all'ultima corsa."""
+    s, e = piece_service_bounds(pc)
+    for d in pc.get("deadheads") or []:
+        if d.get("departureMin") is not None:
+            s = min(s, int(d["departureMin"]))
+        if d.get("arrivalMin") is not None:
+            e = max(e, int(d["arrivalMin"]))
+    return s, e
+
+
 def _cambi_del_pezzo(pc: dict, tutti: list, usati: set) -> list:
     """I cambi di vettura che toccano questo pezzo: chi lo prende all'inizio,
     chi lo lascia alla fine, i passaggi a metà. Uno stesso cambio non può
     finire su due pezzi, per questo gli usati si segnano."""
-    s, e = piece_service_bounds(pc)
+    s, e = _confini_foglio(pc)
     vids = set(pc.get("vehicleIds") or [])
     presi = []
     for i, h in enumerate(tutti):
@@ -2434,15 +2529,24 @@ def _cambi_del_pezzo(pc: dict, tutti: list, usati: set) -> list:
 def righe_del_foglio(turno: dict, deposito: str, note: list,
                      sosta_min: int = SOSTA_FOGLIO_MIN) -> list:
     """Le righe di un foglio turno, in ordine di orologio: pre-turno,
-    trasferimenti, fuorilinea, corse, soste, cambi di vettura, interruzioni.
+    trasferimenti, fuorilinea, corse, soste e riserve, cambi di vettura,
+    interruzioni.
 
     È la stessa scaletta del foglio che esce da «Fucina → turni guida →
     esporta → Fogli turno»: chi guida deve trovare in relazione lo stesso
-    documento che si porta in servizio, non una seconda versione."""
+    documento che si porta in servizio, non una seconda versione. Le regole
+    (le stesse di DriverShiftSheetExport.ts):
+      - negli interi chi rimonta è già al lavoro e pagato: niente pre-turno
+        alla seconda ripresa, lo stacco arriva fino al fuorilinea;
+      - una sosta pagata oltre SOGLIA_RISERVA_MIN, fra due riprese o fra due
+        corse, è una riserva (banda verde come una corsa);
+      - i passaggi di vettura in deposito non si scrivono: li decide la
+        centrale operativa."""
     righe: list[dict] = []
     usati: set[int] = set()
     tutti_h = list(turno.get("handovers") or [])
     pezzi = list(turno.get("riprese") or [])
+    pagato = genere_stacco(turno.get("type"), 0) != "interruzione"
 
     def richiamo(testo: str) -> str:
         r = chr(65 + (len(note) % 26))
@@ -2450,15 +2554,19 @@ def righe_del_foglio(turno: dict, deposito: str, note: list,
         return r
 
     for i, pc in enumerate(pezzi):
-        s, e = piece_service_bounds(pc)
-        pt = int(pc.get("preTurnoMin") or 0)
+        s, e = _confini_foglio(pc)
+        # negli interi chi rimonta è già al lavoro, pagato: niente pre-turno
+        pt = 0 if (i > 0 and pagato) else int(pc.get("preTurnoMin") or 0)
         tr = int(pc.get("transferMin") or 0)
         tb = int(pc.get("transferBackMin") or 0)
         if i > 0:
             prec = pezzi[i - 1]
-            fine_prec = piece_service_bounds(prec)[1] + int(prec.get("transferBackMin") or 0)
+            fine_prec = _confini_foglio(prec)[1] + int(prec.get("transferBackMin") or 0)
             inizio = s - tr - pt
-            if inizio > fine_prec:
+            if inizio > fine_prec and pagato and inizio - fine_prec > SOGLIA_RISERVA_MIN:
+                righe.append({"t": "riserva", "da": fine_prec, "a": inizio, "ord": fine_prec, "p": 1,
+                              "dove": _luogo_dopo(prec, deposito)})
+            elif inizio > fine_prec:
                 righe.append({"t": "interruzione", "da": fine_prec, "a": inizio, "ord": fine_prec, "p": 1,
                               "nome": genere_stacco(turno.get("type"), inizio - fine_prec)})
         vuoti = sorted((pc.get("deadheads") or []), key=lambda d: int(d.get("departureMin") or 0))
@@ -2480,6 +2588,8 @@ def righe_del_foglio(turno: dict, deposito: str, note: list,
                           "dove": d.get("fromStop") or "–", "verso": d.get("toStop") or "–",
                           "min": int(d.get("minutes") or max(0, arr - dep)), "ord": dep, "p": 1})
         for h, quando in _cambi_del_pezzo(pc, tutti_h, usati):
+            if cambio_in_deposito(h):
+                continue
             testo = str(h.get("description") or h.get("label") or "")
             if testo[:6].count(":") == 1 and "·" in testo[:10]:
                 testo = testo.split("·", 1)[1].strip()
@@ -2490,10 +2600,15 @@ def righe_del_foglio(turno: dict, deposito: str, note: list,
         corse = sorted((pc.get("trips") or []), key=lambda t: int(t.get("departureMin") or 0))
         for k, t in enumerate(corse):
             if k > 0:
-                buco = int(t.get("departureMin") or 0) - int(corse[k - 1].get("arrivalMin") or 0)
-                if buco >= sosta_min:
-                    righe.append({"t": "sosta", "min": buco,
-                                  "ord": int(corse[k - 1].get("arrivalMin") or 0), "p": 1})
+                prima = corse[k - 1]
+                arr_prima = int(prima.get("arrivalMin") or 0)
+                buco = int(t.get("departureMin") or 0) - arr_prima
+                # dentro un pezzo la sosta è sempre pagata: oltre la soglia è riserva
+                if buco > SOGLIA_RISERVA_MIN:
+                    righe.append({"t": "riserva", "da": arr_prima, "a": int(t.get("departureMin") or 0),
+                                  "ord": arr_prima, "p": 1, "dove": str(prima.get("lastStopName") or "")})
+                elif buco >= sosta_min:
+                    righe.append({"t": "sosta", "min": buco, "ord": arr_prima, "p": 1})
             righe.append({"t": "corsa", "corsa": t, "ord": int(t.get("departureMin") or 0), "p": 2})
         if tb > 0:
             righe.append({"t": "riga", "lbl": "Rientro", "da": e, "a": e + tb,
@@ -2503,11 +2618,14 @@ def righe_del_foglio(turno: dict, deposito: str, note: list,
     return righe
 
 
-def _scheda_corsa(t: dict, passaggi: list, rich: str | None = None) -> str:
-    """Una corsa come la vede chi guida: la linea nel bollino, gli orari grandi
-    ai due capi, la durata nel mezzo, i punti orari sotto."""
+def _scheda_corsa(t: dict, passaggi: list, rich: str | None = None, colori: dict | None = None) -> str:
+    """Una corsa come la vede chi guida: la linea nel bollino del suo colore,
+    gli orari grandi ai due capi e, nel mezzo, i punti orari come descrizione
+    del percorso."""
     dep, arr = int(t.get("departureMin") or 0), int(t.get("arrivalMin") or 0)
-    dur = max(0, arr - dep)
+    colori = colori or {}
+    sfondo, testo = colore_linea(colori.get(str(t.get("routeId") or "")) or colori.get(str(t.get("routeName") or "")),
+                                 t.get("routeName"))
     passi = "".join(
         f'<span>{esc(p.get("fermata") or "")} <b>{esc(str(p.get("ora") or "")[:5])}</b></span>'
         for p in (passaggi or []) if p.get("ora"))
@@ -2519,23 +2637,33 @@ def _scheda_corsa(t: dict, passaggi: list, rich: str | None = None) -> str:
         coda += f'<span class="richiamo">{esc(rich)}</span>'
     return (
         '<div class="corsa"><div class="corsa-testa">'
-        f'<div><span class="bollino">{esc(t.get("routeName") or "–")}</span>'
+        f'<div><span class="bollino" style="background:{sfondo};color:{testo};border-color:{sfondo}">'
+        f'{esc(t.get("routeName") or "–")}</span>'
         f'<div class="tm">TM {esc(t.get("vehicleId") or "–")}{mezzo}</div></div>'
         f'<div class="part"><div class="big">{esc(_orario(t.get("departureTime"), dep))}</div>'
         f'<div class="dove">{esc(t.get("firstStopName") or "–")}</div></div>'
-        '<div class="tratto"><span class="cerchio"></span><span class="filo"></span>'
-        f'<span class="dur">{dur}′</span><span class="filo"></span><span class="punta"></span></div>'
+        f'<div class="percorso">{passi}</div>'
         f'<div class="arrivo"><div class="big">{esc(_orario(t.get("arrivalTime"), arr))}</div>'
         f'<div class="dove">{esc(t.get("lastStopName") or "–")}</div></div>'
         f'<div class="coda">{coda}</div></div>'
-        + (f'<div class="passaggi">{passi}</div>' if passi else "")
-        + "</div>")
+        "</div>")
 
 
-def _riga_foglio(r: dict, passaggi_per_corsa: dict) -> str:
+def _durata_riserva(m: int) -> str:
+    """«44′», o «1h04» da un'ora in su."""
+    return f"{m}′" if m < 60 else f"{m // 60}h{m % 60:02d}"
+
+
+def _riga_foglio(r: dict, passaggi_per_corsa: dict, colori: dict | None = None) -> str:
     if r["t"] == "corsa":
         t = r["corsa"]
-        return _scheda_corsa(t, (passaggi_per_corsa or {}).get(str(t.get("tripId") or "")))
+        return _scheda_corsa(t, (passaggi_per_corsa or {}).get(str(t.get("tripId") or "")), colori=colori)
+    if r["t"] == "riserva":
+        dove = f' · {esc(r["dove"])}' if r.get("dove") else ""
+        return ('<div class="riserva">'
+                f'<div class="big">{_hhmm(r["da"])}</div>'
+                f'<div class="centro"><b>RISERVA</b><span>{_durata_riserva(r["a"] - r["da"])}{dove}</span></div>'
+                f'<div class="big">{_hhmm(r["a"])}</div></div>')
     if r["t"] == "sosta":
         return f'<div class="stacco"><span>SOSTA {r["min"]}′</span></div>'
     if r["t"] == "interruzione":
@@ -2556,8 +2684,9 @@ def _riga_foglio(r: dict, passaggi_per_corsa: dict) -> str:
 
 
 def foglio_turno_guida(turno: dict, m: dict, passaggi_per_corsa: dict,
-                       deposito_di_scorta: str = "") -> str:
-    """Un turno guida su un foglio solo, nel formato della Fucina."""
+                       deposito_di_scorta: str = "", colori: dict | None = None) -> str:
+    """Un turno guida su un foglio solo, nel formato della Fucina. `colori`:
+    il colore delle linee per id o per nome (network.lines del dossier)."""
     deposito = (str(turno.get("residenzaName") or deposito_di_scorta or "").strip() or "–")
     note: list = []
     righe = righe_del_foglio(turno, deposito, note)
@@ -2568,13 +2697,14 @@ def foglio_turno_guida(turno: dict, m: dict, passaggi_per_corsa: dict,
     # brevi servono solo ai turni salvati senza l'elenco dei cambi
     if not turno.get("handovers"):
         for h in (turno.get("vehicleHandoverLabels") or []):
-            note.append(("·", str(h)))
+            if not cambio_in_deposito({"description": str(h)}):
+                note.append(("·", str(h)))
     giorno = str(m.get("dayType") or "").split("(")[0].strip().upper()
     tipo = TIPO_TURNO.get(str(turno.get("type") or ""), str(turno.get("type") or "")).upper()
     programma = str(m.get("scenarioName") or "")
     vigore = _data_it(m.get("serviceDate"))
     interruzione = int(turno.get("interruptionMin") or 0)
-    corpo = "".join(_riga_foglio(r, passaggi_per_corsa) for r in righe)
+    corpo = "".join(_riga_foglio(r, passaggi_per_corsa, colori) for r in righe)
     note_html = ("".join(f'<div class="nota"><span class="richiamo">{esc(r)}</span>{esc(t)}</div>'
                          for r, t in note)
                  if note else '<div class="nota assenti">–</div>')
@@ -2657,6 +2787,12 @@ def render_appendix(d: dict) -> str:
         if x.get("residenzaName"):
             deposito = str(x.get("residenzaName"))
             break
+    colori = {}
+    for ln in (g(d, "network", "lines", default=[]) or []):
+        if isinstance(ln, dict) and ln.get("color"):
+            for k in (ln.get("routeId"), ln.get("name")):
+                if k:
+                    colori[str(k)] = ln.get("color")
     out = [section("allegati", "11. Allegati")]
     if vs or ds:
         out.append(para(
@@ -2667,7 +2803,7 @@ def render_appendix(d: dict) -> str:
     if ds:
         out.append("<h3>A. Fogli turno guida</h3>")
         for x in sorted(ds, key=lambda t: (int(t.get("nastroStartMin") or 0), str(t.get("driverId") or ""))):
-            out.append(foglio_turno_guida(x, m, passaggi, deposito))
+            out.append(foglio_turno_guida(x, m, passaggi, deposito, colori))
     if vs:
         out.append("<h3>B. Fogli turno macchina</h3>")
         for v in sorted(vs, key=lambda x: (int(x.get("startMin") or 0), str(x.get("vehicleId") or ""))):
