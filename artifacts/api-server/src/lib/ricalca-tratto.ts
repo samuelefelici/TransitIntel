@@ -172,3 +172,99 @@ export function coordinateValide(geometry: unknown): PuntoLonLat[] {
   }
   return out;
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * VERIFICA DEL TRACCIATO DI UN PERCORSO, TRATTO PER TRATTO
+ * ───────────────────────────────────────────────────────────────────────────
+ * Lo snap stradale sbaglia in due modi che a occhio si vedono e nei numeri no:
+ * entra in una stradina per toccare la fermata e ne riesce (il «giro»), oppure
+ * non trova la strada e tira una congiungente (la «retta»). Qui ogni tratto si
+ * misura sul tracciato salvato e si confronta con le ALTRE linee del progetto
+ * che fanno lo stesso tratto nello stesso verso: se un'altra linea lo fa su
+ * strada ed è sensibilmente più corta, il nostro è un giro; se il nostro è una
+ * retta e la strada vera curva, è una retta da rifare. Per ogni problema si
+ * propone la linea su cui ricalcarlo: la più corta fra quelle che seguono una
+ * strada (mai un'altra retta).
+ * ═══════════════════════════════════════════════════════════════════════════
+ */
+
+/** Un tratto è una retta se nessun punto si scosta di più di così dalla congiungente. */
+const SCOSTAMENTO_RETTA_M = 5;
+/** Sotto questa lunghezza una retta non si segnala (due fermate quasi attaccate). */
+const RETTA_MINIMA_M = 120;
+/** La strada vera è «curva» se è almeno così più lunga della congiungente. */
+const STRADA_CURVA = 1.05;
+/** Un tratto è un giro se supera la strada più corta di un'altra linea di tanto. */
+const GIRO_FATTORE = 1.15;
+const GIRO_MARGINE_M = 40;
+/** Senza altre linee: giro solo se lontanissimo dalla congiungente. */
+const GIRO_SOLO_FATTORE = 2;
+const GIRO_SOLO_MARGINE_M = 150;
+
+export interface FermataDelTracciato { nome: string; lon: number; lat: number }
+
+export interface AlternativaTratto {
+  variantId: string; linea: string; percorso: string; codice: string | null;
+  metri: number; retta: boolean;
+}
+
+export interface EsitoTratto {
+  /** 1 = dalla prima alla seconda fermata, come nell'editor. */
+  tratto: number;
+  da: string;
+  a: string;
+  /** Sul tracciato salvato; null = il tracciato non passa da una delle due fermate. */
+  metri: number | null;
+  metriRetta: number;
+  retta: boolean;
+  problema: "giro" | "retta" | "fuori" | null;
+  nota?: string;
+  /** La linea su cui ricalcarlo: la più corta che segue una strada. */
+  suggerita?: AlternativaTratto;
+  alternative: AlternativaTratto[];
+}
+
+const eRetta = (punti: PuntoLonLat[]): boolean => semplifica(punti, SCOSTAMENTO_RETTA_M).length <= 2;
+
+export function verificaTracciato(
+  fermate: FermataDelTracciato[], tracciato: PuntoLonLat[], candidati: TracciatoCandidato[], maxAlternative = 4,
+): EsitoTratto[] {
+  const out: EsitoTratto[] = [];
+  for (let i = 0; i < fermate.length - 1; i++) {
+    const fa = fermate[i], fb = fermate[i + 1];
+    const a: PuntoLonLat = [fa.lon, fa.lat], b: PuntoLonLat = [fb.lon, fb.lat];
+    const retta = metri(a[1], a[0], b[1], b[0]);
+    const mio = ritaglia(tracciato, a, b);
+    const alternative: AlternativaTratto[] = elencaRicalchi(candidati, a, b, 8).map(r => ({
+      variantId: r.variantId, linea: r.linea, percorso: r.percorso, codice: r.codice,
+      metri: Math.round(r.metri), retta: eRetta(r.punti),
+    }));
+    // La linea di riferimento: la più corta che segue una strada; se tutte le
+    // altre sono dritte, la strada È dritta e vale la più corta.
+    const migliore = alternative.find(x => !x.retta) ?? alternative[0];
+    const esito: EsitoTratto = {
+      tratto: i + 1, da: fa.nome, a: fb.nome,
+      metri: mio ? Math.round(mio.metri) : null, metriRetta: Math.round(retta),
+      retta: mio ? eRetta(mio.punti) : false, problema: null,
+      alternative: alternative.slice(0, maxAlternative),
+    };
+    if (!mio) {
+      esito.problema = "fuori";
+      esito.nota = "il tracciato non passa da una delle due fermate (più di 30 m)";
+    } else if (esito.retta && retta >= RETTA_MINIMA_M && (!migliore || (!migliore.retta && migliore.metri >= retta * STRADA_CURVA))) {
+      esito.problema = "retta";
+      esito.nota = migliore
+        ? `è una retta; la strada vera (${migliore.linea}) è di ${migliore.metri} m`
+        : "è una retta e nessun'altra linea fa questo tratto: da controllare nell'editor";
+    } else if (migliore && mio.metri > migliore.metri * GIRO_FATTORE + GIRO_MARGINE_M) {
+      esito.problema = "giro";
+      esito.nota = `${Math.round(mio.metri)} m contro i ${migliore.metri} m della ${migliore.linea}`;
+    } else if (!migliore && mio.metri > retta * GIRO_SOLO_FATTORE + GIRO_SOLO_MARGINE_M) {
+      esito.problema = "giro";
+      esito.nota = `${Math.round(mio.metri)} m per ${Math.round(retta)} m in linea d'aria e nessun'altra linea da confrontare`;
+    }
+    if (esito.problema && migliore) esito.suggerita = migliore;
+    out.push(esito);
+  }
+  return out;
+}
