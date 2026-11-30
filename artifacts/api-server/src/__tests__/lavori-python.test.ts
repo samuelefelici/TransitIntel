@@ -12,8 +12,8 @@ const nodo = (codice: string, o: Partial<Parameters<typeof eseguiProcesso>[0]> =
   eseguiProcesso({ comando: NODE, argomenti: ["-e", codice], env: { PATH: process.env.PATH }, ...o });
 
 describe("quali script e con quale ambiente", () => {
-  it("solo gli 8 script dell'elenco, senza cartelle", () => {
-    expect(SCRIPT_CONSENTITI).toHaveLength(8);
+  it("solo i 9 script dell'elenco, senza cartelle", () => {
+    expect(SCRIPT_CONSENTITI).toHaveLength(9);
     expect(percorsoScript("crew_scheduler_v4.py", "/app/scripts")).toBe("/app/scripts/crew_scheduler_v4.py");
     for (const nome of ["../crew_scheduler_v4.py", "os.py", "crew_scheduler_v3.py", "/tmp/x.py", "crew_tools.py/../x.py", ""]) {
       expect(() => percorsoScript(nome, "/app/scripts"), nome).toThrow(/non consentito/);
@@ -37,6 +37,12 @@ describe("quali script e con quale ambiente", () => {
     expect(rel.HTTPS_PROXY).toBe("http://proxy");
     expect(rel.JWT_SECRET).toBeUndefined();
     expect(rel.DATABASE_URL).toBeUndefined();
+    // il PDF della relazione: solo dove sta Chromium; niente Mapbox, niente proxy
+    const pdf = ambientePython("report_pdf.py", { ...sorgente, PLAYWRIGHT_BROWSERS_PATH: "/app/.pw-browsers" });
+    expect(pdf.PLAYWRIGHT_BROWSERS_PATH).toBe("/app/.pw-browsers");
+    expect(pdf.MAPBOX_TOKEN).toBeUndefined();
+    expect(pdf.HTTPS_PROXY).toBeUndefined();
+    expect(pdf.JWT_SECRET).toBeUndefined();
   });
 });
 

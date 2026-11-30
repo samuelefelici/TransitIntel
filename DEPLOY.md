@@ -21,7 +21,7 @@ parlarsi via rete interna:
 | Componente | Sorgente build | Porta | Note |
 |---|---|---|---|
 | **Database** | immagine PostgreSQL di Coolify | 5432 | schema dalle migrazioni di `lib/db/migrations/`, applicate dall'API all'avvio |
-| **API** | `Dockerfile.api` (repo) | 3000 | start: `sh docker/avvio.sh` (migrazioni, poi l'API) |
+| **API** | `Dockerfile.api` (repo) | 3000 | start: `sh docker/avvio.sh` (migrazioni, poi l'API). Contiene anche Chromium (Playwright) per il PDF delle relazioni: circa 0,5 GB di immagine in più, fino a 2 PDF alla volta con qualche centinaio di MB di RAM ciascuno |
 | **Web** | `Dockerfile.web` (repo) | 80 | nginx serve la SPA (`artifacts/transitintel/dist`) |
 
 ---

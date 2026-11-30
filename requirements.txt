@@ -1,1 +1,7 @@
 ortools==9.15.6755
+# il PDF della relazione fatto dal server (scripts/report_pdf.py): Playwright e
+# le sue dipendenze dirette, fissate; il Chromium lo installa Dockerfile.api.
+# Senza Chromium (CI, sviluppo) i test che lo usano saltano.
+playwright==1.63.0
+greenlet==3.5.6
+pyee==13.0.1

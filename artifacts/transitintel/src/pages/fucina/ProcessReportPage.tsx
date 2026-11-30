@@ -2,12 +2,14 @@
  * Relazione di processo — visualizzazione e stampa di una relazione generata
  * (dossier + documento) per uno scenario di esercizio. Il documento è HTML
  * autonomo prodotto dal server: qui lo si apre in un riquadro isolato, lo si
- * stampa in PDF o lo si scarica. La stampa parte in una finestra sua (stampare
- * il riquadro dava pagine bianche): lib/stampa-documento.ts.
+ * stampa in PDF o lo si scarica. Il PDF lo fa il server (Chromium, uguale per
+ * tutti, con numeri di pagina); se sul server non c'è, si stampa dal browser.
+ * La stampa parte in una finestra sua (stampare il riquadro dava pagine
+ * bianche): lib/stampa-documento.ts.
  */
 import { useEffect, useRef, useState } from "react";
 import { useRoute, useLocation } from "wouter";
-import { ArrowLeft, Download, ExternalLink, FileText, Loader2, Printer } from "lucide-react";
+import { ArrowLeft, Download, ExternalLink, FileDown, FileText, Loader2, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { apiFetch, getApiBase } from "@/lib/api";
 import { stampaInFinestra } from "@/lib/stampa-documento";
@@ -25,6 +27,7 @@ export default function ProcessReportPage() {
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [avvisoStampa, setAvvisoStampa] = useState<string | null>(null);
+  const [pdfInCorso, setPdfInCorso] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -50,6 +53,35 @@ export default function ProcessReportPage() {
     if (!html) return;
     const ok = stampaInFinestra(html, meta?.title ?? "Relazione di processo");
     setAvvisoStampa(ok ? null : "Il browser ha bloccato la finestra di stampa: consenti le finestre a comparsa per Cerbero, oppure usa «Scheda» e stampa da lì.");
+  };
+  // il PDF del server; se il server non lo sa fare (503), la stampa del browser
+  const scaricaPdf = async () => {
+    setPdfInCorso(true);
+    setAvvisoStampa(null);
+    try {
+      const r = await fetch(`${getApiBase()}/api/service-program/reports/${reportId}/pdf`, { credentials: "include" });
+      if (r.status === 503) {
+        setAvvisoStampa("Il PDF dal server non è ancora attivo su questa installazione: si apre la stampa del browser (scegli «Salva come PDF»).");
+        print();
+        return;
+      }
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        setAvvisoStampa(j?.error ?? `Il PDF non è riuscito (HTTP ${r.status}): usa «Stampa».`);
+        return;
+      }
+      const blob = await r.blob();
+      const nome = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") ?? "")?.[1] ?? `relazione-${reportId.slice(0, 8)}.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = nome;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e: any) {
+      setAvvisoStampa(`Il PDF non è riuscito (${e?.message ?? "rete"}): usa «Stampa».`);
+    } finally {
+      setPdfInCorso(false);
+    }
   };
   const download = () => {
     if (!html) return;
@@ -85,8 +117,11 @@ export default function ProcessReportPage() {
             </div>
           )}
         </div>
-        <Button size="sm" variant="outline" onClick={print} disabled={!html} className="h-8 text-[11px] border-blue-500/40 text-blue-300 hover:bg-blue-500/10" title="Stampa o salva in PDF dal browser">
-          <Printer className="w-3.5 h-3.5 mr-1" /> Stampa / PDF
+        <Button size="sm" variant="outline" onClick={scaricaPdf} disabled={!html || pdfInCorso} className="h-8 text-[11px] border-blue-500/40 text-blue-300 hover:bg-blue-500/10" title="Scarica il PDF fatto dal server: uguale per tutti, con numeri di pagina">
+          {pdfInCorso ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <FileDown className="w-3.5 h-3.5 mr-1" />} PDF
+        </Button>
+        <Button size="sm" variant="outline" onClick={print} disabled={!html} className="h-8 text-[11px]" title="Stampa dal browser (o salva in PDF da lì)">
+          <Printer className="w-3.5 h-3.5 mr-1" /> Stampa
         </Button>
         <Button size="sm" variant="outline" onClick={download} disabled={!html} className="h-8 text-[11px]" title="Scarica il documento HTML (autonomo, apribile ovunque)">
           <Download className="w-3.5 h-3.5 mr-1" /> Scarica HTML
