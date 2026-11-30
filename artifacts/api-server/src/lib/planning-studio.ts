@@ -31,7 +31,7 @@ import { creaVersione, cancellaVersioneDelFeed } from "./versioni-pubblicate";
 import { richiedeDiritto } from "./auth";
 import { realignStopTimes, type SeqStop, type StopTimeRow } from "./variant-stop-times-sync";
 import { normalizzaWaypoints } from "./waypoints-tracciato";
-import { ricalcaTratto, elencaRicalchi, coordinateValide, type TracciatoCandidato } from "./ricalca-tratto";
+import { ricalcaTratto, elencaRicalchi, coordinateValide, verificaTracciato, type TracciatoCandidato } from "./ricalca-tratto";
 import { erroreLeggibile } from "../middlewares/errori-interni";
 import {
   verificaAllineamento, raggioValido, senzaToken, vettore, MAX_FERMATE, SPOSTAMENTO_MAX_M,
@@ -2379,6 +2379,41 @@ router.post("/planning-studio/route-snap/ricalchi", async (req, res): Promise<vo
       metri: Math.round(r.metri), punti: r.punti, intermedi: r.intermedi,
     })),
   });
+});
+
+/** GET /planning-studio/projects/:id/variants/:variantId/verifica-tracciato
+ *  Il tracciato di un percorso misurato tratto per tratto e confrontato con le
+ *  altre linee del progetto che fanno lo stesso tratto: i giri nelle stradine,
+ *  le rette dove la strada curva, i tratti che non passano dalle fermate, e per
+ *  ognuno la linea su cui ricalcarlo. Sola lettura. */
+router.get("/planning-studio/projects/:id/variants/:variantId/verifica-tracciato", async (req, res): Promise<void> => {
+  const proj = await requireProject(req, res); if (!proj) return;
+  const variantId = String(req.params.variantId);
+  if (!UUID_RE.test(variantId)) { badId(res, "variantId"); return; }
+  const vr = await db.execute(sql`
+    SELECT v.id, v.name, v.code, v.direction, rt.short_name AS linea
+      FROM ps_route_variants v JOIN ps_routes rt ON rt.id = v.route_id
+     WHERE v.id = ${variantId}::uuid AND v.project_id = ${proj.id}::uuid LIMIT 1`);
+  const v: any = (vr as any).rows?.[0];
+  if (!v) { res.status(404).json({ error: "Variante non trovata in questo progetto" }); return; }
+  const sr = await db.execute(sql`
+    SELECT s.name, s.lat, s.lon FROM ps_variant_stops vs JOIN ps_stops s ON s.id = vs.stop_id
+     WHERE vs.variant_id = ${variantId}::uuid ORDER BY vs.seq ASC`);
+  const fermate = ((sr as any).rows ?? [])
+    .map((x: any) => ({ nome: String(x.name ?? ""), lat: Number(x.lat), lon: Number(x.lon) }))
+    .filter((f: any) => Number.isFinite(f.lat) && Number.isFinite(f.lon));
+  const shr = await db.execute(sql`SELECT geometry, distance_m FROM ps_shapes WHERE variant_id = ${variantId}::uuid LIMIT 1`);
+  const sh: any = (shr as any).rows?.[0];
+  const tracciato = coordinateValide(sh?.geometry);
+  const base = {
+    variantId, linea: v.linea ?? null, nome: v.name ?? null, codice: v.code ?? null, direzione: v.direction,
+    fermate: fermate.length, km: sh?.distance_m != null ? Math.round(Number(sh.distance_m) / 10) / 100 : null,
+  };
+  if (fermate.length < 2 || tracciato.length < 2) {
+    res.json({ ...base, tracciato: false, tratti: [], problemi: 0 }); return;
+  }
+  const tratti = verificaTracciato(fermate, tracciato, await tracciatiDelProgetto(proj.id, variantId));
+  res.json({ ...base, tracciato: true, tratti, problemi: tratti.filter(t => t.problema).length });
 });
 
 /** POST /planning-studio/route-snap
