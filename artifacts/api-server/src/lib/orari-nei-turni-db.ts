@@ -39,7 +39,7 @@ import { loadClustersForPython, puntiDiCambio } from "./dati-solver";
 import { crewConfigDelDss } from "./config-turni-guida";
 import { eseguiPython, jsonDallUscita } from "./lavori/python";
 import {
-  aggiornaTurniGuida, aggiornaTurniMacchina, applicaVerifica, minutiDa, ricalcolaRiepilogo,
+  aggiornaTurniGuida, aggiornaTurniMacchina, applicaVerifica, minutiDa, ricalcolaRiepilogo, sistemaCambi,
   type CorsaOggi, type PuntoDiCambioNome,
 } from "./orari-nei-turni";
 
@@ -52,9 +52,28 @@ export interface TurnoGuidaAggiornato {
   nome: string;
   corse: number;
   turni: string[];
-  /** turni che cambiano tipologia o esito della verifica normativa */
-  verifica: { codice: string; tipoPrima: string | null; tipoDopo: string | null; passaPrima: boolean | null; passaDopo: boolean | null; violazioni: string[] }[];
+  /** turni con le corse di prima ma nastro, lavoro, tipologia o esito diversi dalla verifica del motore di oggi */
+  riallineati: string[];
+  /** turni che cambiano tipologia, esito della verifica, nastro o lavoro */
+  verifica: {
+    codice: string; tipoPrima: string | null; tipoDopo: string | null; passaPrima: boolean | null; passaDopo: boolean | null;
+    nastroPrima: number | null; nastroDopo: number | null; lavoroPrima: number | null; lavoroDopo: number | null;
+    violazioni: string[];
+  }[];
 }
+
+/** Il turno salvato dice qualcosa di diverso dalla verifica del motore di oggi? */
+export function diversoDallaVerifica(x: any, rr: any): boolean {
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  if (typeof rr?.type === "string" && rr.type !== x?.type) return true;
+  if (n(rr?.nastroMin) != null && n(rr.nastroMin) !== n(x?.nastroMin)) return true;
+  if (n(rr?.workMin) != null && n(rr.workMin) !== n(x?.workMin)) return true;
+  if (n(rr?.interruptionMin) != null && n(rr.interruptionMin) !== (n(x?.interruptionMin) ?? 0)) return true;
+  if (rr?.bdsValidation && x?.bdsValidation && !!rr.bdsValidation.valid !== !!x.bdsValidation.valid) return true;
+  return false;
+}
+
+const durataTesto = (m: unknown) => (typeof m === "number" && Number.isFinite(m) ? `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, "0")}` : "–");
 
 export interface ScenarioOrari {
   id: string;
@@ -92,7 +111,9 @@ export type EsitoRichiesta =
 
 const NOTA = "stesse vetture, stessi turni, stesse corse: cambiano gli orari e i capolinea delle corse e quel che vi è " +
   "agganciato (fuorilinea, cambi in linea, auto aziendale); nastro, lavoro e verifica normativa sono rifatti con le " +
-  "regole del motore; costi e punteggi restano quelli salvati; la relazione prende gli orari nuovi quando si rigenera";
+  "regole del motore su tutti i turni guida, anche su quelli con le corse di prima (riallineati); i cambi di vettura " +
+  "con la presa prima del rilascio si rimettono in ordine; costi e punteggi restano quelli salvati; la relazione " +
+  "prende gli orari nuovi quando si rigenera";
 
 export function leggiRichiesta(body: unknown): { ok: true; applica: boolean; scenarioIds: string[] | null } | { ok: false; errore: string } {
   const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
@@ -230,13 +251,12 @@ export async function orariNeiTurni(
       const em = aggiornaTurniMacchina(s.result, corse);
       const eg = figli.map(d => ({ d, e: aggiornaTurniGuida(d.result, corse, punti) }));
       sparite += em.corseSparite.length;
-      const tocca = em.turniToccati.length > 0 || eg.some(x => x.e.turniToccati.length > 0 || x.e.corseAggiornate > 0) || em.corseAggiornate > 0;
-      if (!tocca) { giaAllineati.push(nome); continue; }
-      if (s.superato) { fermi.push({ id: String(s.id), nome, motivo: "versione superata: si lavora sulla più recente", dettagli: [] }); continue; }
-      if (s.op || figli.some(d => d.op)) { fermi.push({ id: String(s.id), nome, motivo: "in esercizio: non si modifica, rifallo o togli prima lo stato operativo", dettagli: [] }); continue; }
-      const usiTm = await usiNelRoster({ spsId: String(s.id) }, ex);
-      if (usiTm.assegnazioni + usiTm.giorniPubblicati > 0) {
-        fermi.push({ id: String(s.id), nome, motivo: "usato nel roster: gli orari dei giorni assegnati o pubblicati non si riscrivono", dettagli: [] });
+      const orariCambiati = em.turniToccati.length > 0 || eg.some(x => x.e.turniToccati.length > 0 || x.e.corseAggiornate > 0) || em.corseAggiornate > 0;
+      if (s.superato || s.op || figli.some(d => d.op)) {
+        // si guardano soltanto: niente verifica da riallineare
+        if (!orariCambiati) { giaAllineati.push(nome); continue; }
+        fermi.push({ id: String(s.id), nome, dettagli: [],
+          motivo: s.superato ? "versione superata: si lavora sulla più recente" : "in esercizio: non si modifica, rifallo o togli prima lo stato operativo" });
         continue;
       }
       const conflitti = [...em.conflitti, ...eg.flatMap(x => x.e.conflitti)];
@@ -245,44 +265,78 @@ export async function orariNeiTurni(
         continue;
       }
 
+      // i turni guida: i cambi di vettura messi in ordine e la verifica del
+      // motore su TUTTI i turni, non solo su quelli con le corse cambiate. Un
+      // turno salvato con nastro, lavoro, tipologia o esito diversi da quelli
+      // del motore di oggi si riallinea anche se le sue corse sono le stesse.
       const turniGuida: TurnoGuidaAggiornato[] = [];
       const scritture: { id: string; valore: any }[] = [];
+      const esempiVerifica: string[] = [];
       for (const { d, e } of eg) {
         const valore = e.valore;
-        const toccati = new Set(e.turniToccati);
+        const daOrari = new Set(e.turniToccati);
+        const toccati = new Set(daOrari);
+        for (const c of sistemaCambi(valore)) toccati.add(c);
         const dShifts: any[] = Array.isArray(valore?.driverShifts) ? valore.driverShifts : [];
-        const daVerificare = dShifts.filter(x => toccati.has(String(x?.driverId)));
-        const prima = new Map(daVerificare.map(x => [String(x.driverId), { tipo: x.type ?? null, passa: x.bdsValidation ? !!x.bdsValidation.valid : null }]));
         const config = crewConfigDelDss(d.config) ?? crewConfigDelDss(s.config) ?? {};
-        const esiti = await verifica(daVerificare, config);
+        const esiti = dShifts.length ? await verifica(dShifts, config) : {};
         const cambiVerifica: TurnoGuidaAggiornato["verifica"] = [];
-        for (const x of daVerificare) {
-          const rr = esiti[String(x.driverId)];
+        const riallineati: string[] = [];
+        for (const x of dShifts) {
+          const cod = String(x?.driverId);
+          const rr = esiti[cod];
           if (!rr || rr.error) {
-            throw new Rifiuto({ ok: false, stato: 422, errore: `turno ${x.driverId}: la verifica normativa non risponde (${rr?.error ?? "nessun esito"}), non è cambiato niente` });
+            if (toccati.has(cod)) {
+              throw new Rifiuto({ ok: false, stato: 422, errore: `turno ${x.driverId}: la verifica normativa non risponde (${rr?.error ?? "nessun esito"}), non è cambiato niente` });
+            }
+            continue;   // corse uguali e verifica muta: resta com'era
           }
+          const prima = {
+            tipo: x.type ?? null, passa: x.bdsValidation ? !!x.bdsValidation.valid : null,
+            nastro: typeof x.nastroMin === "number" ? x.nastroMin : null, lavoro: typeof x.workMin === "number" ? x.workMin : null,
+          };
+          const diverso = diversoDallaVerifica(x, rr);
+          if (!toccati.has(cod) && !diverso) continue;
+          if (diverso && !daOrari.has(cod)) riallineati.push(cod);
+          toccati.add(cod);
           applicaVerifica(x, rr);
-          const p = prima.get(String(x.driverId));
           const passa = x.bdsValidation ? !!x.bdsValidation.valid : null;
           // un turno salvato senza esito della verifica non «cambia esito»: lo riceve
-          if (p && (p.tipo !== x.type || (p.passa !== null && p.passa !== passa))) {
-            cambiVerifica.push({ codice: String(x.driverId), tipoPrima: p.tipo, tipoDopo: x.type ?? null, passaPrima: p.passa, passaDopo: passa,
+          if (prima.tipo !== x.type || (prima.passa !== null && prima.passa !== passa)
+              || prima.nastro !== x.nastroMin || prima.lavoro !== x.workMin) {
+            cambiVerifica.push({ codice: cod, tipoPrima: prima.tipo, tipoDopo: x.type ?? null, passaPrima: prima.passa, passaDopo: passa,
+              nastroPrima: prima.nastro, nastroDopo: x.nastroMin ?? null, lavoroPrima: prima.lavoro, lavoroDopo: x.workMin ?? null,
               violazioni: (x.bdsValidation?.violations ?? []).map((v: any) => typeof v === "string" ? v : String(v?.message ?? v?.rule ?? JSON.stringify(v))).slice(0, 5) });
+          }
+          if (riallineati.includes(cod) && esempiVerifica.length < 6) {
+            esempiVerifica.push(`turno ${cod}: corse uguali, nastro ${durataTesto(prima.nastro)} → ${durataTesto(x.nastroMin)}, `
+              + `lavoro ${durataTesto(prima.lavoro)} → ${durataTesto(x.workMin)} (verifica del motore di oggi)`);
           }
         }
         ricalcolaRiepilogo(valore);
         if (e.corseAggiornate > 0 || toccati.size > 0) {
-          turniGuida.push({ id: String(d.id), nome: String(d.name ?? d.id), corse: e.corseAggiornate, turni: [...toccati].sort(), verifica: cambiVerifica });
+          turniGuida.push({ id: String(d.id), nome: String(d.name ?? d.id), corse: e.corseAggiornate, turni: [...toccati].sort(),
+            riallineati: riallineati.sort(), verifica: cambiVerifica });
           scritture.push({ id: String(d.id), valore });
         }
       }
+      if (!orariCambiati && !scritture.length) { giaAllineati.push(nome); continue; }
+
+      const usiTm = await usiNelRoster({ spsId: String(s.id) }, ex);
+      if (usiTm.assegnazioni + usiTm.giorniPubblicati > 0) {
+        fermi.push({ id: String(s.id), nome, motivo: "usato nel roster: gli orari dei giorni assegnati o pubblicati non si riscrivono", dettagli: [] });
+        continue;
+      }
       aggiornati.push({
         id: String(s.id), nome, progetto: nomeProgetto.get(String(s.progetto)) ?? "",
-        corse: em.corseAggiornate, vetture: em.turniToccati, esempi: [...em.esempi, ...eg.flatMap(x => x.e.esempi)].slice(0, 8),
+        corse: em.corseAggiornate, vetture: em.turniToccati,
+        esempi: [...em.esempi, ...eg.flatMap(x => x.e.esempi), ...esempiVerifica].slice(0, 10),
         turniGuida,
       });
       if (scrivi) {
-        await ex.execute(sql`UPDATE service_program_scenarios SET result = ${JSON.stringify(em.valore)}::jsonb WHERE id = ${s.id}::uuid`);
+        if (orariCambiati) {
+          await ex.execute(sql`UPDATE service_program_scenarios SET result = ${JSON.stringify(em.valore)}::jsonb WHERE id = ${s.id}::uuid`);
+        }
         for (const w of scritture) {
           await ex.execute(sql`UPDATE driver_shift_scenarios SET result = ${JSON.stringify(w.valore)}::jsonb WHERE id = ${w.id}::uuid`);
         }

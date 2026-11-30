@@ -106,7 +106,9 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("gli orari di oggi nei turni sal
     expect(e.applicato).toBe(false);
     expect(e.esaminati).toEqual({ turniMacchina: 2, turniGuida: 1 });
     expect(e.aggiornati).toEqual([expect.objectContaining({ id: TM, corse: 2, vetture: ["V1"] })]);
-    expect(e.aggiornati[0].turniGuida).toEqual([expect.objectContaining({ id: TG, corse: 2, turni: ["G1"], verifica: [] })]);
+    // la verifica (finta) dice 1h24 di nastro e lavoro: il turno salvato ne aveva 1h30
+    expect(e.aggiornati[0].turniGuida).toEqual([expect.objectContaining({ id: TG, corse: 2, turni: ["G1"], riallineati: [],
+      verifica: [expect.objectContaining({ codice: "G1", tipoPrima: "intero", tipoDopo: "intero", nastroPrima: 90, nastroDopo: 84, lavoroPrima: 90, lavoroDopo: 84 })] })]);
     expect(e.fermi).toEqual([expect.objectContaining({ id: TM_OP, motivo: expect.stringContaining("in esercizio") })]);
     expect((await leggi("service_program_scenarios", TM)).shifts[0].trips[2].arrivalTime).toBe("08:54:57");
   });
@@ -130,6 +132,36 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("gli orari di oggi nei turni sal
     if (!ancora.ok) throw new Error(ancora.errore);
     expect(ancora.aggiornati).toEqual([]);
     expect(ancora.giaAllineati).toContain("festivo 337");
+  });
+
+  it("corse uguali, ma lavoro diverso dal motore e una presa prima del rilascio: si riallinea il turno guida, non il turni macchina", async () => {
+    const tg = await leggi("driver_shift_scenarios", TG);
+    tg.driverShifts[0].workMin = 70;
+    tg.driverShifts[0].handovers = [{ vehicleId: "V1", atMin: 527, atTime: "08:47", takenMin: 526, takenTime: "08:46", unattendedMin: 0,
+      atStop: "NODO NUOVO", role: "outgoing", otherDriver: "G2", kind: "inline", description: "x", detail: "x",
+      label: "08:47 · In NODO NUOVO lascia la vettura V1 al turno G2" }];
+    tg.driverShifts[0].vehicleHandoverLabels = ["08:47 · In NODO NUOVO lascia la vettura V1 al turno G2"];
+    await db.execute(sql`UPDATE driver_shift_scenarios SET result = ${JSON.stringify(tg)}::jsonb WHERE id = ${TG}::uuid`);
+    const tmPrima = JSON.stringify(await leggi("service_program_scenarios", TM));
+
+    const e = await orariNeiTurni(P, {}, sempre, verificaFinta);
+    if (!e.ok) throw new Error(e.errore);
+    expect(e.aggiornati).toEqual([expect.objectContaining({ id: TM, corse: 0 })]);
+    expect(e.aggiornati[0].turniGuida).toEqual([expect.objectContaining({ id: TG, corse: 0, turni: ["G1"], riallineati: ["G1"] })]);
+    expect(e.aggiornati[0].turniGuida[0].verifica).toEqual([expect.objectContaining({ codice: "G1", lavoroPrima: 70, lavoroDopo: 84 })]);
+    expect(e.aggiornati[0].esempi.some(x => x.includes("turno G1: corse uguali") && x.includes("lavoro 1:10 → 1:24"))).toBe(true);
+
+    const a = await orariNeiTurni(P, { applica: true }, sempre, verificaFinta);
+    if (!a.ok) throw new Error(a.errore);
+    const g1 = (await leggi("driver_shift_scenarios", TG)).driverShifts[0];
+    expect(g1.workMin).toBe(84);
+    expect(g1.handovers[0]).toMatchObject({ atMin: 527, takenMin: 527, takenTime: "08:47", unattendedMin: 0 });
+    expect(g1.vehicleHandoverLabels).toEqual([g1.handovers[0].label]);
+    // il turni macchina non si riscrive: le corse sono le stesse
+    expect(JSON.stringify(await leggi("service_program_scenarios", TM))).toBe(tmPrima);
+    const ancora = await orariNeiTurni(P, {}, sempre, verificaFinta);
+    if (!ancora.ok) throw new Error(ancora.errore);
+    expect(ancora.aggiornati).toEqual([]);
   });
 
   it("un turni macchina in cui la vettura non ce la fa più non si aggiorna", async () => {

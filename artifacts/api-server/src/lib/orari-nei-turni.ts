@@ -302,6 +302,49 @@ export function aggiornaTurniMacchina(result: unknown, corse: Map<string, CorsaO
 
 interface CorsaSuVettura extends Spostamento { vettura: string }
 
+/**
+ * Chi prende la vettura non la prende prima che arrivi. Quando la presa era
+ * all'arrivo (stesso minuto del rilascio) e l'arrivo slitta in avanti, la
+ * presa va con lui: 13:54 → 13:55 per tutti e due, non «lascia alle 13:55,
+ * prende alle 13:54».
+ */
+function presaDopoIlRilascio(h: any): boolean {
+  if (!num(h?.atMin) || !num(h?.takenMin) || h.takenMin >= h.atMin) return false;
+  h.takenMin = h.atMin;
+  if (typeof h.takenTime === "string") h.takenTime = oraCome(h.takenTime, h.takenMin);
+  return true;
+}
+
+/**
+ * I passaggi di vettura già salvati con la presa prima del rilascio (nati
+ * da un aggiornamento precedente): li rimette in ordine, con le frasi, anche
+ * se oggi nessuna corsa cambia. Ritorna i turni toccati.
+ */
+export function sistemaCambi(result: unknown): string[] {
+  const valore: any = result;
+  const toccati = new Set<string>();
+  for (const sh of (Array.isArray(valore?.driverShifts) ? valore.driverShifts : [])) {
+    const hs: any[] = Array.isArray(sh?.handovers) ? sh.handovers : [];
+    let cambio = false;
+    for (const h of hs) {
+      if (!h || typeof h !== "object" || !presaDopoIlRilascio(h)) continue;
+      if (num(h.unattendedMin)) h.unattendedMin = Math.max(0, h.takenMin - h.atMin);
+      if ("label" in h || "description" in h) Object.assign(h, testiDelCambio(h));
+      cambio = true;
+    }
+    if (cambio) {
+      toccati.add(String(sh?.driverId ?? "?"));
+      if (Array.isArray(sh.vehicleHandoverLabels) && sh.vehicleHandoverLabels.length === hs.length) {
+        sh.vehicleHandoverLabels = hs.map(h => h.label);
+      }
+    }
+  }
+  for (const h of (Array.isArray(valore?.handovers) ? valore.handovers : [])) {
+    if (h && typeof h === "object" && presaDopoIlRilascio(h) && num(h.unattendedMin)) h.unattendedMin = Math.max(0, h.takenMin - h.atMin);
+  }
+  return [...toccati].sort();
+}
+
 /** Le frasi di un cambio in linea viste dal turno (handover_texts del motore). */
 export function testiDelCambio(h: any): { description: string; detail: string; label: string } {
   const isOut = h.role !== "incoming";
@@ -470,6 +513,7 @@ export function aggiornaTurniGuida(result: unknown, corse: Map<string, CorsaOggi
     if (!dL && !dP && !nodoCambiato) return false;
     spostaCampo(h, "atMin", "atTime", dL);
     spostaCampo(h, "takenMin", "takenTime", dP);
+    presaDopoIlRilascio(h);
     if (num(h.unattendedMin) && num(h.atMin) && num(h.takenMin)) h.unattendedMin = Math.max(0, h.takenMin - h.atMin);
     if (nodoCambiato && punti.length) {
       const p = puntoDellaFermata(h.atStop, punti);

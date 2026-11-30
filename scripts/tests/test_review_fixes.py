@@ -95,3 +95,29 @@ def test_crew_tools_honours_engine_bounds():
         assert "error" not in r, r
         assert r["nastroMin"] == d["nastroMin"], (d["driverId"], r["nastroMin"], d["nastroMin"])
         assert r["preTurnoMin"] == d["preTurnoMin"] and r["transferMin"] == d["transferMin"] and r["transferBackMin"] == d["transferBackMin"]
+
+
+def test_crew_tools_intero_composto_lavoro_uguale_al_nastro():
+    """La verifica rifà l'intero composto come il motore: lo stacco sotto
+    l'interruzione minima del semiunico è attesa retribuita, lavoro = nastro.
+    Prima la verifica lo toglieva dal lavoro (lavoro più corto del nastro)."""
+    _, clusters, bds = crew_tools._setup({"clusters": [{"id": c.id, "name": c.name, "keywords": c.keywords,
+                                                       "stopNames": c.stop_names,
+                                                       "transferFromDepotMin": c.transfer_from_depot_min} for c in CLUSTERS]})
+    trips = [_trip("U3", 0, 420, 450, "Piazza Cavour", "Tavernelle"), _trip("U3", 1, 455, 485, "Tavernelle", "Piazza Cavour")]
+    trips2 = [_trip("U4", 0, 525, 555, "Piazza Cavour", "Tavernelle"), _trip("U4", 1, 560, 590, "Tavernelle", "Piazza Cavour")]
+    b1 = v4.parse_vehicle_blocks([{"vehicleId": "U3", "vehicleType": "12m", "category": "urbano", "trips": trips}], clusters)[0]
+    b2 = v4.parse_vehicle_blocks([{"vehicleId": "U4", "vehicleType": "12m", "category": "urbano", "trips": trips2}], clusters)[0]
+    s1 = v4._make_segment("U3", "12m", b1.trips, "full", None, clusters)
+    s2 = v4._make_segment("U4", "12m", b2.trips, "full", None, clusters)
+    assert 0 < s2.start_min - s1.end_min < SHIFT_RULES["semiunico"]["intMin"]
+    d = crew_tools.duty_from_segments("A1", [s1, s2], bds, clusters)
+    atteso = v4.pair_nastro_work(s1, s2, bds, clusters, "intero")
+    assert d.duty_type == "intero" and (d.nastro_min, d.work_min) == atteso and d.work_min == d.nastro_min
+    # con uno stacco da semiunico il lavoro resta senza lo stacco
+    trips3 = [_trip("U4", 0, 600, 630, "Piazza Cavour", "Tavernelle"), _trip("U4", 1, 635, 665, "Tavernelle", "Piazza Cavour")]
+    b3 = v4.parse_vehicle_blocks([{"vehicleId": "U4", "vehicleType": "12m", "category": "urbano", "trips": trips3}], clusters)[0]
+    s3 = v4._make_segment("U4", "12m", b3.trips, "full", None, clusters)
+    assert s3.start_min - s1.end_min >= SHIFT_RULES["semiunico"]["intMin"]
+    d2 = crew_tools.duty_from_segments("A2", [s1, s3], bds, clusters)
+    assert d2.work_min < d2.nastro_min
