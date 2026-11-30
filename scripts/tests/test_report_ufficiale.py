@@ -45,8 +45,9 @@ def test_il_titolo_e_il_nome_dello_scenario_e_ci_sono_i_due_marchi():
     assert 'class="m-cerbero"' in html and 'src="data:image/png;base64,' in html and "Scheduling Engine" in html
     # <sf/>: parentesi nell'arancio del marchio
     assert '<span class="sf-k">&lt;</span>sf<span class="sf-k">/&gt;</span>' in html and "samuelefelici.com" in html
-    # la filigrana geometrica, fitta e leggera, su tutte le pagine
-    assert "body.uff::before" in html and "data:image/svg+xml;base64," in html
+    # la filigrana geometrica, fitta e leggera, su tutte le pagine: un'immagine
+    # fissa e non uno sfondo, cosi' esce in stampa anche senza «grafica di sfondo»
+    assert '<img class="filigrana" src="data:image/svg+xml;base64,' in html and "body.uff::before" not in html
 
 
 def test_i_capitoli_seguono_l_ordine_del_ragionamento():
@@ -124,3 +125,18 @@ def test_i_colori_chiari_si_scuriscono_per_punti_e_tratti():
 def test_la_sintesi_elenca_i_capitoli_nuovi():
     s = rb.summary_of(_dossier())
     assert s["sections"][0] == "Cruscotto" and "7. Cambi in linea" in s["sections"]
+
+
+def test_la_testatina_di_stampa_non_esce_dalla_stringa_css():
+    """Il nome dello scenario va nella testatina delle pagine stampate, dentro una
+    stringa CSS: virgolette, barre e «</style>» non devono chiuderla."""
+    assert ru._stringa_css('a "b" \\ c') == 'a \\"b\\" \\\\ c'
+    assert ru._stringa_css("x</style><script>") == "x\\3C /style\\3E \\3C script\\3E "
+    assert ru._stringa_css("riga\nnuova") == "riga\\A nuova"
+    d = _con_linee(_dossier())
+    d["meta"]["scenarioName"] = 'Prova "x" </style><script>alert(1)</script>'
+    html = rb.build(d)
+    stile = html[html.index("<style>"):html.index("</style>") + 8]
+    assert "<script" not in stile and "alert(1)" in stile, "il nome resta nel CSS, neutralizzato"
+    assert "<script>alert(1)" not in html
+    assert '@top-left { content: "Prova \\"x\\" \\3C /style\\3E ' in stile

@@ -219,7 +219,11 @@ def gruppo(titolo: str, tema: str, tessere: list[str]) -> str:
 
 
 def riquadri(tessere: list[str], tema: str) -> str:
-    return f'<div class="riquadri" style="--tema:{TEMA[tema]}">{"".join(tessere)}</div>'
+    """Una fila di tessere. La griglia sta dentro un blocco normale che non si
+    spezza: WebKit e Chromium non rispettano sempre break-inside sugli elementi
+    di una griglia, e in stampa l'etichetta restava su una pagina e il valore
+    sulla successiva. Un blocco intero, invece, va avanti tutto insieme."""
+    return f'<div class="intero"><div class="riquadri" style="--tema:{TEMA[tema]}">{"".join(tessere)}</div></div>'
 
 
 def nota(testo: str) -> str:
@@ -311,14 +315,14 @@ def render_cruscotto(d: dict, N: dict) -> str:
         g_cam.append(tessera("Auto aziendali (picco)", f'{N["autoPicco"]}' + (f' / {N["autoDisponibili"]}' if N["autoDisponibili"] is not None else ""),
                              "per i cambi in linea",
                              "critico" if N["autoDisponibili"] is not None and N["autoPicco"] > N["autoDisponibili"] else None))
-    out.append('<div class="gruppi">'
+    out.append('<div class="intero gruppi">'
                + gruppo("Economia", "economia", g_eco) + gruppo("Servizio", "servizio", g_srv)
                + gruppo("Turni macchina", "vetture", g_vet) + gruppo("Turni guida", "guida", g_gui)
                + gruppo("Qualità e carico", "qualita", g_qua) + gruppo("Cambi", "cambi", g_cam) + "</div>")
     # ── due grafici
     out.append('<div class="due">')
     out.append(rg.giornata(N["ore"], N["corseOra"], N["vettureOra"], N["conducentiOra"], "La giornata",
-                           sottotitolo="Corse in partenza ogni ora, vetture in linea e conducenti in servizio.",
+                           sottotitolo="Corse in partenza ogni ora, vetture in linea e conducenti in servizio.", height=170,
                            colori={"corse": "#cbd5e1", "vetture": TEMA["vetture"], "conducenti": TEMA["guida"]}))
     parti_costo = [("Vetture", N["costoVetture"], TEMA["vetture"]), ("Conducenti", N["costoGuida"], TEMA["guida"])]
     blocco = rg.barra_parti(parti_costo, "Dove va il costo", sottotitolo="Costo giornaliero fra vetture e conducenti.",
@@ -873,23 +877,52 @@ def render_metodo(d: dict, N: dict) -> str:
 
 def _filigrana() -> str:
     """Una trama geometrica fitta e leggerissima: triangoli equilateri, come le
-    sfaccettature del marchio, con un punto arancio a ogni vertice."""
-    w, h = 22, 19.05
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h * 2:.2f}" viewBox="0 0 {w} {h * 2:.2f}">'
-           f'<g fill="none" stroke="#1c1712" stroke-width="0.45" stroke-opacity="0.075">'
-           f'<path d="M0 0L{w / 2} {h}L{w} 0M0 {h * 2:.2f}L{w / 2} {h}L{w} {h * 2:.2f}M0 {h}H{w}M0 0H{w}"/></g>'
-           f'<g fill="#eb5200" fill-opacity="0.14"><circle cx="0" cy="0" r="0.8"/><circle cx="{w}" cy="0" r="0.8"/>'
-           f'<circle cx="{w / 2}" cy="{h}" r="0.8"/><circle cx="0" cy="{h * 2:.2f}" r="0.8"/><circle cx="{w}" cy="{h * 2:.2f}" r="0.8"/></g></svg>')
+    sfaccettature del marchio, con un punto arancio a ogni vertice.
+
+    E' un'immagine grande quanto una pagina A4 (210 × 297, in millimetri) con la
+    trama dentro come motivo SVG, e nel documento sta in un <img> fisso: le
+    immagini si stampano sempre, gli sfondi CSS no (Safari, e Chrome senza
+    «grafica di sfondo»). In stampa un elemento fisso si ripete su ogni pagina."""
+    w, h = 6.0, 5.196
+    motivo = (f'<pattern id="t" width="{w}" height="{h * 2:.3f}" patternUnits="userSpaceOnUse">'
+              f'<g fill="none" stroke="#1c1712" stroke-width="0.11" stroke-opacity="0.11">'
+              f'<path d="M0 0L{w / 2} {h:.3f}L{w} 0M0 {h * 2:.3f}L{w / 2} {h:.3f}L{w} {h * 2:.3f}M0 {h:.3f}H{w}M0 0H{w}"/></g>'
+              f'<g fill="#eb5200" fill-opacity="0.2"><circle cx="0" cy="0" r="0.22"/><circle cx="{w}" cy="0" r="0.22"/>'
+              f'<circle cx="{w / 2}" cy="{h:.3f}" r="0.22"/><circle cx="0" cy="{h * 2:.3f}" r="0.22"/>'
+              f'<circle cx="{w}" cy="{h * 2:.3f}" r="0.22"/></g></pattern>')
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297" preserveAspectRatio="xMidYMid slice">'
+           f'<defs>{motivo}</defs><rect width="210" height="297" fill="url(#t)"/></svg>')
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode("ascii")
 
 
-def css() -> str:
+def _stringa_css(testo: str) -> str:
+    """Un testo dentro una stringa CSS (content: "…" dei margini di pagina).
+
+    Non e' l'escape dell'HTML: qui contano la barra rovesciata, le virgolette e
+    gli a capo, e il «<» va neutralizzato, perche' «</style>» dentro il CSS
+    chiuderebbe il foglio di stile e il resto diventerebbe HTML."""
+    out = []
+    for ch in str(testo or ""):
+        if ch in '\\"':
+            out.append("\\" + ch)
+        elif ch == "\n":
+            out.append("\\A ")
+        elif ord(ch) < 32 or ch in "<>&":
+            out.append(f"\\{ord(ch):X} ")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def css(testatina: str = "") -> str:
+    """Il foglio di stile. `testatina` e' il testo in alto a sinistra di ogni
+    pagina stampata (dalla seconda): titolo e data del documento."""
     t = TEMA
     return rc.CSS + f"""
 /* ── Relazione ufficiale ─────────────────────────────────────────── */
 html {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
 body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif; font-size: 13px; }}
-body.uff::before {{ content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none; background-image: url("{_filigrana()}"); }}
+.filigrana {{ position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; pointer-events: none; }}
 .uff .page {{ position: relative; z-index: 1; max-width: 1000px; padding: 28px 36px 40px; background: rgba(255,255,255,.86);
   box-shadow: 0 0 0 1px rgba(28,23,18,.06); }}
 .uff h2 {{ border-top: none; margin: 0; padding: 0; font-size: 21px; letter-spacing: -.01em; }}
@@ -899,6 +932,10 @@ body.uff::before {{ content: ""; position: fixed; inset: 0; z-index: 0; pointer-
 .uff h4 {{ font-size: 13px; margin: 14px 0 5px; }}
 .uff figure.viz {{ margin: 10px 0 12px; padding: 10px 12px 6px; background: rgba(255,255,255,.92); border-color: #e7e4de; }}
 .uff table {{ font-size: 11.5px; margin: 6px 0 10px; background: rgba(255,255,255,.92); }}
+/* l'intestazione si ripete sulle pagine di continuazione; una riga non si spezza mai */
+.uff thead {{ display: table-header-group; }}
+.uff tr {{ break-inside: avoid; page-break-inside: avoid; }}
+.intero {{ display: block; break-inside: avoid; page-break-inside: avoid; }}
 .uff th {{ background: #f1eee8; }}
 .uff th, .uff td {{ padding: 4px 7px; }}
 .uff .nota {{ font-size: 11.5px; color: #57534e; margin: 4px 0 10px; }}
@@ -918,14 +955,14 @@ body.uff::before {{ content: ""; position: fixed; inset: 0; z-index: 0; pointer-
   box-shadow: 0 0 6px rgba(235,82,0,.55); }}
 .sf-sito {{ font-size: 9px; color: #78716c; letter-spacing: .06em; margin-top: 4px; }}
 /* cruscotto */
-.cruscotto .titolo {{ margin: 16px 0 12px; }}
+.cruscotto .titolo {{ margin: 12px 0 8px; }}
 .occhiello {{ font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: {ARANCIO}; }}
 .cruscotto h1 {{ font-size: 25px; line-height: 1.15; margin: 4px 0 10px; letter-spacing: -.015em; }}
 .dati {{ display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0; }}
 .dati div {{ display: flex; gap: 6px; align-items: baseline; }}
 .dati dt {{ font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: #78716c; }}
 .dati dd {{ margin: 0; font-size: 12px; font-weight: 600; }}
-.gruppi {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 12px 0; }}
+.gruppi {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }}
 .gruppo {{ background: rgba(255,255,255,.95); border: 1px solid #e7e4de; border-top: 4px solid var(--tema); border-radius: 8px; padding: 8px 10px 6px; }}
 .g-t {{ font-size: 10px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--tema); margin-bottom: 4px; }}
 .g-c {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }}
@@ -960,6 +997,7 @@ table.linee td.lungo {{ color: #57534e; font-size: 10.5px; }}
 table.compatta td {{ font-size: 11px; }}
 /* tempi di percorrenza */
 .pannelli {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }}
+.fila-pannelli + .fila-pannelli {{ margin-top: 8px; }}
 .pannello {{ border: 1px solid #ece9e3; border-radius: 6px; padding: 4px 6px 0; background: #fff; }}
 .p-testa {{ display: flex; align-items: center; gap: 8px; font-size: 9.5px; color: #57534e; }}
 .bollino-l {{ font-weight: 800; font-size: 11px; border-radius: 5px; padding: 1px 7px; }}
@@ -973,18 +1011,40 @@ table.compatta td {{ font-size: 11px; }}
 .metodo-l li {{ margin: 3px 0; }}
 .chiusura {{ display: flex; justify-content: space-between; align-items: center; margin-top: 26px; padding-top: 10px; border-top: 1px solid #e7e4de;
   font-size: 10.5px; color: #78716c; }}
+/* La pagina stampata: testatina in alto (titolo e data), il marchio <sf/> in
+   basso a sinistra e «pagina N di M» in basso a destra, con i margin box di
+   @page. La prima pagina non li ha. Chi non li conosce (Safari) li ignora e
+   stampa la pagina senza, il resto non cambia. */
+@page {{ size: A4 portrait; margin: 15mm 11mm 15mm;
+  @top-left {{ content: "{_stringa_css(testatina)}"; font: 600 7.5pt "Inter", "Segoe UI", sans-serif; color: #78716c; }}
+  @bottom-left {{ content: "<sf/>"; font: 800 9pt ui-monospace, "SF Mono", Menlo, monospace; color: {ARANCIO}; }}
+  @bottom-right {{ content: "pagina " counter(page) " di " counter(pages); font: 600 7.5pt "Inter", "Segoe UI", sans-serif; color: #78716c; }} }}
+@page :first {{ @top-left {{ content: none; }} @bottom-left {{ content: none; }} @bottom-right {{ content: none; }} }}
 @media print {{
-  @page {{ size: A4 portrait; margin: 12mm 11mm 13mm; }}
   body.uff {{ background: #fff; font-size: 12px; }}
   .uff .page {{ max-width: none; padding: 0; box-shadow: none; background: transparent; }}
   .uff h2 {{ page-break-before: auto; }}
+  .chiusura {{ display: none; }}
+  /* ogni capitolo comincia su una pagina sua: il bianco va a fine capitolo,
+     dove si accetta, e non a meta' */
   .cruscotto {{ break-after: page; page-break-after: always; }}
-  .cap {{ margin-top: 18px; }}
+  .cap {{ break-before: page; page-break-before: always; margin-top: 0; }}
   .cap-testa {{ break-after: avoid; page-break-after: avoid; }}
   .cap-testa + * {{ break-before: avoid; page-break-before: avoid; }}
   .uff h3, .uff h4 {{ break-after: avoid; page-break-after: avoid; }}
-  .gruppo, .riquadri .t, .pannello, figure.viz, .chiave, table tr {{ break-inside: avoid; page-break-inside: avoid; }}
+  .gruppo, .pannello, figure.viz, .chiave {{ break-inside: avoid; page-break-inside: avoid; }}
   .uff figure.viz {{ border: 1px solid #ece9e3; }}
+  /* un grafico fatto di file di pannelli si divide fra una fila e l'altra,
+     ma il titolo resta attaccato alla prima fila */
+  .uff figure.viz.divisibile {{ break-inside: auto; page-break-inside: auto; }}
+  .uff figure.viz.divisibile figcaption {{ break-after: avoid; page-break-after: avoid; }}
+  /* il cruscotto sta in una pagina sola, indice compreso */
+  .cruscotto .titolo {{ margin: 8px 0 6px; }}
+  .cruscotto .due figure.viz {{ margin: 0 0 4px; }}
+  .cruscotto .chiave {{ margin: 6px 0; padding: 6px 10px; }}
+  .cruscotto .chiave li {{ margin: 2px 0; font-size: 11.5px; line-height: 1.35; }}
+  .indice {{ display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 2px 10px;
+    font-size: 9.5px; margin-top: 4px; padding-top: 4px; }}
 }}
 """
 
@@ -1002,8 +1062,11 @@ def build(d: dict) -> str:
     if m.get("allegati"):
         parti.append(rb._capitolo(rb.render_appendix, d, "allegati"))
     gen = m.get("generatedAt") or _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    testatina = f'{titolo} · {rb._data_it(m.get("serviceDate"))}' if m.get("serviceDate") else titolo
     chiusura = (f'<footer class="chiusura"><span>{esc(titolo)} · relazione generata da Cerbero Scheduling Engine il {esc(gen)}</span>'
                 f'<span class="sf" style="font-size:13px"><span class="sf-k">&lt;</span>sf<span class="sf-k">/&gt;</span></span></footer>')
     return (f'<!doctype html><html lang="it"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(titolo)}</title>'
-            f'<style>{css()}</style></head><body class="uff"><div class="page">{"".join(parti)}{chiusura}</div></body></html>')
+            f'<style>{css(testatina)}</style></head><body class="uff">'
+            f'<img class="filigrana" src="{_filigrana()}" alt="" aria-hidden="true">'
+            f'<div class="page">{"".join(parti)}{chiusura}</div></body></html>')

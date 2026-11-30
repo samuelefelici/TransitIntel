@@ -187,7 +187,12 @@ def percorrenze_per_linea(pannelli: Sequence[dict], titolo: str, sottotitolo: st
         return ""
     tab = rc._table(["Linea", "Verso", "Corse", "Più breve", "Mediana", "Più lunga"], righe_tab,
                     caption="Durate delle corse per linea e verso", numeric_from=2)
-    return rc.figure(titolo, f'<div class="pannelli">{"".join(celle)}</div>', subtitle=sottotitolo, table=tab, note=nota)
+    # in file da tre, ognuna un blocco che non si spezza: in stampa il grafico
+    # va a pagina nuova fra una fila e l'altra, e non lascia mezza pagina
+    # bianca per non dividersi (una griglia sola non si divide bene)
+    file = "".join(f'<div class="intero fila-pannelli"><div class="pannelli">{"".join(celle[i:i + 3])}</div></div>'
+                   for i in range(0, len(celle), 3))
+    return rc.figure(titolo, file, subtitle=sottotitolo, table=tab, note=nota, classe="divisibile")
 
 
 # ── La giornata in un colpo d'occhio: corse per ora (colonne), vetture e conducenti (linee) ──
