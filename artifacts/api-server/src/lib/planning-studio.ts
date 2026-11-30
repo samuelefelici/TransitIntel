@@ -32,6 +32,7 @@ import { richiedeDiritto } from "./auth";
 import { realignStopTimes, type SeqStop, type StopTimeRow } from "./variant-stop-times-sync";
 import { normalizzaWaypoints } from "./waypoints-tracciato";
 import { ricalcaTratto, elencaRicalchi, coordinateValide, verificaTracciato, type TracciatoCandidato } from "./ricalca-tratto";
+import { ancoraAllAsse, trattePerTappe, type LngLat } from "./asse-fermate";
 import { erroreLeggibile } from "../middlewares/errori-interni";
 import {
   verificaAllineamento, raggioValido, senzaToken, vettore, MAX_FERMATE, SPOSTAMENTO_MAX_M,
@@ -2356,6 +2357,81 @@ const puntoValido = (p: any): [number, number] | null => {
   const lng = Number(p?.[0]), lat = Number(p?.[1]);
   return Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lng) <= 180 && Math.abs(lat) <= 90 ? [lng, lat] : null;
 };
+
+/** Un percorso OSRM a tappe, diviso nelle sue tratte (una per coppia di tappe
+ *  consecutive), a blocchi da 25 coordinate. null se il router non risponde. */
+async function tratteOSRM(coords: LngLat[]): Promise<LngLat[][] | null> {
+  const CHUNK = 25;
+  const out: LngLat[][] = [];
+  for (let start = 0; start < coords.length - 1; start += CHUNK - 1) {
+    const part = coords.slice(start, Math.min(start + CHUNK, coords.length));
+    if (part.length < 2) break;
+    const coordStr = part.map(c => `${roundCoord(c[0])},${roundCoord(c[1])}`).join(";");
+    try {
+      const r = await fetch(`${OSRM_BASE}/route/v1/driving/${coordStr}?overview=full&geometries=geojson`,
+        { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) return null;
+      const j: any = await r.json();
+      const geom: LngLat[] = j?.routes?.[0]?.geometry?.coordinates ?? [];
+      const tappe: LngLat[] = Array.isArray(j?.waypoints) ? j.waypoints.map((w: any) => w?.location) : [];
+      if (geom.length < 2 || tappe.length !== part.length || tappe.some(t => !Array.isArray(t))) return null;
+      out.push(...trattePerTappe(geom, tappe));
+    } catch (e: any) {
+      console.warn("[osrm-asse] fetch failed:", e?.message || e);
+      return null;
+    }
+  }
+  return out.length === coords.length - 1 ? out : null;
+}
+
+/** POST /planning-studio/route-snap/asse-fermate
+ *  body: { points: [[lng,lat], …], fermate: boolean[], raggioM?: number }
+ *  Porta il punto d'aggancio delle fermate intermedie indicate in `fermate`
+ *  sulla strada che la linea fa comunque fra il punto prima e quello dopo (vedi
+ *  asse-fermate.ts): una fermata un po' fuori asse non trascina più il percorso
+ *  dentro una traversa o uno spiazzo. Le fermate più lontane di `raggioM` dalla
+ *  strada (default 30 m, come la verifica del tracciato; massimo 80) restano dove sono. Non scrive niente. */
+router.post("/planning-studio/route-snap/asse-fermate", async (req, res): Promise<void> => {
+  const b = req.body || {};
+  const pts: any[] = Array.isArray(b.points) ? b.points : [];
+  if (pts.length < 2 || pts.length > 600) { res.status(400).json({ error: "points: da 2 a 600 coppie [lng,lat]" }); return; }
+  const punti: LngLat[] = pts.map((p: any) => [Number(p?.[0]), Number(p?.[1])] as LngLat);
+  if (punti.some(c => !Number.isFinite(c[0]) || !Number.isFinite(c[1]) || Math.abs(c[0]) > 180 || Math.abs(c[1]) > 90)) {
+    res.status(400).json({ error: "coordinate non valide" }); return;
+  }
+  const fermate: boolean[] = Array.isArray(b.fermate) && b.fermate.length === punti.length
+    ? b.fermate.map((x: unknown) => x === true) : [];
+  if (fermate.length !== punti.length) { res.status(400).json({ error: "fermate: un vero/falso per ogni punto" }); return; }
+  const raggioM = Number.isFinite(Number(b.raggioM)) ? Math.max(5, Math.min(80, Number(b.raggioM))) : 30;
+  const interne = fermate.map((f, k) => f && k > 0 && k < punti.length - 1 ? k : -1).filter(k => k >= 0);
+  if (interne.length === 0) { res.json({ points: punti, spostate: [], lontane: [] }); return; }
+
+  // La strada passante di ogni fermata: poche fermate → un percorso a due
+  // punti per ciascuna (in cache); tante → due percorsi a tappe alterne (pari e
+  // dispari), dove la tratta k-1 → k+1 salta proprio la fermata k.
+  const passanti = new Map<number, LngLat[]>();
+  if (interne.length <= 6) {
+    await Promise.all(interne.map(async k => {
+      const seg = await snapSegment("driving", punti[k - 1], punti[k + 1]);
+      const cs: LngLat[] = (seg?.geometry?.coordinates ?? []) as LngLat[];
+      if (cs.length >= 2) passanti.set(k, cs);
+    }));
+  } else {
+    for (const parita of [0, 1]) {
+      if (!interne.some(k => (k - 1) % 2 === parita)) continue;
+      const idx = punti.map((_, i) => i).filter(i => i % 2 === parita);
+      if (idx.length < 2) continue;
+      const tratte = await tratteOSRM(idx.map(i => punti[i]));
+      if (!tratte) continue;
+      for (let q = 0; q < idx.length - 1; q++) {
+        const k = idx[q] + 1;
+        if (idx[q + 1] === k + 1 && fermate[k]) passanti.set(k, tratte[q]);
+      }
+    }
+  }
+  const esito = ancoraAllAsse(punti, fermate, k => passanti.get(k) ?? null, raggioM);
+  res.json({ points: esito.punti, spostate: esito.spostate, lontane: esito.lontane });
+});
 
 /** POST /planning-studio/route-snap/ricalchi
  *  body: { projectId: uuid, da: [lng,lat], a: [lng,lat], escludiVariante?: uuid }
