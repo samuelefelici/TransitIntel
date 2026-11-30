@@ -525,7 +525,11 @@ const CSS = `
   @media print {
     body { background: #fff; padding: 0; }
     .no-print { display: none !important; }
-    .foglio-card { box-shadow: none; margin: 0; border-radius: 0; break-after: page; page-break-after: always; }
+    /* in stampa la scheda è alta quanto il suo contenuto (già adattato all'A4):
+       con l'altezza minima di 297mm, al primo millimetro di margine del browser
+       (intestazioni e piè di pagina) la scheda sforava e dopo ogni turno usciva
+       una pagina bianca */
+    .foglio-card { box-shadow: none; margin: 0; border-radius: 0; min-height: 0; break-after: page; page-break-after: always; }
     .foglio-card:last-of-type { break-after: auto; page-break-after: auto; }
   }
 `;
@@ -535,14 +539,18 @@ const CSS = `
  * grande che entra; si tiene la combinazione con l'orario più grande. */
 const FIT_SCRIPT = `
 (function () {
-  var MM = 96 / 25.4, ZOOM_MINIMO = 0.5, PASSI = 10, SICUREZZA = 1;
+  // RISERVA: il browser in stampa toglie i suoi margini e, se accese, le righe
+  // di intestazione e piè di pagina (indirizzo, data, «Pagina 1 di 65»): un
+  // foglio adattato all'A4 pieno non ci stava più. Con la riserva il contenuto
+  // entra anche così; senza margini resta un po' di bianco in fondo.
+  var MM = 96 / 25.4, ZOOM_MINIMO = 0.5, PASSI = 10, SICUREZZA = 1, RISERVA = 30 * MM;
   var DENSITA = [{ classe: '', ora: 20 }, { classe: 'd-media', ora: 18 }, { classe: 'd-compatta', ora: 16 }];
   function adatta(a) {
     var wrap = a.querySelector('.adattabile'); if (!wrap) return;
     var cs = getComputedStyle(a);
     var paginaH = 297 * MM;
     var dispW = 210 * MM - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    var dispH = paginaH - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - SICUREZZA;
+    var dispH = paginaH - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - RISERVA - SICUREZZA;
     function applica(z, classe) {
       DENSITA.forEach(function (d) { if (d.classe) a.classList.toggle(d.classe, d.classe === classe); });
       wrap.style.width = (dispW / z) + 'px'; wrap.style.zoom = String(z);

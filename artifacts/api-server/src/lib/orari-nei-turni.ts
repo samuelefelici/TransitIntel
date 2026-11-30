@@ -159,6 +159,17 @@ const cambiata = (s: Spostamento | null | undefined): boolean => !!s && (
 const nomeNuovo = (attuale: unknown, prima: string, dopo: string): unknown =>
   (typeof attuale === "string" && attuale === prima && prima !== dopo) ? dopo : attuale;
 
+/**
+ * Fra due corse un fuorilinea segue quella a cui è attaccato: il rientro parte
+ * all'arrivo della corsa prima, l'uscita arriva alla partenza della corsa
+ * dopo. Conta la distanza di prima; a pari distanza segue la corsa prima.
+ */
+function seguiLaDopo(partenza: number, arrivo: number, arrPrec: number | null, depSucc: number | null): boolean {
+  if (depSucc == null) return false;
+  if (arrPrec == null) return true;
+  return depSucc - arrivo < partenza - arrPrec;
+}
+
 /* ──────────────────────────── turni macchina ──────────────────────────── */
 
 const eCorsa = (e: any) => e && (e.type === "trip" || (!e.type && e.tripId));
@@ -191,8 +202,8 @@ export function aggiornaTurniMacchina(result: unknown, corse: Map<string, CorsaO
     const inizioPrima = num(sh.startMin) ? sh.startMin : null;
     const finePrima = num(sh.endMin) ? sh.endMin : null;
 
-    // le voci non di servizio seguono la corsa prima (quel che viene dopo
-    // l'arrivo) e quella dopo (quel che porta alla partenza)
+    // le voci non di servizio seguono la corsa a cui sono attaccate: la prima
+    // (quel che viene dopo l'arrivo) o la dopo (quel che porta alla partenza)
     voci.forEach((e, i) => {
       if (eCorsa(e)) return;
       let iPrima = -1, iDopo = -1;
@@ -209,10 +220,19 @@ export function aggiornaTurniMacchina(result: unknown, corse: Map<string, CorsaO
         spostaCampo(e, "departureMin", "departureTime", dDopo);
         spostaCampo(e, "arrivalMin", "arrivalTime", dDopo);
       } else {
-        spostaCampo(e, "departureMin", "departureTime", dPrima);
-        spostaCampo(e, "arrivalMin", "arrivalTime", dPrima);
-        // fra due corse: il vuoto non può arrivare dopo la partenza della corsa dopo
+        const prec = voci[iPrima];
         const succ = iDopo >= 0 ? voci[iDopo] : null;
+        const arrPrec = prima ? prima.arrPrima : (num(prec?.arrivalMin) ? prec.arrivalMin : null);
+        const depSucc = dopo ? dopo.depPrima : (num(succ?.departureMin) ? succ.departureMin : null);
+        const d = num(e.departureMin) && num(e.arrivalMin) && seguiLaDopo(e.departureMin, e.arrivalMin, arrPrec, depSucc) ? dDopo : dPrima;
+        spostaCampo(e, "departureMin", "departureTime", d);
+        spostaCampo(e, "arrivalMin", "arrivalTime", d);
+        // fra due corse: il vuoto non parte prima dell'arrivo della corsa prima
+        if (num(e.departureMin) && num(prec?.arrivalMin) && e.departureMin < prec.arrivalMin && num(e.arrivalMin) && e.arrivalMin >= prec.arrivalMin) {
+          e.departureMin = prec.arrivalMin;
+          if (typeof e.departureTime === "string") e.departureTime = oraCome(e.departureTime, e.departureMin);
+        }
+        // e non arriva dopo la partenza della corsa dopo
         if (succ && num(e.arrivalMin) && num(succ.departureMin) && e.arrivalMin > succ.departureMin && num(e.departureMin) && e.departureMin <= succ.departureMin) {
           e.arrivalMin = succ.departureMin;
           if (typeof e.arrivalTime === "string") e.arrivalTime = oraCome(e.arrivalTime, e.arrivalMin);
@@ -391,14 +411,21 @@ export function aggiornaTurniGuida(result: unknown, corse: Map<string, CorsaOggi
       rip.lastStop = nomeNuovo(rip.lastStop, ultima.primaA, ultima.dopoA);
       if (rip.lastStop !== aPrima && punti.length) rip.lastCluster = puntoDellaFermata(rip.lastStop, punti)?.id ?? rip.lastCluster ?? null;
 
-      // i fuorilinea della ripresa: seguono la corsa prima, o la dopo se vengono prima di tutte
+      // i fuorilinea della ripresa: seguono la corsa a cui sono attaccati
+      // (il rientro la prima, l'uscita la dopo; prima di tutte: la dopo)
       for (const dh of (Array.isArray(rip.deadheads) ? rip.deadheads : [])) {
         if (!num(dh?.departureMin) || !num(dh?.arrivalMin)) continue;
         const pr = [...sp].filter(s => s.arrPrima <= dh.departureMin).sort((a, b) => b.arrPrima - a.arrPrima)[0];
         const ds = [...sp].filter(s => s.depPrima >= dh.arrivalMin).sort((a, b) => a.depPrima - b.depPrima)[0];
-        const d = pr ? pr.arrDopo - pr.arrPrima : (ds ? ds.depDopo - ds.depPrima : 0);
+        const d = seguiLaDopo(dh.departureMin, dh.arrivalMin, pr ? pr.arrPrima : null, ds ? ds.depPrima : null)
+          ? ds!.depDopo - ds!.depPrima
+          : (pr ? pr.arrDopo - pr.arrPrima : 0);
         spostaCampo(dh, "departureMin", "departureTime", d);
         spostaCampo(dh, "arrivalMin", "arrivalTime", d);
+        if (pr && ds && dh.departureMin < pr.arrDopo && dh.arrivalMin >= pr.arrDopo) {
+          dh.departureMin = pr.arrDopo;
+          if (typeof dh.departureTime === "string") dh.departureTime = oraCome(dh.departureTime, dh.departureMin);
+        }
         if (pr && ds && dh.arrivalMin > ds.depDopo) {
           dh.arrivalMin = ds.depDopo;
           if (typeof dh.arrivalTime === "string") dh.arrivalTime = oraCome(dh.arrivalTime, dh.arrivalMin);
