@@ -524,7 +524,7 @@ NOTA_CARICO = ("Come si legge l'indice (da 0 a 100): fino a 30 punti per il lavo
                "programmati: dove una percorrenza contiene già un margine, l'autista nella realtà si ferma di più.")
 
 
-def render_carico(d: dict) -> str:
+def render_carico(d: dict, colore: str | None = None, larghezza: int | None = None) -> str:
     """Il cruscotto del carico di lavoro in apertura: a chi legge la relazione
     interessano prima di tutto i turni guida, e di un turno guida conta quanto
     pesa a chi lo guida, non solo quanto costa (carico_turni.py)."""
@@ -557,7 +557,8 @@ def render_carico(d: dict) -> str:
     ]))
     out.append(rc.histogram([k["indice"] for k in turni], "Turni per indice di carico", 0, 10, 10, unit="punti",
                             subtitle="Quanti turni per fascia di 10 punti: a sinistra i leggeri, a destra i pesanti.",
-                            label=lambda lo, hi: f"{int(lo)}–{int(hi) - 1}", marker=ct.PESANTE, marker_label="da qui pesante"))
+                            label=lambda lo, hi: f"{int(lo)}–{int(hi) - 1}", marker=ct.PESANTE, marker_label="da qui pesante",
+                            color=colore, **({"width": larghezza} if larghezza else {})))
     scelti = [k for k in turni if k["classe"] == "pesante"][:10] or turni[:3]
     out.append(f'<h4>{"I turni pesanti" if scelti[0]["classe"] == "pesante" else "I turni più carichi"}</h4>')
     out.append(table(["Turno", "Tipo", "Perché", "Indice", "Lavoro", "Guida", "Senza scendere", "Senza pausa 15′"],
@@ -1717,7 +1718,7 @@ def _minuti_da_ora(x) -> int | None:
     return None
 
 
-def render_nodi_coincidenza(esistenti: list) -> str:
+def render_nodi_coincidenza(esistenti: list, larghezza: int | None = None) -> str:
     """8.1 — CHI SI INCONTRA, E DOVE.
 
     Un elenco di relazioni riga per riga non fa vedere la struttura. Chi
@@ -1756,7 +1757,7 @@ def render_nodi_coincidenza(esistenti: list) -> str:
     if len(per_nodo) > 1:
         out.append(rc.bar_h([(n, v["incontri"]) for n, v in
                              sorted(per_nodo.items(), key=lambda kv: -kv[1]["incontri"])[:14]],
-                            "Incontri al giorno, nodo per nodo", unit="incontri"))
+                            "Incontri al giorno, nodo per nodo", unit="incontri", **({"width": larghezza} if larghezza else {})))
     return "".join(out)
 
 
@@ -1955,7 +1956,7 @@ def _etichetta_relazione(c: dict) -> str:
     return f'{c.get("node") or "?"} · {c.get("fromRoute")} → {c.get("toRoute")}'
 
 
-def render_coincidenze_quando(esistenti: list) -> str:
+def render_coincidenze_quando(esistenti: list, larghezza: int | None = None) -> str:
     """8.2 — QUANDO si può cambiare, e quando no.
 
     La domanda di un capo movimento non e' «dove si incontrano le linee» ma «a
@@ -1988,7 +1989,8 @@ def render_coincidenze_quando(esistenti: list) -> str:
         subtitle="Una riga per relazione, una colonna per ora del giorno; la casella è tanto più "
                  "scura quante sono le coincidenze. Le caselle vuote sono le ore senza cambio.",
         note=avviso + (f'Le {fmt_n(GRIGLIA_RIGHE_MAX)} relazioni con più coincidenze; '
-                       f'altre {fmt_n(tagliate)} restano nel libretto orario.' if tagliate > 0 else ""))
+                       f'altre {fmt_n(tagliate)} restano nel libretto orario.' if tagliate > 0 else ""),
+        **({"width": larghezza, "label_w": min(250, larghezza // 3)} if larghezza else {}))
     if not dis:
         return _niente_disegno("8.2 Quando si può cambiare", len(esistenti),
                                "la griglia non ha prodotto nessuna casella")

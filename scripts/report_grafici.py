@@ -11,7 +11,30 @@ import math
 from typing import Sequence
 
 import report_charts as rc
-from report_charts import AXIS, FONT, GRID, INK, INK2, MUTED, esc, fmt_n, hm
+from report_charts import AXIS, FONT, GRID, INK, INK2, MUTED, colore_tratto, contrasto_su_bianco, esc, fmt_n, hm
+
+# La scala sequenziale neutra delle mappe di calore: dal chiaro allo scuro in una
+# tinta sola (ardesia), uguale per tutte le righe. Il colore della linea sta
+# nel suo bollino, non nelle celle.
+SCALA_NEUTRA = ("#eef1f5", "#1e293b")
+
+
+def _mescola(a: str, b: str, t: float) -> str:
+    """Il colore a una frazione t (0-1) fra a e b, in RGB."""
+    ca = [int(a[k:k + 2], 16) for k in (1, 3, 5)]
+    cb = [int(b[k:k + 2], 16) for k in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ca, cb))
+
+
+def bordo_bollino(sfondo: str) -> str:
+    """Il bordo di 1 px di un bollino chiaro (giallo, celeste): sul bianco il
+    bollino col colore ufficiale non si staccherebbe dal foglio. Vuoto se il
+    colore e' gia' abbastanza scuro."""
+    try:
+        chiaro = contrasto_su_bianco(sfondo) < 3.0
+    except (ValueError, IndexError):
+        return ""
+    return colore_tratto(sfondo) if chiaro else ""
 
 
 def _ora(h: int) -> str:
@@ -46,6 +69,7 @@ def colonne_impilate(categorie: Sequence[str], serie: Sequence[tuple[str, Sequen
         cx = left + banda * i + banda / 2
         acc = 0.0
         for nome, valori, col in serie:
+            col = colore_tratto(col)
             v = float(valori[i] or 0)
             if v <= 0:
                 continue
@@ -62,7 +86,7 @@ def colonne_impilate(categorie: Sequence[str], serie: Sequence[tuple[str, Sequen
     if unita:
         out.append(f'<text x="{left}" y="{height - 3}" font-size="9.5" fill="{MUTED}" font-family=\'{FONT}\'>{esc(unita)}</text>')
     out.append("</svg>")
-    legenda = rc._legend([s[0] for s in serie], [s[2] for s in serie])
+    legenda = rc._legend([s[0] for s in serie], [colore_tratto(s[2]) for s in serie])
     tab = rc._table(["Ora"] + [s[0] for s in serie] + ["Totale"],
                     [[cat] + [fmt_n(s[1][i]) for s in serie] + [fmt_n(tot[i])] for i, cat in enumerate(categorie)],
                     caption="Dati del grafico")
@@ -72,9 +96,10 @@ def colonne_impilate(categorie: Sequence[str], serie: Sequence[tuple[str, Sequen
 # ── Mappa di calore: righe (linee) per colonne (ore) ──
 def mappa_calore(righe: Sequence[tuple[str, str]], colonne: Sequence[str], valori: Sequence[Sequence[float]],
                  titolo: str, sottotitolo: str = "", nota: str = "", width: int = 900, label_w: int = 64) -> str:
-    """righe: [(nome, colore)]; valori[r][c]. La tinta della cella e' il colore
-    della riga, tanto piu' pieno quanto piu' alto il valore rispetto al massimo
-    della tabella: si legge insieme quando e quanto."""
+    """righe: [(nome, colore)]; valori[r][c]. Le celle sono su una scala sola,
+    dal chiaro allo scuro (SCALA_NEUTRA), uguale per tutte le linee: il valore
+    si confronta fra le righe senza che un giallo sembri «meno» di un blu. La
+    linea si riconosce dal bollino a sinistra, col suo colore."""
     nr, nc = len(righe), len(colonne)
     if not nr or not nc:
         return ""
@@ -89,7 +114,9 @@ def mappa_calore(righe: Sequence[tuple[str, str]], colonne: Sequence[str], valor
     for r, (nome, col) in enumerate(righe):
         y = top + r * (cell_h + 2)
         sf, tx = _bollino(col, nome)
-        out.append(f'<rect x="2" y="{y}" width="{label_w - 10}" height="{cell_h}" rx="3" fill="{sf}"/>'
+        bordo = bordo_bollino(sf)
+        tratto_b = f' stroke="{bordo}" stroke-width="1"' if bordo else ""
+        out.append(f'<rect x="2" y="{y}" width="{label_w - 10}" height="{cell_h}" rx="3" fill="{sf}"{tratto_b}/>'
                    f'<text x="{2 + (label_w - 10) / 2:.1f}" y="{y + cell_h - 4}" font-size="9.5" font-weight="700" fill="{tx}" '
                    f'text-anchor="middle" font-family=\'{FONT}\'>{esc(nome)}</text>')
         for c in range(nc):
@@ -98,11 +125,12 @@ def mappa_calore(righe: Sequence[tuple[str, str]], colonne: Sequence[str], valor
             if v <= 0:
                 out.append(f'<rect x="{x + 0.5:.1f}" y="{y}" width="{cw - 1:.1f}" height="{cell_h}" fill="#f4f3ef"/>')
                 continue
-            op = 0.22 + 0.78 * v / vmax
-            out.append(f'<rect x="{x + 0.5:.1f}" y="{y}" width="{cw - 1:.1f}" height="{cell_h}" fill="{sf}" fill-opacity="{op:.2f}">'
+            t = 0.12 + 0.88 * v / vmax
+            cella = _mescola(SCALA_NEUTRA[0], SCALA_NEUTRA[1], t)
+            out.append(f'<rect x="{x + 0.5:.1f}" y="{y}" width="{cw - 1:.1f}" height="{cell_h}" fill="{cella}">'
                        f'<title>{esc(nome)} · {esc(colonne[c])}: {fmt_n(v)}</title></rect>')
             if cw >= 18:
-                testo = tx if op > 0.55 else INK
+                testo = "#ffffff" if contrasto_su_bianco(cella) >= 4.5 else INK
                 out.append(f'<text x="{x + cw / 2:.1f}" y="{y + cell_h - 4}" font-size="8.5" fill="{testo}" text-anchor="middle" '
                            f'font-family=\'{FONT}\'>{fmt_n(v)}</text>')
     out.append("</svg>")
@@ -111,16 +139,8 @@ def mappa_calore(righe: Sequence[tuple[str, str]], colonne: Sequence[str], valor
     return rc.figure(titolo, "".join(out), subtitle=sottotitolo, table=tab, note=nota)
 
 
-def tratto(colore: str) -> str:
-    """Il colore di una linea per punti e tratti sottili: i colori chiari
-    (giallo, celeste, grigio) su fondo bianco non si vedono, si scuriscono."""
-    import report_builder as rb
-    c = rb.colore_normalizzato(colore) or colore
-    if not (isinstance(c, str) and c.startswith("#") and len(c) == 7) or rb._luminanza(c) < 0.42:
-        return c
-    r, g, b = (int(c[i:i + 2], 16) for i in (1, 3, 5))
-    k = 0.58
-    return f"#{int(r * k):02x}{int(g * k):02x}{int(b * k):02x}"
+# il vecchio nome, per chi lo usa ancora
+tratto = colore_tratto
 
 
 def _bollino(colore: str | None, nome: str = "") -> tuple[str, str]:
@@ -131,7 +151,7 @@ def _bollino(colore: str | None, nome: str = "") -> tuple[str, str]:
 
 # ── Tempi di percorrenza per ora di partenza, una linea per riquadro ──
 def percorrenze_per_linea(pannelli: Sequence[dict], titolo: str, sottotitolo: str = "", nota: str = "",
-                          ora0: int = 5, ora1: int = 26) -> str:
+                          ora0: int = 5, ora1: int = 26, larghezza: int = 290) -> str:
     """pannelli: [{linea, colore, versi: [{nome, corse: [(partenza_min, durata_min)]}]}].
 
     Ogni riquadro e' una linea: l'asse orizzontale e' la giornata (uguale per
@@ -140,7 +160,7 @@ def percorrenze_per_linea(pannelli: Sequence[dict], titolo: str, sottotitolo: st
     punta si vede subito; una piatta dice che l'orario non segue il traffico."""
     if not pannelli:
         return ""
-    W, H = 290, 118
+    W, H = larghezza, round(larghezza * 118 / 290)
     left, right, top, bottom = 30, 8, 8, 20
     pw, ph = W - left - right, H - top - bottom
     t0, t1 = ora0 * 60, ora1 * 60
@@ -181,7 +201,9 @@ def percorrenze_per_linea(pannelli: Sequence[dict], titolo: str, sottotitolo: st
         svg.append("</svg>")
         versi = "".join(f'<span class="verso{" r" if k else ""}"><i style="border-color:{st};{"background:" + st if not k else ""}"></i>'
                            f'{esc(v["nome"])}</span>' for k, v in enumerate(p["versi"][:2]))
-        celle.append(f'<div class="pannello"><div class="p-testa"><span class="bollino-l" style="background:{sf};color:{tx}">'
+        bordo = bordo_bollino(sf)
+        celle.append(f'<div class="pannello"><div class="p-testa"><span class="bollino-l" style="background:{sf};color:{tx}'
+                     + (f';box-shadow:inset 0 0 0 1px {bordo}' if bordo else "") + '">'
                      f'{esc(p["linea"])}</span><span class="p-versi">{versi}</span></div>{"".join(svg)}</div>')
     if not celle:
         return ""

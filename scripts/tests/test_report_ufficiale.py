@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import report_builder as rb  # noqa: E402
+import report_charts as rc  # noqa: E402
 import report_grafici as rg  # noqa: E402
 import report_ufficiale as ru  # noqa: E402
 from test_report_builder import _con_cambi, _con_incasso, _dossier, _duty, _piece  # noqa: E402
@@ -59,8 +60,9 @@ def test_il_titolo_e_il_progetto_con_la_data_e_ci_sono_i_due_marchi():
     assert '@top-left { content: "Rete festiva · domenica 20 settembre 2026"' in html
     assert rb.summary_of(d)["title"] == "Rete festiva · domenica 20 settembre 2026"
     assert "relazione generata da Cerbero Scheduling Engine il 21/09/2026 17:06" in html
-    # Cerbero · Scheduling Engine, dall'immagine del repository (dentro il documento)
-    assert 'class="m-cerbero"' in html and 'src="data:image/png;base64,' in html and "Scheduling Engine" in html
+    # in copertina il marchio dell'analisi (Cerbero blu), col nome del modulo in testo vero
+    assert '<div class="marchio-c" style="--tema:#1059a2"><img src="data:image/png;base64,' in cop
+    assert '<span class="m-sotto">Transportation Management</span>' in cop
     # <sf/>: parentesi nell'arancio del marchio, a pie' di pagina e non in testata
     assert '<span class="sf-k">&lt;</span>sf<span class="sf-k">/&gt;</span>' in html and "samuelefelici.com" in html
     assert "marchio-sf" not in cop and "marchio-sf" in html[html.index('class="chiusura"'):]
@@ -96,15 +98,16 @@ def test_il_cruscotto_ha_i_numeri_che_contano_coi_colori_dei_temi():
         assert voce in cr, voce
     assert "€ 688" in cr, "costo del documento: vetture al netto delle penalità (88) + guida (600)"
     assert f'<div class="t-v" style="color:{ru.CRITICO}">−€ 602</div>' in cr, "il margine negativo in rosso"
-    for tema in ("economia", "servizio", "vetture", "guida", "qualita", "cambi"):
-        assert f'--tema:{ru.TEMA[tema]}' in cr, tema
+    # i sei gruppi hanno il colore della parte (analisi), non sei colori diversi
+    assert cr.count(f'<div class="gruppo" style="--tema:{ru.TEMA["analisi"]}">') == 6
     assert "Carico dei turni guida" in cr and "In sintesi" not in cr
 
 
 def test_linee_coi_loro_colori_e_tempi_di_percorrenza_nella_giornata():
     html = rb.build(_con_linee(_dossier()))
     cap = html[html.index('id="linee"'):html.index('id="scambi"')]
-    assert '<span class="bl" style="background:#ff9900;color:#0f172a">1/4</span>' in cap, "arancio: numero scuro"
+    # arancio chiaro: numero scuro e un bordo di 1 px piu' scuro che lo stacca dal foglio
+    assert '<span class="bl" style="background:#ff9900;color:#0f172a;box-shadow:inset 0 0 0 1px #d68100">1/4</span>' in cap
     assert ">NORD - SUD<" in cap, "il nome lungo senza «LINEA 1-4»"
     assert 'class="pannello"' in cap and "<strong>Tempi di percorrenza nell&#x27;arco della giornata</strong>" in cap
     assert "verso Capolinea Sud" in cap and "verso Capolinea Nord" in cap
@@ -197,3 +200,60 @@ def test_i_dati_della_copertina_senza_ripetizioni():
     html = rb.build(d)
     assert "<h1>Solo scenario</h1>" in html and 'class="sottotitolo"' not in html
     assert rb.summary_of(d)["title"] == "Solo scenario"
+
+
+def test_una_tinta_un_significato():
+    """I colori delle parti non sono colori di stato, ne' colori dei dati; ogni
+    capitolo ha il colore e il marchio della sua parte."""
+    stati = {ru.BUONO, ru.ATTENZIONE, ru.CRITICO}
+    dati = {ru.VETTURE, ru.CONDUCENTI, ru.CORSE, ru.GENERICO, *ru.CONDUCENTI_SFUMATURE}
+    assert not set(ru.TEMA.values()) & stati and not set(ru.TEMA.values()) & dati
+    assert not dati & stati and len(set(ru.TEMA.values())) == len(ru.TEMA)
+    assert ru.ARANCIO not in set(ru.TEMA.values()) | dati | stati, "l'arancio di <sf/> resta suo"
+    html = rb.build(_con_cambi(_con_linee(_dossier())))
+    attese = {"domanda": "analisi", "linee": "pianificazione", "scambi": "pianificazione", "distribuzione": "pianificazione",
+              "turni": "turni", "vetture": "turni", "cambi": "turni"}
+    for cap, parte in attese.items():
+        h2 = html.index(f'<h2 id="{cap}">')
+        testa = html[html.rindex('<section class="cap"', 0, h2):html.index("</header>", h2)]
+        assert f'<section class="cap" style="--tema:{ru.TEMA[parte]}">' in testa, cap
+        assert f'<span class="m-sotto">{ru.MARCHI[parte][1]}</span>' in testa, cap
+
+
+def test_colore_tratto_almeno_3_a_1_sul_bianco_con_la_stessa_tinta():
+    import colorsys
+    import random
+    casi = ["#ffff00", "#00ffff", "#ff9900", "#ffffff", "#7ed321", "#f5a623", "#fde047", "#e2e8f0"]
+    casi += ["#%06x" % random.Random(k).randrange(0x1000000) for k in range(300)]
+    for c in casi:
+        t = rc.colore_tratto(c)
+        assert rc.contrasto_su_bianco(t) >= 3.0, (c, t)
+        if rc.contrasto_su_bianco(c) >= 3.0:
+            assert t == c, "un colore gia' leggibile resta com'e'"
+            continue
+        h0, l0, s0 = colorsys.rgb_to_hls(*(int(c[k:k + 2], 16) / 255 for k in (1, 3, 5)))
+        h1, l1, s1 = colorsys.rgb_to_hls(*(int(t[k:k + 2], 16) / 255 for k in (1, 3, 5)))
+        assert l1 < l0, (c, t)
+        if s0 > 0.15 and 0.05 < l1:
+            assert min(abs(h1 - h0), 1 - abs(h1 - h0)) < 0.02, ("la tinta resta", c, t)
+    assert rc.colore_tratto("") == "" and rc.colore_tratto(None) is None
+
+
+def test_bollini_chiari_col_bordo_e_scuri_senza():
+    assert rg.bordo_bollino("#ffff00") and rc.contrasto_su_bianco(rg.bordo_bollino("#ffff00")) >= 3
+    assert rg.bordo_bollino("#1d4ed8") == ""
+    assert "box-shadow" not in ru.bollino("2", {"2": "#1d4ed8"})
+
+
+def test_font_incorporato_e_peso_degli_allegati():
+    """Inter nei tre pesi dentro il documento, col nome che nessun sistema ha;
+    font e marchi insieme pesano meno di 400 KB."""
+    html = rb.build(_dossier())
+    for peso in (400, 600, 800):
+        assert f'font-family: "Inter Relazione"; font-style: normal; font-weight: {peso}; font-display: block; src: url("data:font/woff2;base64,' in html
+    assert 'font-family="&quot;Inter Relazione&quot;' in html or "font-family='\"Inter Relazione\"" in html or '"Inter Relazione",system-ui' in html
+    import base64 as b64
+    import re as _re
+    allegati = sum(len(m) for m in _re.findall(r"data:(?:font/woff2|image/png);base64,[A-Za-z0-9+/=]+", html))
+    assert allegati < 400 * 1024, allegati
+    assert len(b64.b64decode(ru._immagine("fonts/inter-400.woff2").split(",", 1)[1])) > 10000

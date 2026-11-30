@@ -16,6 +16,7 @@ import base64
 import html
 import math
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -32,7 +33,52 @@ MUTED = "#898781"
 GRID = "#e1e0d9"
 AXIS = "#c3c2b7"
 DEEMPH = "#c3c2b7"      # serie di contesto (enfasi su una sola)
-FONT = 'system-ui,-apple-system,"Segoe UI",sans-serif'
+# «Inter Relazione» e' Inter incorporato nella relazione ufficiale (assets/fonts):
+# li' il testo dei grafici e' lo stesso su ogni macchina. Altrove (relazione
+# lunga, fogli turno) il nome non c'e' e vale il font di sistema che segue.
+FONT = '"Inter Relazione",system-ui,-apple-system,"Segoe UI",sans-serif'
+
+
+def _luminanza(hex_: str) -> float:
+    """Luminanza relativa WCAG di un colore «#rrggbb»."""
+    c = [int(hex_[k:k + 2], 16) / 255 for k in (1, 3, 5)]
+    c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def contrasto_su_bianco(hex_: str) -> float:
+    return 1.05 / (_luminanza(hex_) + 0.05)
+
+
+def colore_tratto(colore: str | None) -> str | None:
+    """Il colore di una linea per tratti e punti sottili (mappe, pannelli,
+    Gantt, barre impilate). Sul bianco un tratto si vede se ha un contrasto di
+    almeno 3:1 (WCAG per gli elementi grafici): i colori ufficiali chiari, come
+    il giallo o il celeste, non ci arrivano. Allora lo si scurisce tenendo la
+    tinta: stessa tonalita' e saturazione, si abbassa solo la luminosita' (HLS)
+    quanto basta. I colori gia' leggibili restano come sono; il bollino della
+    linea tiene sempre il colore ufficiale."""
+    import colorsys
+    c = str(colore or "").strip()
+    if not re.fullmatch(r"#?[0-9a-fA-F]{6}", c):
+        return colore
+    c = "#" + c.lstrip("#").lower()
+    if contrasto_su_bianco(c) >= 3.0:
+        return c
+    r, g, b = (int(c[k:k + 2], 16) / 255 for k in (1, 3, 5))
+    h, l, s_ = colorsys.rgb_to_hls(r, g, b)
+
+    def da_hls(ll: float) -> str:
+        rr, gg, bb = colorsys.hls_to_rgb(h, ll, s_)
+        return "#" + "".join(f"{round(v * 255):02x}" for v in (rr, gg, bb))
+    basso, alto = 0.0, l          # cerca la luminosita' piu' alta con contrasto >= 3
+    for _ in range(30):
+        m = (basso + alto) / 2
+        if contrasto_su_bianco(da_hls(m)) >= 3.0:
+            basso = m
+        else:
+            alto = m
+    return da_hls(basso)
 
 
 def esc(s) -> str:
@@ -161,7 +207,9 @@ def bar_h(items: Sequence[tuple[str, float]], title: str, unit: str = "", subtit
     height = top + n * (bh + gap) + bottom
     vmax = max((v for _, v in items), default=0) or 1
     plot_x, plot_w = label_w, width - label_w - 70
-    step = _nice_step(vmax)
+    # tante tacche quante ne stanno: in un grafico stretto le etichette
+    # («10.000») non devono toccarsi, quindi almeno 56 unita' fra l'una e l'altra
+    step = _nice_step(vmax, max(1, min(5, int(plot_w // 56))))
     out = [f'<svg class="chart" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
            f'role="img" aria-label="{esc(title)}">']
     # griglia verticale
@@ -247,7 +295,7 @@ def columns(categories: Sequence[str], series: Sequence[tuple[str, Sequence[floa
 # ── Linee (andamento nel tempo; enfasi su una serie con le altre in grigio) ──
 def lines(x_labels: Sequence[str], series: Sequence[tuple[str, Sequence[float]]], title: str,
           unit: str = "", subtitle: str = "", width: int = 720, height: int = 280, emphasis: str | None = None,
-          fmt=None, note: str = "", step_line: bool = False) -> str:
+          fmt=None, note: str = "", step_line: bool = False, colori: Sequence[str] | None = None) -> str:
     fmt = fmt or (lambda v: fmt_n(v, 0))
     n = len(x_labels)
     if n == 0 or not series:
@@ -271,7 +319,8 @@ def lines(x_labels: Sequence[str], series: Sequence[tuple[str, Sequence[float]]]
             out.append(f'<text x="{xs[i]:.1f}" y="{height - 20}" font-size="11" fill="{INK}" text-anchor="middle" font-family=\'{FONT}\'>{esc(lab)}</text>')
     colors = []
     for si, (sname, vals) in enumerate(series):
-        col = SERIES[si % 8] if (emphasis is None or sname == emphasis) else DEEMPH
+        propria = colori[si] if colori and si < len(colori) else SERIES[si % 8]
+        col = propria if (emphasis is None or sname == emphasis) else DEEMPH
         colors.append(col)
         pts = []
         for i, v in enumerate(vals):
@@ -304,7 +353,8 @@ def lines(x_labels: Sequence[str], series: Sequence[tuple[str, Sequence[float]]]
 # ── Istogramma (distribuzione di una grandezza: una tinta) ──
 def histogram(values: Sequence[float], title: str, bin_min: float, bin_width: float, n_bins: int,
               subtitle: str = "", unit: str = "min", width: int = 720, height: int = 260,
-              label=None, note: str = "", marker: float | None = None, marker_label: str = "") -> str:
+              label=None, note: str = "", marker: float | None = None, marker_label: str = "",
+              color: str | None = None) -> str:
     label = label or (lambda lo, hi: f"{fmt_n(lo)}–{fmt_n(hi)}")
     counts = [0] * n_bins
     for v in values:
@@ -316,7 +366,8 @@ def histogram(values: Sequence[float], title: str, bin_min: float, bin_width: fl
         else:
             counts[0] += 1
     cats = [label(bin_min + i * bin_width, bin_min + (i + 1) * bin_width) for i in range(n_bins)]
-    fig = columns(cats, [("turni", counts)], title, unit="n. turni", subtitle=subtitle, width=width, height=height, note=note)
+    fig = columns(cats, [("turni", counts)], title, unit="n. turni", subtitle=subtitle, width=width, height=height, note=note,
+                  colors=[color] if color else None)
     if marker is not None and bin_width > 0:
         # linea di riferimento (es. limite normativo) disegnata come nota testuale: niente seconda scala
         fig = fig.replace("</figcaption>", f' <span class="fig-sub">Riferimento: {esc(marker_label)} = {esc(fmt_n(marker))} {esc(unit)}</span></figcaption>', 1)
@@ -337,8 +388,11 @@ GANTT_KIND_NAMES = {"trip": "corsa", "deadhead": "fuorilinea", "pullout": "depos
 
 def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900, row_h: int = 16,
           t_min: int | None = None, t_max: int | None = None, note: str = "", label_w: int = 120,
-          kinds: Sequence[str] = ("trip", "deadhead", "pullout", "layover", "break", "car")) -> str:
-    """rows: [{label, sub, segments: [{start, end, kind, text}]}] (minuti dalla mezzanotte)."""
+          kinds: Sequence[str] = ("trip", "deadhead", "pullout", "layover", "break", "car"),
+          colori: dict | None = None) -> str:
+    """rows: [{label, sub, segments: [{start, end, kind, text}]}] (minuti dalla mezzanotte).
+    colori: {tipo: colore} al posto di quelli di GANTT_KIND_COLORS."""
+    tinte = {**GANTT_KIND_COLORS, **(colori or {})}
     if not rows:
         return ""
     all_s = [s for r in rows for s in r.get("segments", [])]
@@ -367,7 +421,7 @@ def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900
             x0 = px + pw * (s["start"] - t0) / span
             x1 = px + pw * (s["end"] - t0) / span
             w = max(0.0, x1 - x0 - 2)   # gap di superficie 2px fra segmenti contigui
-            col = GANTT_KIND_COLORS.get(s.get("kind", "trip"), SERIES[0])
+            col = tinte.get(s.get("kind", "trip"), SERIES[0])
             txt = s.get("text") or f'{GANTT_KIND_NAMES.get(s.get("kind"), s.get("kind"))} {hm(s["start"])}–{hm(s["end"])}'
             if s.get("kind") == "break":
                 out.append(f'<rect x="{x0:.1f}" y="{y + row_h / 2 - 1:.1f}" width="{max(0.0, x1 - x0):.1f}" height="2" fill="{col}"><title>{esc(txt)}</title></rect>')
@@ -376,7 +430,7 @@ def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900
                 if s.get("label") and w > 26:
                     out.append(f'<text x="{x0 + w / 2:.1f}" y="{y + row_h - 4}" font-size="9" fill="#ffffff" text-anchor="middle" font-family=\'{FONT}\'>{esc(s["label"])}</text>')
     out.append("</svg>")
-    legend = _legend([GANTT_KIND_NAMES[k] for k in kinds], [GANTT_KIND_COLORS[k] for k in kinds])
+    legend = _legend([GANTT_KIND_NAMES[k] for k in kinds], [tinte[k] for k in kinds])
     trows = []
     for r in rows:
         for s in r.get("segments", []):
@@ -386,7 +440,8 @@ def gantt(rows: Sequence[dict], title: str, subtitle: str = "", width: int = 900
 
 
 def schema_cambi(rows: Sequence[dict], markers: Sequence[dict], title: str, subtitle: str = "",
-                 width: int = 940, row_h: int = 16, label_w: int = 70, note: str = "") -> str:
+                 width: int = 940, row_h: int = 16, label_w: int = 70, note: str = "",
+                 colori: Sequence[str] | None = None) -> str:
     """LO SCHEMA DEI CAMBI IN LINEA: una riga per vettura sulla giornata.
 
     rows:    [{label, span: (inizio, fine) | None, segments: [{start, end, duty, text}]}]
@@ -431,7 +486,10 @@ def schema_cambi(rows: Sequence[dict], markers: Sequence[dict], title: str, subt
         for k, sg in enumerate(sorted(r.get("segments", []), key=lambda z: z["start"])):
             x0, x1 = X(sg["start"]), X(sg["end"])
             w = max(0.0, x1 - x0 - 1)
-            col = SERIES[k % len(SERIES)]
+            # colori: le tinte che si alternano fra un turno guida e il successivo
+            # sulla stessa vettura (il codice scritto sopra dice chi e')
+            tinte = list(colori or SERIES)
+            col = tinte[k % len(tinte)]
             out.append(f'<rect x="{x0:.1f}" y="{y}" width="{w:.1f}" height="{row_h}" rx="2" fill="{col}"><title>{esc(sg.get("text") or sg.get("duty"))}</title></rect>')
             if sg.get("duty") and w > 30:
                 out.append(f'<text x="{x0 + w / 2:.1f}" y="{y + row_h - 4}" font-size="9" fill="#ffffff" text-anchor="middle" font-family=\'{FONT}\'>{esc(sg["duty"])}</text>')
@@ -450,7 +508,7 @@ def schema_cambi(rows: Sequence[dict], markers: Sequence[dict], title: str, subt
             out.append(f'<circle cx="{x:.1f}" cy="{cy:.1f}" r="6.5" fill="{SURFACE}" stroke="{INK}" stroke-width="1"><title>{esc(m.get("text", ""))}</title></circle>')
         out.append(f'<text x="{x:.1f}" y="{cy + 3:.1f}" font-size="8" fill="{INK}" text-anchor="middle" font-family=\'{FONT}\'>{m.get("n", "")}</text>')
     out.append("</svg>")
-    legend = ('<div class="legend"><span class="lg"><i style="background:' + SERIES[0] + '"></i>un turno guida sulla vettura (col suo codice)</span>'
+    legend = ('<div class="legend"><span class="lg"><i style="background:' + (list(colori or SERIES))[0] + '"></i>un turno guida sulla vettura (col suo codice)</span>'
               '<span class="lg"><i style="background:' + GRID + '"></i>turno macchina: fuorilinea, soste e rientri</span>'
               '<span class="lg">○ cambio in linea · □ cambio in deposito (numero = riga della tabella)</span>'
               '<span class="lg"><i style="background:' + STATUS["critical"] + ';opacity:.55"></i>vettura ferma senza conducente</span></div>')
@@ -676,7 +734,8 @@ def network_map(polylines: Sequence[dict], stops: Sequence[dict], title: str, su
                    f'<title>{esc(str(iso.get("minuti") or ""))} minuti a piedi</title></path>')
 
     for i_, pl in enumerate(polylines):
-        col = pl.get("color") or (SERIES[i_ % 8] if i_ < max_series else DEEMPH)
+        # il colore ufficiale della linea, scurito se sul bianco non si vede
+        col = colore_tratto(pl.get("color")) or (SERIES[i_ % 8] if i_ < max_series else DEEMPH)
         if i_ < max_series or pl.get("color"):
             names.append(pl.get("name", f"linea {i_ + 1}")); cols.append(col)
         d = " ".join(f"{'M' if j_ == 0 else 'L'}{P(*p)[0]:.1f},{P(*p)[1]:.1f}"
@@ -754,7 +813,7 @@ def _contorno(punti: Sequence[tuple]) -> list:
 
 
 def cluster_map(clusters: Sequence[dict], title: str, subtitle: str = "",
-                width: int = 900, height: int = 560, note: str = "") -> str:
+                width: int = 900, height: int = 560, note: str = "", colore: str | None = None) -> str:
     """Dove stanno i nodi, tutti insieme.
 
     A questa scala — una citta' intera — i nomi delle singole fermate si
@@ -773,7 +832,7 @@ def cluster_map(clusters: Sequence[dict], title: str, subtitle: str = "",
     out[-1] = strato
     names, cols = [], []
     for i_, c in enumerate(gruppi):
-        col = SERIES[i_ % len(SERIES)]
+        col = colore or SERIES[i_ % len(SERIES)]     # un colore solo: il nome dice quale nodo
         names.append(f'{c["name"]} ({len(c["stops"])})')
         cols.append(col)
         xy = [P(float(s_["lat"]), float(s_["lon"])) for s_ in c["stops"]]

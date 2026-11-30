@@ -10,13 +10,12 @@ contano: costi, vetture, turni guida, lavoro, carico); poi
   5. i turni macchina e i turni guida (e i conti del piano);
   6. l'assegnazione delle vetture, per la centrale operativa;
   7. i cambi in linea, sulla mappa e nello schema;
-e una nota breve sul metodo. Il titolo e' il nome dello scenario.
+e una nota breve sul metodo. Il titolo e' il nome del progetto col giorno.
 
 I mattoni (numeri, schemi dei cambi, carico, coincidenze) sono quelli di
 report_builder: qui si sceglie che cosa mostrare e in che ordine, con i
-grafici di report_grafici. I colori spiegano: ogni tema ha la sua tinta, dal
-cruscotto ai capitoli, e le linee hanno il colore con cui l'azienda le
-pubblica.
+grafici di report_grafici. I colori seguono una regola sola, scritta qui sotto
+accanto alle costanti: una tinta, un significato.
 """
 from __future__ import annotations
 
@@ -32,28 +31,55 @@ import report_charts as rc
 import report_grafici as rg
 from report_charts import esc, fmt_eur, fmt_n, hm
 
-# I colori del documento. L'arancio e' quello dei due marchi (Cerbero e <sf/>);
-# ogni tema ha una tinta, la stessa nel cruscotto e nel capitolo.
+# ── I colori: una tinta, un significato ─────────────────────────────────────
+# Ogni colore del documento dice una cosa sola, sempre la stessa.
+#  · PARTI (TEMA): le tre parti del documento hanno il colore del loro marchio
+#    (analisi: Cerbero, blu; pianificazione: Planning Studio, viola; turni:
+#    Scheduling Engine, arancio). Sta solo sulla cornice: testata del capitolo,
+#    filetto delle card, titoletti. Mai sui dati.
+#  · DATI: due colori fissi in tutto il documento, VETTURE e CONDUCENTI (con le
+#    loro sfumature quando servono piu' voci dello stesso dato); CORSE, neutro,
+#    per i conteggi di corse sullo sfondo; GENERICO per le grandezze di una
+#    serie sola (abitanti, pendolari).
+#  · STATI: BUONO, ATTENZIONE e CRITICO solo per dire com'e' andata, sempre con
+#    la parola accanto: il colore da solo non basta a chi confonde rosso e verde.
+#  · LINEE: il colore con cui l'azienda le pubblica, nei bollini; per tratti e
+#    punti la variante di rc.colore_tratto se sul bianco non si vede.
+#  · L'arancio del marchio <sf/> (ARANCIO) sta solo a pie' di pagina.
+# Nessun colore di TEMA coincide con un colore di stato (c'e' un test). L'insieme
+# DATI + STATI e' validato per chi non distingue i colori (deutan, protan).
 ARANCIO = "#eb5200"
 INCHIOSTRO = "#1c1712"
 TEMA = {
-    "economia": "#eb5200",   # costi, incasso, margine
-    "domanda": "#b45309",    # territorio e poli attrattori
-    "rete": "#0369a1",       # linee e percorrenze
-    "scambi": "#7c3aed",     # nodi e coincidenze
-    "servizio": "#2563eb",   # corse nella giornata
-    "vetture": "#4338ca",    # turni macchina
-    "guida": "#0f766e",      # turni guida
-    "qualita": "#15803d",    # conformita' e carico
-    "cambi": "#c2410c",      # cambi in linea
-    "metodo": "#57534e",
+    "analisi": "#1059a2",          # copertina, cruscotto, cap. 1 (Cerbero)
+    "pianificazione": "#6e22a6",   # cap. 2, 3 e 4 (Planning Studio)
+    "turni": "#c2410c",            # cap. 5, 6 e 7 (Scheduling Engine)
+    "metodo": "#44403c",           # nota di metodo
 }
+MARCHI = {"analisi": ("logo-analisi.png", "Transportation Management"),
+          "pianificazione": ("logo-pianificazione.png", "Planning Studio"),
+          "turni": ("logo-turni.png", "Scheduling Engine")}
+VETTURE, CONDUCENTI = "#4338ca", "#0891b2"
+# le sfumature dei conducenti, dalla piu' scura: voci di costo, tipi di turno,
+# turni che si alternano sulla stessa vettura (col testo bianco sopra, le prime due)
+CONDUCENTI_SFUMATURE = ("#0e7490", "#0891b2", "#22d3ee", "#a5f3fc", "#155e75", "#67e8f9")
+CORSE, GENERICO = "#d6d3d1", "#57534e"
 BUONO, ATTENZIONE, CRITICO = "#15803d", "#b45309", "#b91c1c"
 
 TOC = [("cruscotto", "Cruscotto"), ("domanda", "1. Domanda e territorio"),
        ("linee", "2. Linee, percorsi e tempi di percorrenza"), ("scambi", "3. Punti di scambio e coincidenze"),
        ("distribuzione", "4. Le corse nella giornata"), ("turni", "5. Turni macchina e turni guida"),
        ("vetture", "6. Assegnazione delle vetture"), ("cambi", "7. Cambi in linea"), ("metodo", "Nota di metodo")]
+
+# Le larghezze di stampa dei grafici, in px CSS. L'area utile di un A4 coi
+# margini di @page e' 188 mm = 710,6 px; la card della figura ne toglie 26
+# (bordo e margine interno), il posto in una colonna di .due la meta' meno
+# lo spazio fra le due, un pannello delle percorrenze un terzo. Un grafico
+# disegnato alla sua larghezza si stampa 1:1 (in CSS e' largo il 100% del suo
+# posto): le sue unita' sono px, e TESTO_MIN = 9,5 unita' = 7,1 pt, il minimo
+# che si legge su carta (vedi _testo_minimo).
+LARGO, META, TERZO = 684, 324, 222
+TESTO_MIN = 9.5
 
 _ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 _cache_img: dict[str, str] = {}
@@ -70,10 +96,16 @@ def _immagine(nome: str, mime: str = "image/png") -> str:
     return _cache_img[nome]
 
 
-def marchio_cerbero() -> str:
-    uri = _immagine("cerbero.png")
-    img = f'<img src="{uri}" alt="Cerbero" class="m-cerbero">' if uri else '<b class="m-cerbero-t">CERBERO</b>'
-    return f'<div class="marchio-c">{img}<span class="m-sotto">Scheduling Engine</span></div>'
+def marchio_parte(parte: str, classe: str = "marchio-c") -> str:
+    """Il marchio di una parte del documento: Cerbero nel colore della parte e,
+    sotto, il nome del modulo in testo vero (nei file la scritta era bianca, per
+    i fondi scuri, e sul foglio spariva)."""
+    if parte not in MARCHI:
+        return ""
+    file, nome = MARCHI[parte]
+    uri = _immagine(file)
+    img = f'<img src="{uri}" alt="Cerbero" class="m-logo">' if uri else '<b class="m-logo-t">CERBERO</b>'
+    return f'<div class="{classe}" style="--tema:{TEMA[parte]}">{img}<span class="m-sotto">{esc(nome)}</span></div>'
 
 
 def marchio_sf() -> str:
@@ -106,8 +138,12 @@ def colore_di(colori: dict, linea) -> str:
 
 
 def bollino(linea, colori: dict) -> str:
+    """Il numero della linea nel suo colore ufficiale; se il colore e' chiaro
+    (giallo, celeste) un bordo di 1 px piu' scuro lo stacca dal foglio."""
     sf, tx = rb.colore_linea(colori.get(str(linea)), linea)
-    return f'<span class="bl" style="background:{sf};color:{tx}">{esc(linea)}</span>'
+    bordo = rg.bordo_bollino(sf)
+    extra = f";box-shadow:inset 0 0 0 1px {bordo}" if bordo else ""
+    return f'<span class="bl" style="background:{sf};color:{tx}{extra}">{esc(linea)}</span>'
 
 
 def corse_di_servizio(d: dict) -> list[dict]:
@@ -192,14 +228,16 @@ def numeri(d: dict) -> dict:
 #  PEZZI DI PAGINA
 # ═══════════════════════════════════════════════════════════════
 
-def apri_capitolo(n: int, id_: str, titolo: str, tema: str, sintesi: str) -> str:
+def apri_capitolo(n: int, id_: str, titolo: str, parte: str, sintesi: str) -> str:
     """La testata di un capitolo. Il numero nel riquadro colorato e' disegnato
     dal CSS (data-n), e nel titolo c'e' ma nascosto alla vista: chi legge la
     relazione come testo (ti_report_read di Argos, che la divide agli <h2>)
-    trova «1. Domanda e territorio» e puo' chiedere il capitolo per numero."""
-    return (f'<section class="cap" style="--tema:{TEMA[tema]}">'
+    trova «1. Domanda e territorio» e puo' chiedere il capitolo per numero.
+    A destra il marchio della parte a cui il capitolo appartiene."""
+    return (f'<section class="cap" style="--tema:{TEMA[parte]}">'
             f'<header class="cap-testa" data-n="{n:02d}">'
-            f'<div><h2 id="{id_}"><span class="vh">{n}. </span>{esc(titolo)}</h2><p class="cap-sintesi">{sintesi}</p></div></header>')
+            f'<div><h2 id="{id_}"><span class="vh">{n}. </span>{esc(titolo)}</h2><p class="cap-sintesi">{sintesi}</p></div>'
+            f'{marchio_parte(parte, "marchio-cap")}</header>')
 
 
 def chiudi_capitolo() -> str:
@@ -312,7 +350,7 @@ def render_copertina(d: dict, N: dict) -> str:
             ("Turni guida", turni if turni and turni != scenario else ""),
             ("Prodotta il", _data_ora(m.get("generatedAt") or _dt.datetime.now().strftime("%Y-%m-%d %H:%M")))]
     out = ['<section class="copertina">',
-           f'<header class="testata">{marchio_cerbero()}<div class="t-centro">Relazione del programma di esercizio</div></header>',
+           f'<header class="testata">{marchio_parte("analisi")}<div class="t-centro">Relazione del programma di esercizio</div></header>',
            '<div class="titolo">',
            f'<div class="occhiello">Programma di esercizio{" · " + esc(categoria) if categoria else ""}</div>',
            f'<h1>{esc(titolo)}</h1>',
@@ -323,8 +361,8 @@ def render_copertina(d: dict, N: dict) -> str:
         out.append('<div class="banner"><b>Versione di prova.</b> '
                    + esc(m.get("testNote") or "I costi unitari e i fuorilinea non sono ancora verificati: i valori economici sono indicativi.")
                    + "</div>")
-    out.append('<div class="intero chiave"><div class="k-t">In sintesi</div><ul>'
-               + "".join(f'<li style="--tema:{TEMA[t]}">{x}</li>' for t, x in punti_chiave(d, N)) + "</ul></div>")
+    out.append(f'<div class="intero chiave" style="--tema:{TEMA["analisi"]}"><div class="k-t">In sintesi</div><ul>'
+               + "".join(f"<li>{x}</li>" for _, x in punti_chiave(d, N)) + "</ul></div>")
     eco, st = N["eco"], N["st"]
     if eco:
         colore = BUONO if eco["margine"] >= 0 else CRITICO
@@ -334,15 +372,15 @@ def render_copertina(d: dict, N: dict) -> str:
         nota_costo = esc(f'vetture {fmt_eur(N["costoVetture"])} · guida {fmt_eur(N["costoGuida"])}')
     composizione = " · ".join(f'{st["byType"].get(k, 0)} {rb.DUTY_TYPE_LABEL[k].lower()}' for k in rb.DUTY_TYPE_ORDER if st["byType"].get(k))
     out.append('<div class="intero"><div class="numeri">'
-               + numero_grande("Costo giornaliero", fmt_eur(N["costo"]), nota_costo, "economia")
-               + numero_grande("Corse", fmt_n(N["nCorse"]), esc(f'{fmt_n(N["nLinee"])} linee · {fmt_n(N["kmLinea"], 0)} km in linea'), "servizio")
-               + numero_grande("Vetture", fmt_n(N["vetture"]), esc(f'picco {fmt_n(N["piccoVetture"])} in linea insieme'), "vetture")
+               + numero_grande("Costo giornaliero", fmt_eur(N["costo"]), nota_costo, "analisi")
+               + numero_grande("Corse", fmt_n(N["nCorse"]), esc(f'{fmt_n(N["nLinee"])} linee · {fmt_n(N["kmLinea"], 0)} km in linea'), "analisi")
+               + numero_grande("Vetture", fmt_n(N["vetture"]), esc(f'picco {fmt_n(N["piccoVetture"])} in linea insieme'), "analisi")
                + numero_grande("Turni guida", fmt_n(N["turni"]),
-                               esc(" · ".join(x for x in (composizione, f'lavoro medio {_durata(N["lavoroMedio"])}') if x)), "guida")
+                               esc(" · ".join(x for x in (composizione, f'lavoro medio {_durata(N["lavoroMedio"])}') if x)), "analisi")
                + "</div></div>")
     out.append(rg.giornata(N["ore"], N["corseOra"], N["vettureOra"], N["conducentiOra"], "La giornata",
-                           sottotitolo="Corse in partenza ogni ora, vetture in linea e conducenti in servizio.", width=900, height=230,
-                           colori={"corse": "#cbd5e1", "vetture": TEMA["vetture"], "conducenti": TEMA["guida"]}))
+                           sottotitolo="Corse in partenza ogni ora, vetture in linea e conducenti in servizio.", width=LARGO, height=200,
+                           colori={"corse": CORSE, "vetture": VETTURE, "conducenti": CONDUCENTI}))
     out.append("</section>")
     return "".join(out)
 
@@ -401,17 +439,17 @@ def render_cruscotto(d: dict, N: dict) -> str:
            '<div class="pag-testa"><div class="pag-t">Cruscotto</div>'
            '<div class="pag-s">I numeri del programma per tema; i capitoli che seguono li spiegano uno per uno.</div></div>']
     out.append('<div class="intero gruppi">'
-               + gruppo("Economia", "economia", g_eco) + gruppo("Servizio", "servizio", g_srv)
-               + gruppo("Turni macchina", "vetture", g_vet) + gruppo("Turni guida", "guida", g_gui)
-               + gruppo("Qualità e carico", "qualita", g_qua) + gruppo("Cambi", "cambi", g_cam) + "</div>")
+               + gruppo("Economia", "analisi", g_eco) + gruppo("Servizio", "analisi", g_srv)
+               + gruppo("Turni macchina", "analisi", g_vet) + gruppo("Turni guida", "analisi", g_gui)
+               + gruppo("Qualità e carico", "analisi", g_qua) + gruppo("Cambi", "analisi", g_cam) + "</div>")
     # ── le due barre
-    parti_costo = [("Vetture", N["costoVetture"], TEMA["vetture"]), ("Conducenti", N["costoGuida"], TEMA["guida"])]
+    parti_costo = [("Vetture", N["costoVetture"], VETTURE), ("Conducenti", N["costoGuida"], CONDUCENTI)]
     barre = [rg.barra_parti(parti_costo, "Dove va il costo", sottotitolo="Costo giornaliero fra vetture e conducenti.",
-                            fmt=lambda v: fmt_eur(v), height=40)]
+                            fmt=lambda v: fmt_eur(v), width=META, height=40)]
     if car["n"]:
         barre.append(rg.barra_parti([("leggeri", car["leggeri"], BUONO), ("medi", car["medi"], ATTENZIONE), ("pesanti", car["pesanti"], CRITICO)],
                                     "Carico dei turni guida", sottotitolo="Turni per classe di carico (indice 0–100).",
-                                    fmt=lambda v: f"{fmt_n(v)} turni", height=40))
+                                    fmt=lambda v: f"{fmt_n(v)} turni", width=META, height=40))
     out.append('<div class="intero due barre">' + "".join(f"<div>{b}</div>" for b in barre) + "</div>")
     # ── l'indice: chiude la pagina
     out.append('<nav class="indice" aria-label="Indice"><div class="i-t">In questo documento</div><div class="i-c">'
@@ -479,7 +517,7 @@ def render_domanda(d: dict, N: dict) -> str:
     t = _g(d, "analisi", "territorio", default={}) or {}
     perc = [p for p in (_g(d, "network", "percorsi", default=[]) or []) if isinstance(p, dict)]
     colori = colori_linee(d)
-    out = [apri_capitolo(1, "domanda", "Domanda e territorio", "domanda",
+    out = [apri_capitolo(1, "domanda", "Domanda e territorio", "analisi",
                          "Chi abita lungo la rete, che cosa ci trova e come si muove: il motivo per cui le linee esistono.")]
     vuoto = True
     com = t.get("comune") if isinstance(t.get("comune"), dict) else {}
@@ -506,20 +544,20 @@ def render_domanda(d: dict, N: dict) -> str:
         tess.append(tessera("Pendolari in uscita", fmt_n((p_.get("escono") or {}).get("totale") or 0), "verso altri comuni"))
         tess.append(tessera("Spostamenti interni", fmt_n((p_.get("interni") or {}).get("totale") or 0), "dentro il comune"))
     if tess:
-        out.append(riquadri(tess, "domanda"))
+        out.append(riquadri(tess, "analisi"))
         vuoto = False
     if per_linea:
         righe = sorted(per_linea.items(), key=lambda kv: -kv[1]["abitanti"])
         out.append('<div class="due">')
         out.append(rc.bar_h([(k, v["abitanti"]) for k, v in righe[:16]], "Abitanti a 10′ a piedi dalle fermate",
-                            unit="abitanti", subtitle="Percorso principale di ogni linea.", color=TEMA["domanda"], width=440, label_w=60))
+                            unit="abitanti", subtitle="Percorso principale di ogni linea.", color=GENERICO, width=META, label_w=60))
         cat = Counter()
         for v in per_linea.values():
             for c in v["categorie"]:
                 cat[c.get("nome") or ""] += int(c.get("n") or 0)
         if cat:
             out.append(rc.categorie_poi(cat.most_common(10), "Che cosa servono le linee",
-                                        subtitle="Poli attrattori a portata di fermata, per categoria (sommati linea per linea).", width=440))
+                                        subtitle="Poli attrattori a portata di fermata, per categoria (sommati linea per linea).", width=META))
         out.append("</div>")
     if p_:
         ent = p_.get("entrano") or {}
@@ -527,15 +565,15 @@ def render_domanda(d: dict, N: dict) -> str:
         mezzi = [(MEZZI.get(v.get("nome"), v.get("nome") or ""), int(v.get("n") or 0)) for v in (ent.get("mezzi") or []) if isinstance(v, dict)]
         if mezzi:
             out.append(rc.bar_h(sorted(mezzi, key=lambda x: -x[1]), "Come arrivano i pendolari", unit="persone",
-                                subtitle=f'{p_.get("fonte") or "Censimento ISTAT"}, livello comunale.', color=TEMA["domanda"], width=440, label_w=120))
+                                subtitle=f'{p_.get("fonte") or "Censimento ISTAT"}, livello comunale.', color=GENERICO, width=META, label_w=120))
         fasce = [(FASCE.get(v.get("nome"), v.get("nome") or ""), int(v.get("n") or 0)) for v in (ent.get("fasce") or []) if isinstance(v, dict)]
         if fasce:
             out.append(rc.bar_h(fasce, "A che ora entrano", unit="persone", subtitle="Fascia di arrivo dichiarata.",
-                                color=TEMA["servizio"], width=440, label_w=120))
+                                color=GENERICO, width=META, label_w=120))
         out.append("</div>")
         da = [(v.get("nome") or "", int(v.get("n") or 0)) for v in (ent.get("comuni") or []) if isinstance(v, dict)][:8]
         if da:
-            out.append(rc.bar_h(da, "Da dove arrivano", unit="persone", color="#a16207"))
+            out.append(rc.bar_h(da, "Da dove arrivano", unit="persone", color=GENERICO, width=LARGO))
         out.append(nota("Il dato dei pendolari è comunale: dice chi entra ed esce da un comune per lavoro o studio, "
                         "non quante persone salgono a una fermata. È il bacino potenziale, non la domanda servita."))
     tr = t.get("traffico") if isinstance(t.get("traffico"), dict) else None
@@ -547,7 +585,8 @@ def render_domanda(d: dict, N: dict) -> str:
                              ("a strada libera", [float(x.get("libera") or 0) for x in ore_tr])],
                             "Il traffico sulla rete, ora per ora", unit="km/h",
                             subtitle=f'Velocità media sui segmenti stradali della rete ({fmt_n(tr.get("rilievi") or 0)} rilievi): '
-                                     f'è il motivo per cui i tempi di percorrenza (capitolo 2) cambiano nelle ore.', height=200))
+                                     f'è il motivo per cui i tempi di percorrenza (capitolo 2) cambiano nelle ore.', width=LARGO, height=200,
+                            colori=[GENERICO, "#a8a29e"]))
     if vuoto:
         out.append(nota("<i>Il dossier non porta dati di territorio per questo piano: popolazione, poli e pendolari "
                         "compaiono quando il progetto ha i percorsi e i dati ISTAT collegati.</i>"))
@@ -587,7 +626,7 @@ def render_linee(d: dict, N: dict) -> str:
     for t in corse:
         per_linea[str(t.get("routeName") or "–")].append(t)
     linee = [l for l in (net.get("lines") or []) if isinstance(l, dict)]
-    out = [apri_capitolo(2, "linee", "Linee, percorsi e tempi di percorrenza", "rete",
+    out = [apri_capitolo(2, "linee", "Linee, percorsi e tempi di percorrenza", "pianificazione",
                          f'{fmt_n(len(per_linea) or len(linee))} linee nel giorno-tipo: dove passano, quanto servono e '
                          f'come cambiano i tempi di percorrenza nelle ore.')]
     durate = [int(t["arrivalMin"]) - int(t["departureMin"]) for t in corse]
@@ -600,13 +639,13 @@ def render_linee(d: dict, N: dict) -> str:
                 f'da {min(durate)}′ a {max(durate)}′' if durate else ""),
         tessera("Percorsi", fmt_n(len(net.get("percorsi") or [])) if net.get("percorsi") else fmt_n(sum(1 for _ in km)),
                 f'{fmt_n(sum(km), 0)} km di linea' if km else "andata e ritorno"),
-    ], "rete"))
+    ], "pianificazione"))
     pl = [p for p in (net.get("polylines") or []) if isinstance(p, dict) and p.get("points")]
     if pl:
         out.append(rc.network_map([{"name": p.get("name"), "color": colore_di(colori, p.get("name")),
                                     "points": rc.alleggerisci(p.get("points") or [])} for p in pl],
                                   [s for s in (net.get("stops") or []) if s.get("node")], "La rete del giorno-tipo",
-                                  subtitle="Ogni linea nel suo colore; i cerchi sono i nodi di interscambio.", height=520))
+                                  subtitle="Ogni linea nel suo colore; i cerchi sono i nodi di interscambio.", width=LARGO, height=440))
     # la tabella delle linee, col bollino colorato
     righe = []
     info = {str(l.get("name")): l for l in linee}
@@ -639,7 +678,7 @@ def render_linee(d: dict, N: dict) -> str:
             pannelli, "Tempi di percorrenza nell'arco della giornata",
             sottotitolo="Ogni punto è una corsa: in orizzontale l'ora di partenza, in verticale quanto dura. "
                         "Pieno il primo verso, vuoto il secondo.",
-            nota="Una linea che sale nelle ore di punta ha l'orario tarato sul traffico; una linea piatta ha la stessa percorrenza tutto il giorno."))
+            nota="Una linea che sale nelle ore di punta ha l'orario tarato sul traffico; una linea piatta ha la stessa percorrenza tutto il giorno.", larghezza=TERZO))
     out.append(chiudi_capitolo())
     return "".join(out)
 
@@ -657,7 +696,7 @@ def render_scambi(d: dict, N: dict) -> str:
     scelte = rb.linee_scelte(d)
     if scelte:
         esistenti, mancate = rb.filtra_per_linee(esistenti, scelte), rb.filtra_per_linee(mancate, scelte)
-    out = [apri_capitolo(3, "scambi", "Punti di scambio e coincidenze", "scambi",
+    out = [apri_capitolo(3, "scambi", "Punti di scambio e coincidenze", "pianificazione",
                          f'{fmt_n(len(gruppi))} nodi di interscambio e {fmt_n(len(esistenti))} relazioni fra linee che '
                          f'l\'orario realizza ogni giorno.')]
     tess = [tessera("Nodi di interscambio", fmt_n(len(gruppi)), f'{fmt_n(sum(len(c["stops"]) for c in gruppi))} fermate raggruppate')]
@@ -667,13 +706,13 @@ def render_scambi(d: dict, N: dict) -> str:
                  tessera("Mancate per poco", fmt_n(len(mancate)), "attesa appena fuori finestra",
                          "attenzione" if mancate else None),
                  tessera("Corse esaminate", fmt_n(co.get("corse") or 0), "dall'orario del piano")]
-    out.append(riquadri(tess, "scambi"))
+    out.append(riquadri(tess, "pianificazione"))
     if gruppi:
-        out.append(rc.cluster_map(gruppi, "Dove si cambia linea", height=460,
+        out.append(rc.cluster_map(gruppi, "Dove si cambia linea", width=LARGO, height=380, colore=GENERICO,
                                   subtitle="Ogni cerchio è un nodo: il gruppo di fermate fra cui si passa a piedi."))
     if esistenti:
-        out.append(_senza_numero(rb.render_nodi_coincidenza(esistenti)))
-        out.append(_senza_numero(rb.render_coincidenze_quando(esistenti)))
+        out.append(_senza_numero(rb.render_nodi_coincidenza(esistenti, larghezza=LARGO)))
+        out.append(_senza_numero(rb.render_coincidenze_quando(esistenti, larghezza=LARGO)))
         righe = []
         for x in sorted(esistenti, key=lambda z: -int(z.get("occurrences") or 0))[:15]:
             a = rb._attesa(x)
@@ -704,7 +743,7 @@ def render_scambi(d: dict, N: dict) -> str:
 def render_distribuzione(d: dict, N: dict) -> str:
     colori = colori_linee(d)
     corse, ore = N["corse"], N["ore"]
-    out = [apri_capitolo(4, "distribuzione", "Le corse nella giornata", "servizio",
+    out = [apri_capitolo(4, "distribuzione", "Le corse nella giornata", "pianificazione",
                          "Quante corse partono ogni ora, di quali linee, e quante vetture e conducenti servono per farle.")]
     if not corse:
         out.append(nota("<i>Nessuna corsa nel dossier.</i>"))
@@ -721,13 +760,13 @@ def render_distribuzione(d: dict, N: dict) -> str:
             tessera("Corse per ora", fmt_n(sum(N["corseOra"]) / max(1, sum(1 for x in N["corseOra"] if x)), 1), "media sulle ore di servizio"),
             tessera("Vetture in linea al picco", fmt_n(N["piccoVetture"]), f'su {fmt_n(N["vetture"])} impiegate'),
             tessera("Conducenti al picco", fmt_n(max(N["conducentiOra"] or [0])), f'su {fmt_n(N["turni"])} turni guida')]
-    out.append(riquadri(tess, "servizio"))
+    out.append(riquadri(tess, "pianificazione"))
     etichette = [f"{h % 24:02d}" for h in ore]
     out.append(rg.colonne_impilate(etichette, [(k, per_linea[k], colore_di(colori, k)) for k in linee],
-                                   "Corse in partenza ora per ora, per linea", unita="corse",
+                                   "Corse in partenza ora per ora, per linea", unita="corse", width=LARGO,
                                    sottotitolo="L'altezza è il totale dell'ora; ogni colore è una linea."))
     out.append(rg.mappa_calore([(k, colore_di(colori, k)) for k in linee], etichette, [per_linea[k] for k in linee],
-                               "Il ritmo di ogni linea",
+                               "Il ritmo di ogni linea", width=LARGO,
                                sottotitolo="Corse in partenza per linea e ora: più è pieno il colore, più corse."))
     out.append(chiudi_capitolo())
     return "".join(out)
@@ -739,23 +778,24 @@ def render_distribuzione(d: dict, N: dict) -> str:
 def render_turni(d: dict, N: dict) -> str:
     vs, ds, st = N["vs"], N["ds"], N["st"]
     colori = colori_linee(d)
-    out = [apri_capitolo(5, "turni", "Turni macchina e turni guida", "guida",
+    out = [apri_capitolo(5, "turni", "Turni macchina e turni guida", "turni",
                          f'{fmt_n(N["vetture"])} turni macchina e {fmt_n(N["turni"])} turni guida: come sono fatti, '
                          f'quanto pesano a chi li guida e quanto costano.')]
     # ── turni macchina
-    out.append('<h3 class="tema" style="--tema:' + TEMA["vetture"] + '">Turni macchina</h3>')
+    out.append('<h3 class="tema">Turni macchina</h3>')
     out.append(riquadri([
         tessera("Vetture", fmt_n(N["vetture"]), f'picco {fmt_n(N["piccoVetture"])} in linea'),
         tessera("Ore in linea", _durata(N["servizioVetture"]), f'su {_durata(N["nastroVetture"])} di nastro'),
         tessera("Utilizzo", _pct(N["utilizzo"]), "tempo in linea sul nastro"),
         tessera("km a vuoto", fmt_n(N["kmVuoto"], 0), f'{_pct(N["quotaVuoto"])} dei km totali'),
-    ], "vetture"))
+    ], "turni"))
     if vs:
         out.append(rc.gantt(rb.vehicle_gantt_rows(sorted(vs, key=lambda v: int(v.get("startMin") or 0))),
                             "La giornata di ogni vettura", subtitle="Corse (col numero di linea), fuorilinea e uscite dal deposito.",
-                            row_h=13, kinds=("trip", "deadhead", "pullout")))
+                            row_h=13, kinds=("trip", "deadhead", "pullout"), width=LARGO,
+                            colori={"trip": VETTURE, "deadhead": "#a8a29e", "pullout": "#d6d3d1"}))
     # ── turni guida
-    out.append('<h3 class="tema" style="--tema:' + TEMA["guida"] + '">Turni guida</h3>')
+    out.append('<h3 class="tema">Turni guida</h3>')
     composizione = " · ".join(f'{st["byType"].get(k, 0)} {rb.DUTY_TYPE_LABEL[k].lower()}' for k in rb.DUTY_TYPE_ORDER if st["byType"].get(k))
     out.append(riquadri([
         tessera("Turni guida", fmt_n(N["turni"]), composizione),
@@ -764,21 +804,22 @@ def render_turni(d: dict, N: dict) -> str:
                 f'{st["warnings"]} avvisi' if st["warnings"] else "nessun avviso", "buono" if not st["violations"] else "critico"),
         tessera("Picco auto aziendali", f'{N["autoPicco"]}' if N["autoPicco"] is not None else "–",
                 f'su {N["autoDisponibili"]} disponibili' if N["autoDisponibili"] is not None else "per i cambi in linea"),
-    ], "guida"))
+    ], "turni"))
     if ds:
         ordinati = sorted(ds, key=lambda x: (int(x.get("nastroStartMin") or 0), str(x.get("driverId") or "")))
         out.append(rc.gantt(rb.duty_gantt_rows(ordinati), "La giornata di ogni turno guida",
                             subtitle="Corse col numero di linea; la linea sottile è lo stacco fra le riprese.",
-                            row_h=12, label_w=130, kinds=("trip", "break", "car")))
+                            row_h=12, label_w=110, kinds=("trip", "break", "car"), width=LARGO,
+                            colori={"trip": CONDUCENTI_SFUMATURE[0], "break": "#a8a29e", "car": "#57534e"}))
         out.append('<div class="due">')
         out.append(rc.histogram([x / 60 for x in st["work"]], "Ore di lavoro per turno", 4, 0.5, 8, unit="turni",
-                                subtitle="Quanti turni per mezz'ora di lavoro.", label=lambda lo, hi: f"{lo:.1f}".replace(".", ",")
-                                ) if st["work"] else "")
+                                subtitle="Quanti turni per mezz'ora di lavoro.", label=lambda lo, hi: f"{lo:.1f}".replace(".", ","),
+                                color=CONDUCENTI, width=META) if st["work"] else "")
         tipi = [(rb.DUTY_TYPE_LABEL[k], st["byType"].get(k, 0), c) for k, c in
-                zip(rb.DUTY_TYPE_ORDER, (TEMA["guida"], TEMA["servizio"], TEMA["economia"], TEMA["metodo"])) if st["byType"].get(k)]
-        out.append(f'<div>{rg.barra_parti(tipi, "Struttura dei turni", sottotitolo="Interi, semiunici, spezzati, supplementi.", fmt=lambda v: f"{fmt_n(v)} turni", height=40)}</div>')
+                zip(rb.DUTY_TYPE_ORDER, CONDUCENTI_SFUMATURE) if st["byType"].get(k)]
+        out.append(f'<div>{rg.barra_parti(tipi, "Struttura dei turni", sottotitolo="Interi, semiunici, spezzati, supplementi.", fmt=lambda v: f"{fmt_n(v)} turni", width=META, height=40)}</div>')
         out.append("</div>")
-        carico = _senza_numero(rb.render_carico(d)).replace(" Tutti i turni, uno per uno, nella sezione 6.6.", "")
+        carico = _senza_numero(rb.render_carico(d, colore=CONDUCENTI, larghezza=LARGO)).replace(" Tutti i turni, uno per uno, nella sezione 6.6.", "")
         out.append(carico.replace("<h3>Carico di lavoro dei turni guida</h3>", "<h4>Il carico di lavoro</h4>"))
         if st["warningMsgs"] or st["violationMsgs"]:
             righe = [(msg, fmt_n(n), "violazione") for msg, n in st["violationMsgs"].most_common()] + \
@@ -793,26 +834,26 @@ def render_turni(d: dict, N: dict) -> str:
 def render_conti(d: dict, N: dict) -> str:
     """I conti del piano: da dove viene il costo, per tipo di turno, e contro l'incasso."""
     ds, eco = N["ds"], N["eco"]
-    out = ['<h3 class="tema" style="--tema:' + TEMA["economia"] + '">I conti del piano</h3>']
+    out = ['<h3 class="tema">I conti del piano</h3>']
     tess = [tessera("Costo giornaliero", fmt_eur(N["costo"]), "vetture + conducenti"),
             tessera("Per corsa", fmt_eur(N["costo"] / max(1, N["nCorse"]), 2), "costo medio"),
             tessera("Per ora in linea", fmt_eur(N["costo"] / max(1e-9, N["servizioVetture"] / 60), 2), "costo medio")]
     if eco:
         tess.append(tessera("Margine", fmt_eur(eco["margine"]), f'incasso {fmt_eur(eco["incasso"])}', "buono" if eco["margine"] >= 0 else "critico"))
-    out.append(riquadri(tess, "economia"))
+    out.append(riquadri(tess, "turni"))
     comp = Counter()
     for x in ds:
         for k, v in (x.get("costBreakdown") or {}).items():
             if isinstance(v, (int, float)) and k != "total":
                 comp[k] += float(v)
-    tinte = ["#0f766e", "#14b8a6", "#5eead4", "#99f6e4", "#a8a29e", "#d6d3d1", "#78716c", "#e7e5e4"]
-    parti = [("Vetture", N["costoVetture"], TEMA["vetture"])]
+    tinte = list(CONDUCENTI_SFUMATURE) + ["#a8a29e", "#d6d3d1"]
+    parti = [("Vetture", N["costoVetture"], VETTURE)]
     parti += [(rb.COST_COMPONENT_LABEL.get(k, k), v, tinte[i % len(tinte)])
               for i, (k, v) in enumerate(sorted(comp.items(), key=lambda kv: -kv[1])) if v > 0.005]
     if len(parti) == 1:
-        parti.append(("Conducenti", N["costoGuida"], TEMA["guida"]))
+        parti.append(("Conducenti", N["costoGuida"], CONDUCENTI))
     out.append(rg.barra_parti(parti, "Di che cosa è fatto il costo giornaliero",
-                              sottotitolo="Vetture e, per i conducenti, le voci del modello dei costi.", fmt=lambda v: fmt_eur(v), width=900, height=44))
+                              sottotitolo="Vetture e, per i conducenti, le voci del modello dei costi.", fmt=lambda v: fmt_eur(v), width=LARGO, height=44))
     reti = [r for r in ((eco or {}).get("reti") or []) if isinstance(r, dict)]
     if reti:
         out.append(rb.table(["Rete", "Corrispettivo", "km in linea", "km a vuoto pagati", "Incasso"],
@@ -836,7 +877,7 @@ def render_conti(d: dict, N: dict) -> str:
 
 def render_vetture(d: dict, N: dict) -> str:
     vs = N["vs"]
-    out = [apri_capitolo(6, "vetture", "Assegnazione delle vetture", "vetture",
+    out = [apri_capitolo(6, "vetture", "Assegnazione delle vetture", "turni",
                          "Per la centrale operativa: chi porta ogni vettura, quando esce e quando rientra, "
                          "e i passaggi in deposito che i fogli dei conducenti non scrivono.")]
     righe_schema = rb.righe_schema_cambi(d)
@@ -846,7 +887,8 @@ def render_vetture(d: dict, N: dict) -> str:
                    "text": f'{i + 1}. {hm(c["at"])} in deposito: {c["lascia"]} → {c["prende"]}'} for i, c in enumerate(dep)]
         out.append(rc.schema_cambi(righe_schema, marker, "Chi guida ogni vettura, ora per ora",
                                    subtitle="Ogni riga è una vettura: i tratti colorati sono i turni guida che la portano, col loro codice; "
-                                            "i quadrati numerati sono i passaggi in deposito."))
+                                            "i quadrati numerati sono i passaggi in deposito.",
+                                   colori=CONDUCENTI_SFUMATURE[:1] + ("#475569",), width=LARGO))
     tabella = []
     per_v = {r["label"]: r for r in righe_schema}
     for v in sorted(vs, key=lambda v: int(v.get("startMin") or 0)):
@@ -891,7 +933,7 @@ def render_cambi(d: dict, N: dict) -> str:
     cambi = N["cambiLinea"]
     gruppi = [c for c in (_g(d, "network", "clusters", default=[]) or _g(d, "final", "crew", "clusters", default=[]) or [])
               if isinstance(c, dict) and c.get("stops")]
-    out = [apri_capitolo(7, "cambi", "Cambi in linea", "cambi",
+    out = [apri_capitolo(7, "cambi", "Cambi in linea", "turni",
                          f'{fmt_n(len(cambi))} volte al giorno una vettura passa da un conducente all\'altro lungo la linea: '
                          f'dove succede, a che ora, e se la vettura resta mai senza nessuno.')]
     if not cambi:
@@ -907,7 +949,7 @@ def render_cambi(d: dict, N: dict) -> str:
                 "attenzione" if fermi else "buono"),
         tessera("Picco auto aziendali", f'{N["autoPicco"]}' if N["autoPicco"] is not None else "–",
                 f'su {N["autoDisponibili"]} disponibili' if N["autoDisponibili"] is not None else ""),
-    ], "cambi"))
+    ], "turni"))
     per_luogo = defaultdict(list)
     for c in cambi:
         per_luogo[c["luogo"]].append(c)
@@ -918,12 +960,13 @@ def render_cambi(d: dict, N: dict) -> str:
         f = max((c["ferma"] for c in cs), default=0)
         luoghi.append({"nome": lg, "lat": xy[0] if xy else None, "lon": xy[1] if xy else None, "n": len(cs),
                        "dettaglio": f'{p} a piedi, {len(cs) - p} in auto' + (f', vettura ferma fino a {f}′' if f else "")})
-    out.append(rg.mappa_luoghi(luoghi, "Dove si cambia vettura", colore=TEMA["cambi"],
+    out.append(rg.mappa_luoghi(luoghi, "Dove si cambia vettura", colore=CONDUCENTI, width=LARGO, height=400,
                                sottotitolo="Ogni cerchio è un luogo di cambio, grande quanto i cambi del giorno."))
     marker = [{"row": c["vettura"], "at": c["at"], "until": c["presa"] if c["ferma"] > 0 else None, "n": c["n"], "depot": False,
                "text": f'{c["n"]}. {hm(c["at"])} {c["luogo"]}: {c["lascia"]} → {c["prende"]}'} for c in cambi]
     out.append(rc.schema_cambi(rb.righe_schema_cambi(d), marker, "Lo schema dei cambi in linea",
-                               subtitle="Ogni riga è una vettura; i cerchi numerati sono i cambi, il tratteggio rosso la vettura ferma."))
+                               subtitle="Ogni riga è una vettura; i cerchi numerati sono i cambi, il tratteggio rosso la vettura ferma.",
+                               colori=CONDUCENTI_SFUMATURE[:1] + ("#475569",), width=LARGO))
     out.append(rb.table(["N.", "Ora", "Vettura", "Luogo", "Lascia", "Prende", "Chi prende arriva", "Vettura ferma"],
                         [(c["n"], hm(c["at"]), c["vettura"], c["luogo"], c["lascia"], c["prende"], c["arriva"],
                           f'{c["ferma"]}′ ({hm(c["at"])}–{hm(c["presa"])})' if c["ferma"] else "–") for c in cambi],
@@ -979,7 +1022,7 @@ def _filigrana() -> str:
     motivo = (f'<pattern id="t" width="{w}" height="{h * 2:.3f}" patternUnits="userSpaceOnUse">'
               f'<g fill="none" stroke="#1c1712" stroke-width="0.11" stroke-opacity="0.11">'
               f'<path d="M0 0L{w / 2} {h:.3f}L{w} 0M0 {h * 2:.3f}L{w / 2} {h:.3f}L{w} {h * 2:.3f}M0 {h:.3f}H{w}M0 0H{w}"/></g>'
-              f'<g fill="#eb5200" fill-opacity="0.2"><circle cx="0" cy="0" r="0.22"/><circle cx="{w}" cy="0" r="0.22"/>'
+              f'<g fill="#1c1712" fill-opacity="0.14"><circle cx="0" cy="0" r="0.22"/><circle cx="{w}" cy="0" r="0.22"/>'
               f'<circle cx="{w / 2}" cy="{h:.3f}" r="0.22"/><circle cx="0" cy="{h * 2:.3f}" r="0.22"/>'
               f'<circle cx="{w}" cy="{h * 2:.3f}" r="0.22"/></g></pattern>')
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297" preserveAspectRatio="xMidYMid slice">'
@@ -1006,14 +1049,44 @@ def _stringa_css(testo: str) -> str:
     return "".join(out)
 
 
+def _testo_minimo(html: str) -> str:
+    """Nessun testo dei grafici sotto TESTO_MIN. I grafici del documento sono
+    disegnati alla loro larghezza di stampa (LARGO, META, TERZO), dove un'unita'
+    e' un px: 9,5 unita' sono 7,1 pt. Un grafico piu' largo di LARGO si stampa
+    ridotto di LARGO/W, e allora il minimo cresce in proporzione. I grafici
+    restano disegnati dai loro moduli, condivisi con la relazione lunga: qui si
+    alza solo il carattere troppo piccolo, il resto non cambia."""
+    def per_grafico(m: re.Match) -> str:
+        svg = m.group(0)
+        vb = re.search(r'viewBox="0 0 ([\d.]+) ', svg)
+        minimo = TESTO_MIN * (max(1.0, float(vb.group(1)) / LARGO) if vb else 1.0)
+        return re.sub(r'font-size="([\d.]+)"', lambda f: f'font-size="{max(float(f.group(1)), minimo):g}"', svg)
+    return re.sub(r'<svg\b[^>]*\bclass="chart[^"]*".*?</svg>', per_grafico, html, flags=re.S)
+
+
+def _font_face() -> str:
+    """Inter incorporato (assets/fonts, licenza OFL), nei pesi 400, 600 e 800,
+    col nome «Inter Relazione»: un nome che nessun sistema ha installato, cosi'
+    il documento usa sempre questi file e il PDF e' uguale su ogni macchina. Se
+    un file manca, vale il font di sistema che segue in rc.FONT."""
+    regole = []
+    for peso in (400, 600, 800):
+        uri = _immagine(f"fonts/inter-{peso}.woff2", "font/woff2")
+        if uri:
+            regole.append(f'@font-face {{ font-family: "Inter Relazione"; font-style: normal; font-weight: {peso}; '
+                          f'font-display: block; src: url("{uri}") format("woff2"); }}')
+    return "\n".join(regole) + "\n"
+
+
 def css(testatina: str = "") -> str:
     """Il foglio di stile. `testatina` e' il testo in alto a sinistra di ogni
     pagina stampata (dalla seconda): titolo e data del documento."""
-    t = TEMA
-    return rc.CSS + f"""
+    return rc.CSS + _font_face() + f"""
 /* ── Relazione ufficiale ─────────────────────────────────────────── */
 html {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
-body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif; font-size: 13px; }}
+body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: {rc.FONT}; font-size: 13px; }}
+/* le cifre in colonna: tabelle, tessere e assi dei grafici */
+.uff td, .uff th, .t-v, .uff .tile-v, .uff svg text {{ font-variant-numeric: tabular-nums; }}
 .filigrana {{ position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; pointer-events: none; }}
 .uff .page {{ position: relative; z-index: 1; max-width: 1000px; padding: 28px 36px 40px; background: rgba(255,255,255,.86);
   box-shadow: 0 0 0 1px rgba(28,23,18,.06); }}
@@ -1022,7 +1095,12 @@ body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Seg
 .uff h3.tema {{ display: flex; align-items: center; gap: 8px; color: var(--tema); text-transform: uppercase; letter-spacing: .06em; font-size: 12.5px;
   border-bottom: 2px solid var(--tema); padding-bottom: 4px; margin-top: 22px; }}
 .uff h4 {{ font-size: 13px; margin: 14px 0 5px; }}
-.uff figure.viz {{ margin: 10px 0 12px; padding: 10px 12px 6px; background: rgba(255,255,255,.92); border-color: #e7e4de; }}
+/* Una card sola in tutto il documento: bordo di 1 px e un filetto in alto nel
+   colore della parte. Vale per figure, tessere, gruppi del cruscotto, numeri
+   grandi e sintesi; dentro una card non c'e' un'altra card. */
+.uff figure.viz, .gruppo, .t.grande, .riquadri .t, .uff .tile, .chiave {{ background: rgba(255,255,255,.95);
+  border: 1px solid #e7e4de; border-top: 3px solid var(--tema, #d6d3d1); border-radius: 6px; }}
+.uff figure.viz {{ margin: 10px 0 12px; padding: 10px 12px 6px; }}
 .uff table {{ font-size: 11.5px; margin: 6px 0 10px; background: rgba(255,255,255,.92); }}
 /* l'intestazione si ripete sulle pagine di continuazione; una riga non si spezza mai */
 .uff thead {{ display: table-header-group; }}
@@ -1031,13 +1109,17 @@ body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Seg
 .uff th {{ background: #f1eee8; }}
 .uff th, .uff td {{ padding: 4px 7px; }}
 .uff .nota {{ font-size: 11.5px; color: #57534e; margin: 4px 0 10px; }}
-/* testata e marchi */
+/* testata e marchi: il marchio della parte, col nome del modulo sotto */
+.copertina, .cruscotto {{ --tema: {TEMA["analisi"]}; }}
 .testata {{ display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 12px;
-  border-bottom: 3px solid transparent; border-image: linear-gradient(90deg, #f97316, #eb5200 45%, {INCHIOSTRO}) 1; }}
-.marchio-c {{ display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }}
-.m-cerbero {{ height: 58px; width: auto; display: block; }}
-.m-sotto {{ font-size: 9.5px; font-weight: 800; letter-spacing: .32em; text-transform: uppercase;
-  background: linear-gradient(90deg, #f59e0b, #f97316, #ea580c); -webkit-background-clip: text; background-clip: text; color: transparent; }}
+  border-bottom: 2px solid var(--tema); }}
+.marchio-c, .marchio-cap {{ display: flex; flex-direction: column; gap: 2px; }}
+.marchio-c {{ align-items: flex-start; }}
+.marchio-cap {{ align-items: flex-end; margin-left: auto; flex: none; }}
+.marchio-c .m-logo {{ height: 54px; width: auto; display: block; }}
+.marchio-cap .m-logo {{ height: 28px; width: auto; display: block; }}
+.m-logo-t {{ font-weight: 800; letter-spacing: .04em; color: var(--tema); }}
+.m-sotto {{ font-size: 9.5px; font-weight: 800; letter-spacing: .2em; text-transform: uppercase; color: var(--tema); white-space: nowrap; }}
 .t-centro {{ font-size: 10.5px; letter-spacing: .22em; text-transform: uppercase; color: #78716c; text-align: center; }}
 .marchio-sf {{ display: flex; flex-direction: column; align-items: flex-end; }}
 .sf {{ font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace; font-weight: 800; font-size: 24px; line-height: 1;
@@ -1048,7 +1130,7 @@ body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Seg
 .sf-sito {{ font-size: 9px; color: #78716c; letter-spacing: .06em; margin-top: 4px; }}
 /* prima pagina: titolo, dati, sintesi, i quattro numeri, la giornata */
 .copertina .titolo {{ margin: 22px 0 14px; }}
-.occhiello {{ font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: {ARANCIO}; }}
+.occhiello {{ font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--tema); }}
 .copertina h1 {{ font-size: 34px; line-height: 1.1; margin: 6px 0 2px; letter-spacing: -.02em; }}
 .sottotitolo {{ font-size: 16px; color: #57534e; margin-bottom: 14px; }}
 .dati {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin: 0; padding: 10px 0 0; border-top: 1px solid #e7e4de; }}
@@ -1057,26 +1139,29 @@ body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Seg
 .dati dd {{ margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }}
 .copertina .chiave {{ margin: 12px 0; padding: 10px 14px; }}
 .numeri {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }}
-.t.grande {{ background: rgba(255,255,255,.95); border: 1px solid #e7e4de; border-top: 4px solid var(--tema); border-radius: 8px; padding: 10px 12px; }}
+.t.grande {{ padding: 10px 12px; }}
 .t.grande .t-l {{ font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #57534e; }}
 .t.grande .t-v {{ font-size: 30px; line-height: 1.1; letter-spacing: -.02em; margin: 4px 0 3px; }}
 .t.grande .t-n {{ font-size: 11px; color: #57534e; line-height: 1.3; }}
 /* pagina 2: cruscotto */
-.pag-testa {{ padding: 4px 0 8px; margin-bottom: 10px; border-bottom: 2px solid {INCHIOSTRO}; }}
+.pag-testa {{ padding: 4px 0 8px; margin-bottom: 10px; border-bottom: 2px solid var(--tema); }}
 .pag-t {{ font-size: 21px; font-weight: 800; letter-spacing: -.01em; }}
 .pag-s {{ font-size: 12.5px; color: #57534e; margin-top: 2px; }}
 .barre {{ grid-template-columns: 1fr 1fr; }}
 .gruppi {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }}
-.gruppo {{ background: rgba(255,255,255,.95); border: 1px solid #e7e4de; border-top: 4px solid var(--tema); border-radius: 8px; padding: 8px 10px 6px; }}
+.gruppo {{ padding: 8px 10px 6px; }}
 .g-t {{ font-size: 10px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--tema); margin-bottom: 4px; }}
 .g-c {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }}
 .t-l {{ font-size: 9.5px; color: #78716c; line-height: 1.2; }}
 .t-v {{ font-size: 18px; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }}
 .t-n {{ font-size: 9.5px; color: #78716c; line-height: 1.25; }}
-.due {{ display: grid; grid-template-columns: 1.15fr 1fr; gap: 10px; align-items: start; }}
+.due {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }}
+/* ogni grafico e' disegnato alla larghezza del suo posto in stampa (LARGO, META,
+   TERZO): a schermo si allarga col posto, in stampa resta 1:1 */
+.uff svg.chart {{ width: 100%; height: auto; }}
 .due figure.viz {{ margin: 0 0 8px; }}
-.chiave {{ background: rgba(255,255,255,.95); border: 1px solid #e7e4de; border-left: 4px solid {ARANCIO}; border-radius: 8px; padding: 8px 12px; margin: 8px 0; }}
-.k-t {{ font-size: 10px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: {ARANCIO}; margin-bottom: 4px; }}
+.chiave {{ padding: 8px 12px; margin: 8px 0; }}
+.k-t {{ font-size: 10px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--tema); margin-bottom: 4px; }}
 .chiave ul {{ margin: 0; padding: 0; list-style: none; }}
 .chiave li {{ position: relative; padding-left: 14px; margin: 3px 0; font-size: 12px; line-height: 1.4; }}
 .chiave li::before {{ content: ""; position: absolute; left: 0; top: 6px; width: 7px; height: 7px; border-radius: 2px; background: var(--tema); }}
@@ -1092,9 +1177,9 @@ body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Seg
 .vh {{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }}
 .cap-sintesi {{ margin: 2px 0 0; color: #57534e; font-size: 12.5px; }}
 .riquadri {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 8px 0 10px; }}
-.riquadri .t {{ background: rgba(255,255,255,.95); border: 1px solid #e7e4de; border-left: 3px solid var(--tema); border-radius: 6px; padding: 6px 9px; }}
+.riquadri .t {{ padding: 6px 9px; }}
 .uff .kpis {{ gap: 8px; margin: 8px 0; }}
-.uff .tile {{ padding: 6px 9px; border-color: #e7e4de; border-left: 3px solid #0f766e; background: rgba(255,255,255,.95); }}
+.uff .tile {{ padding: 6px 9px; }}
 .uff .tile-l {{ font-size: 9.5px; color: #78716c; }}
 .uff .tile-v {{ font-size: 18px; font-weight: 800; }}
 .uff .tile-h {{ font-size: 9.5px; }}
@@ -1104,7 +1189,7 @@ table.compatta td {{ font-size: 11px; }}
 /* tempi di percorrenza */
 .pannelli {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }}
 .fila-pannelli + .fila-pannelli {{ margin-top: 8px; }}
-.pannello {{ border: 1px solid #ece9e3; border-radius: 6px; padding: 4px 6px 0; background: #fff; }}
+.pannello {{ padding: 2px 0 0; }}
 .p-testa {{ display: flex; align-items: center; gap: 8px; font-size: 9.5px; color: #57534e; }}
 .bollino-l {{ font-weight: 800; font-size: 11px; border-radius: 5px; padding: 1px 7px; }}
 .p-versi {{ display: flex; flex-wrap: wrap; gap: 0 8px; }}
@@ -1113,7 +1198,7 @@ table.compatta td {{ font-size: 11px; }}
 .unitari {{ columns: 2; column-gap: 22px; font-size: 10.5px; }}
 .unitari .u {{ display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; border-bottom: 1px dotted #e7e4de; break-inside: avoid; }}
 .unitari .u span {{ color: #57534e; }}
-.unitari b.scen {{ color: #eb5200; }}
+.unitari b.scen {{ color: {INCHIOSTRO}; font-weight: 800; }}
 .metodo-l li {{ margin: 3px 0; }}
 .chiusura {{ display: flex; justify-content: space-between; align-items: center; margin-top: 26px; padding-top: 10px; border-top: 1px solid #e7e4de;
   font-size: 10.5px; color: #78716c; }}
@@ -1122,9 +1207,9 @@ table.compatta td {{ font-size: 11px; }}
    @page. La prima pagina ha solo <sf/>. Chi non li conosce (Safari) li ignora
    e stampa la pagina senza, il resto non cambia. */
 @page {{ size: A4 portrait; margin: 15mm 11mm 15mm;
-  @top-left {{ content: "{_stringa_css(testatina)}"; font: 600 7.5pt "Inter", "Segoe UI", sans-serif; color: #78716c; }}
+  @top-left {{ content: "{_stringa_css(testatina)}"; font: 600 7.5pt "Inter Relazione", "Segoe UI", sans-serif; color: #78716c; }}
   @bottom-left {{ content: "<sf/>"; font: 800 9pt ui-monospace, "SF Mono", Menlo, monospace; color: {ARANCIO}; }}
-  @bottom-right {{ content: "pagina " counter(page) " di " counter(pages); font: 600 7.5pt "Inter", "Segoe UI", sans-serif; color: #78716c; }} }}
+  @bottom-right {{ content: "pagina " counter(page) " di " counter(pages); font: 600 7.5pt "Inter Relazione", "Segoe UI", sans-serif; color: #78716c; }} }}
 @page :first {{ @top-left {{ content: none; }} @bottom-right {{ content: none; }} }}
 @media print {{
   body.uff {{ background: #fff; font-size: 12px; }}
@@ -1139,7 +1224,6 @@ table.compatta td {{ font-size: 11px; }}
   .cap-testa + * {{ break-before: avoid; page-break-before: avoid; }}
   .uff h3, .uff h4 {{ break-after: avoid; page-break-after: avoid; }}
   .gruppo, .pannello, figure.viz, .chiave {{ break-inside: avoid; page-break-inside: avoid; }}
-  .uff figure.viz {{ border: 1px solid #ece9e3; }}
   /* un grafico fatto di file di pannelli si divide fra una fila e l'altra,
      ma il titolo resta attaccato alla prima fila */
   .uff figure.viz.divisibile {{ break-inside: auto; page-break-inside: auto; }}
@@ -1170,4 +1254,4 @@ def build(d: dict) -> str:
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(nome_file)}</title>'
             f'<style>{css(titolo)}</style></head><body class="uff">'
             f'<img class="filigrana" src="{_filigrana()}" alt="" aria-hidden="true">'
-            f'<div class="page">{"".join(parti)}{chiusura}</div></body></html>')
+            f'<div class="page">{_testo_minimo("".join(parti))}{chiusura}</div></body></html>')

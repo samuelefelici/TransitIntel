@@ -31,7 +31,9 @@ import report_ufficiale as ru  # noqa: E402
 DOSSIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "dossier_relazione.json")
 
 
-def _pdf(html: str) -> bytes:
+def _pdf(html: str, font: list | None = None) -> bytes:
+    """Il PDF della relazione; in `font`, se c'e', i caratteri incorporati che
+    Chromium ha caricato davvero (famiglia, peso, stato)."""
     with playwright.sync_playwright() as p:
         try:
             browser = p.chromium.launch()
@@ -39,6 +41,8 @@ def _pdf(html: str) -> bytes:
             pytest.skip(f"Chromium non avviabile: {e}")
         pagina = browser.new_page()
         pagina.set_content(html, wait_until="load")
+        if font is not None:
+            font.extend(pagina.evaluate("() => document.fonts.ready.then(() => [...document.fonts].map(f => [f.family, f.weight, f.status]))"))
         dati = pagina.pdf(format="A4", print_background=True, prefer_css_page_size=True)
         browser.close()
         return dati
@@ -50,14 +54,16 @@ def stampa():
     html = rb.build(d)
     cartella = tempfile.mkdtemp(prefix="relazione-")
     pdf = os.path.join(cartella, "relazione.pdf")
+    font = []
     with open(pdf, "wb") as f:
-        f.write(_pdf(html))
+        f.write(_pdf(html, font))
     def per_pagina(modo: str) -> list[str]:
         testo = subprocess.run(["pdftotext", modo, pdf, "-"], capture_output=True, text=True, check=True).stdout
         pagine = testo.split("\f")
         return pagine[:-1] if pagine and not pagine[-1].strip() else pagine
     # -layout tiene le colonne (tabelle), -raw l'ordine del documento (tessere)
-    yield {"html": html, "pdf": pdf, "pagine": per_pagina("-layout"), "pagine_raw": per_pagina("-raw"), "cartella": cartella}
+    yield {"html": html, "pdf": pdf, "pagine": per_pagina("-layout"), "pagine_raw": per_pagina("-raw"), "cartella": cartella,
+           "font": font}
     shutil.rmtree(cartella, ignore_errors=True)
 
 
@@ -225,3 +231,40 @@ def test_argos_trova_ancora_tutti_i_capitoli(stampa):
     h2 = re.findall(r'<h2 id="([a-z]+)">(.*?)</h2>', stampa["html"])
     assert [i for i, _ in h2] == [i for i, _ in ru.TOC[1:]]
     assert all(re.search(r'class="vh">\d+\. ', t) for i, t in h2 if i != "metodo")
+
+
+def test_nel_pdf_solo_inter_e_un_monospazio(stampa):
+    """Il testo e' tutto in Inter, incorporato nel documento (non quello del
+    sistema: il CSS non lo nomina), piu' un monospazio per <sf/> a pie' di
+    pagina. Niente SF Pro, Segoe UI o DejaVu Sans."""
+    if not shutil.which("pdffonts"):
+        pytest.skip("serve pdffonts (poppler)")
+    righe = subprocess.run(["pdffonts", stampa["pdf"]], capture_output=True, text=True, check=True).stdout.splitlines()[2:]
+    nomi = {r.split()[0].split("+")[-1] for r in righe if r.strip()}
+    assert any(n.startswith("Inter-") for n in nomi)
+    # ed e' l'Inter del documento, non quello installato: i tre pesi incorporati
+    # sono caricati (nel contenitore dei test Inter c'e' anche di sistema)
+    caricati = sorted((int(w), st) for fam, w, st in stampa["font"] if fam.strip('"') == "Inter Relazione")
+    assert caricati == [(400, "loaded"), (600, "loaded"), (800, "loaded")], stampa["font"]
+    estranei = [n for n in nomi if not n.startswith("Inter-") and "Mono" not in n and "Menlo" not in n and "Courier" not in n]
+    assert not estranei, f"font che non dovrebbero esserci: {estranei}"
+
+
+# pdftotext -bbox misura il riquadro del glifo: con Inter un testo di 7 pt esatti
+# ha un riquadro alto 11,94 pt (tarato stampando «7pt» e un SVG di 18,67 unita'
+# ridotto alla meta': stesso valore)
+ALTEZZA_7PT = 11.9
+
+
+def test_nessun_testo_sotto_i_7_punti(stampa):
+    """Ne' nel testo ne' nei grafici: i grafici sono disegnati alla loro
+    larghezza di stampa e il loro testo non scende sotto 9,5 unita'. Fuori dal
+    conto solo testatina e pie' di pagina (nei margini, 7,5 pt)."""
+    xml = subprocess.run(["pdftotext", "-bbox", stampa["pdf"], "-"], capture_output=True, text=True, check=True).stdout
+    piccoli = []
+    for n, pagina in enumerate(re.findall(r"<page\b(.*?)</page>", xml, flags=re.S), 1):
+        h = float(re.search(r'height="([\d.]+)"', pagina).group(1))
+        for y0, y1, parola in re.findall(r'<word xMin="[\d.]+" yMin="([\d.]+)" xMax="[\d.]+" yMax="([\d.]+)">([^<]+)</word>', pagina):
+            if h * 0.06 < float(y0) < h * 0.94 and float(y1) - float(y0) < ALTEZZA_7PT:
+                piccoli.append((n, parola, round((float(y1) - float(y0)) * 7 / 11.94, 1)))
+    assert not piccoli, f"{len(piccoli)} parole sotto i 7 pt, per esempio {piccoli[:8]}"
