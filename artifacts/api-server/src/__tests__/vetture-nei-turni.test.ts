@@ -189,6 +189,77 @@ describe("turni guida", () => {
   });
 });
 
+/**
+ * Un piano salvato a parte: i cambi in linea stanno solo dentro i turni, non
+ * nell'elenco del piano. Come nel piano da 32 della domenica: G6 fa la 6 e la
+ * C.D. sulla V2 e la lascia a G7 all'arrivo della C.D. (18:15); G5 l'aveva
+ * lasciata a G6 alle 8:00; G9 guida il pollicino attorno alla C.D.
+ */
+describe("cambi in linea salvati solo dentro i turni", () => {
+  const ops = [
+    { op: "pezzo" as const, vettura: "V2", dalle: H(19, 35), verso: "V1" },
+    { op: "corsa" as const, tripId: id(2), verso: "V9" },
+    { op: "tipo" as const, vettura: "V2", tipo: "12m" },
+  ];
+  const conLa6 = () => {
+    const v: any = vetture();
+    v.shifts[0].trips.splice(2, 0, corsa(9, "6", H(17, 19), H(17, 42), "P.ZZA CAVOUR", "CAP. CIRCOLARI"));
+    return v;
+  };
+  const linee9 = new Map(linee);
+  linee9.set(id(9), { nome: "6", ammesse: ["12m", "10m"], preferita: "12m" });
+  const c = (n: number, v: string, tipo: string) => {
+    const x = conLa6().shifts.flatMap((s: any) => s.trips).find((t: any) => t.tripId === id(n));
+    return { tripId: x.tripId, routeName: x.routeName, departureMin: x.departureMin, arrivalMin: x.arrivalMin, vehicleId: v, vehicleType: tipo };
+  };
+  const vista = (role: string, other: string, at: number, taken: number) => ({
+    vehicleId: "V2", role, otherDriver: other, kind: "inline", mode: "car", atMin: at, atTime: "", takenMin: taken, takenTime: "",
+    unattendedMin: taken - at, clusterName: "Piazza Cavour", label: "x", description: "x", detail: "x" });
+  const piano = () => ({
+    summary: {},
+    driverShifts: [
+      { driverId: "G5", riprese: [{ trips: [c(1, "V2", "10m")] }], handovers: [vista("outgoing", "G6", H(8, 0), H(17, 19))], vehicleHandoverLabels: ["x"] },
+      { driverId: "G6", riprese: [{ trips: [c(9, "V2", "10m"), c(2, "V2", "10m")],
+        serviceEndMin: H(18, 15), serviceEndTime: "18:15", endMin: H(18, 25), endTime: "18:25",
+        carPoolReturn: { departMin: H(18, 15), departTime: "18:15", arriveMin: H(18, 25), arriveTime: "18:25" } }],
+        handovers: [vista("incoming", "G5", H(8, 0), H(17, 19)), vista("outgoing", "G7", H(18, 15), H(18, 15))], vehicleHandoverLabels: ["x", "x"] },
+      { driverId: "G7", riprese: [{ trips: [c(3, "V2", "10m"), c(4, "V2", "10m"), c(5, "V2", "10m")] }],
+        handovers: [vista("incoming", "G6", H(18, 15), H(18, 15))], vehicleHandoverLabels: ["x"] },
+      { driverId: "G9", riprese: [{ trips: [c(7, "V9", "pollicino"), c(8, "V9", "pollicino")] }], handovers: [] },
+      { driverId: "G1", riprese: [{ trips: [c(6, "V1", "10m")] }], handovers: [] },
+    ],
+  });
+
+  it("li riconosce: nessun cambio «nuovo»; quello che perde la C.D. passa alle 17:42 e la ripresa finisce lì", () => {
+    const v = applicaAlleVetture(conLa6(), ops, linee9);
+    expect(v.errori).toEqual([]);
+    const g = applicaAiTurniGuida(piano(), v);
+    expect(g.errori).toEqual([]);
+    const [g5, g6, g7, g9] = g.valore.driverShifts;
+    // il cambio delle 8:00 resta com'era
+    expect(g5.handovers).toEqual([expect.objectContaining({ atMin: H(8, 0), takenMin: H(17, 19), otherDriver: "G6" })]);
+    // G6 lascia la V2 all'arrivo della 6 (17:42); G7 la prende sempre alle 18:15: 33′ ferma
+    expect(g6.handovers.find((h: any) => h.role === "outgoing")).toMatchObject({ atMin: H(17, 42), takenMin: H(18, 15), unattendedMin: 33, atTime: "17:42" });
+    expect(g7.handovers.find((h: any) => h.otherDriver === "G6")).toMatchObject({ atMin: H(17, 42), takenMin: H(18, 15) });
+    expect(g6.vehicleHandoverLabels).toContain("17:42 · In Piazza Cavour lascia la vettura V2 al turno G7");
+    // la ripresa di G6 finisce con la 6, e l'auto con lei
+    expect(g6.riprese[0]).toMatchObject({ serviceEndMin: H(17, 42), serviceEndTime: "17:42", endMin: H(17, 52) });
+    expect(g6.riprese[0].carPoolReturn).toMatchObject({ departMin: H(17, 42), arriveTime: "17:52" });
+    // la C.D. al conducente del pollicino; la sera della 93 sulla V1, presa in deposito da G7
+    expect(g9.riprese[0].trips.map((t: any) => t.routeName)).toEqual(["C.S.", "C.D.", "11"]);
+    expect(g7.handovers.find((h: any) => h.kind === "depot")).toMatchObject({ vehicleId: "V1", otherDriver: "G1", atMin: H(19, 5), takenMin: H(19, 35) });
+  });
+
+  it("il solo cambio di tipo non tocca i cambi in linea", () => {
+    // la V2 è toccata (anche se resta 10 m): i suoi due cambi in linea salvati nei turni valgono ancora
+    const v = applicaAlleVetture(conLa6(), [{ op: "tipo", vettura: "V2", tipo: "10m" }], linee9);
+    expect(v.errori).toEqual([]);
+    const g = applicaAiTurniGuida(piano(), v);
+    expect(g.errori).toEqual([]);
+    expect(g.valore.driverShifts[1].handovers.map((h: any) => h.atMin)).toEqual([H(8, 0), H(18, 15)]);
+  });
+});
+
 describe("richiesta", () => {
   it("orari HH:MM, vettura nuova con un codice libero", () => {
     const r = leggiRichiesta({ scenarioId: id(99), operazioni: [{ op: "pezzo", vettura: "U007", dalle: "17:30", verso: "nuova", tipo: "10m" }] }, ["U001", "U015"]);
