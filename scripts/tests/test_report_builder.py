@@ -1575,7 +1575,7 @@ def test_il_cruscotto_del_carico_di_lavoro_in_apertura():
     assert "1.1 Carico di lavoro dei turni guida" in sintesi
     # U1 della prova ha una corsa di 3 ore: il più pesante è lui; U3 è fra i pesanti per la staffetta
     assert "<b>2 pesanti</b>, 1 medio e 0 leggeri" in sintesi
-    assert "Il più pesante è il <b>U1</b> (87: 3h00 di guida senza scendere" in sintesi
+    assert "Il turno più pesante è <b>U1</b> (87: 3h00 di guida senza scendere" in sintesi
     assert "2 turni guidano più di 2 ore di fila senza scendere dal bus" in sintesi
     assert "5h59 di guida senza scendere; 5h59 senza una pausa di 15′; 86% del lavoro alla guida" in sintesi
     assert "Turni per indice di carico" in sintesi and "I turni pesanti" in sintesi

@@ -897,7 +897,13 @@ router.post("/service-program/scenarios/:id/report", async (req: Request, res: R
     };
     const dossier = await buildProcessDossier(String(req.params.id), typeof b.dssId === "string" ? b.dssId : null, extra);
     const built = await runReportBuilder(dossier, req.log);
-    const title = dossier.meta.title ?? `Relazione · ${dossier.meta.udpName ?? dossier.meta.projectName ?? dossier.meta.scenarioName ?? ""}`.trim();
+    // Il titolo salvato è quello stampato sulla relazione (progetto e giorno di
+    // servizio, «Rete festiva · domenica 29 novembre 2026»): lo decide il
+    // Python (report_ufficiale.titolo_completo) e arriva nel summary. Il nome
+    // dell'UdP no: porta il «(340 corse)» di quando è stata creata.
+    const titoloStampato = typeof built.summary?.title === "string" ? built.summary.title.trim().slice(0, 200) : "";
+    const title = dossier.meta.title || titoloStampato
+      || `Relazione · ${dossier.meta.projectName ?? dossier.meta.scenarioName ?? ""}`.trim();
     if (b.persist === false) {
       res.json({ title, summary: built.summary, html: built.html, dossier: b.includeDossier ? dossier : undefined });
       return;

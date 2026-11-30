@@ -133,7 +133,7 @@ def test_ogni_capitolo_comincia_in_cima_a_una_pagina(stampa):
     titoli, inizio = _capitoli(stampa)
     assert set(inizio) == {i for i, _ in titoli}, f"capitoli non trovati in cima a una pagina: {set(i for i, _ in titoli) - set(inizio)}"
     assert list(inizio.values()) == sorted(inizio.values())
-    assert inizio["domanda"] >= 1, "il cruscotto ha la sua pagina"
+    assert inizio["domanda"] == 2, "pagina 1 la copertina, pagina 2 il cruscotto, il capitolo 01 a pagina 3"
 
 
 def test_nessuna_pagina_vuota_ne_mezza_vuota_a_meta_capitolo(stampa):
@@ -189,10 +189,35 @@ def test_testatina_e_numero_di_pagina_dalla_seconda(stampa):
     pagine = stampa["pagine"]
     n = len(pagine)
     assert f"pagina 1 di {n}" not in pagine[0], "la prima pagina non ha il numero"
+    assert "<sf/>" in pagine[0], "ma ha <sf/> a pie' di pagina"
     for i in range(1, n):
         assert f"pagina {i + 1} di {n}" in pagine[i], f"pagina {i + 1} senza numero"
-        assert "Argos · Progetto di prova" in pagine[i].splitlines()[0] or "Progetto di prova" in pagine[i][:400], \
-            f"pagina {i + 1} senza testatina"
+        prima = next(r for r in pagine[i].splitlines() if r.strip())
+        assert prima.strip() == "Progetto di prova · domenica 29 novembre 2026", f"pagina {i + 1}: testatina «{prima.strip()}»"
+
+
+def _righe(pdf: str, pagina: int) -> list[str]:
+    """Le righe di una pagina (pdftotext -f N -l N), senza testatina, piede e righe vuote."""
+    t = subprocess.run(["pdftotext", "-layout", "-f", str(pagina), "-l", str(pagina), pdf, "-"],
+                       capture_output=True, text=True, check=True).stdout
+    return [r.strip() for r in t.splitlines()
+            if r.strip() and not re.search(r"pagina \d+ di \d+|^\s*<sf/>\s*$|· domenica 29 novembre 2026$", r)]
+
+
+def test_pagina_1_racconta_l_esito_e_pagina_2_e_il_cruscotto(stampa):
+    p1 = _righe(stampa["pdf"], 1)
+    testo1 = "\n".join(p1)
+    assert any(r == "Progetto di prova" for r in p1) and "domenica 29 novembre 2026" in testo1
+    assert "In sintesi".upper() in testo1.upper()
+    for voce in ("Costo giornaliero", "Corse", "Vetture", "Turni guida"):
+        assert voce.upper() in testo1.upper(), voce
+    assert "La giornata" in testo1
+    assert "340 corse" not in testo1 and "30/11/2026 17:06" in testo1
+    assert "Il turno più pesante è" in testo1
+    p2 = _righe(stampa["pdf"], 2)
+    assert p2[0] == "Cruscotto", p2[:2]
+    assert "Nota di metodo" in p2[-1], f"la pagina 2 finisce con l'indice, non con «{p2[-1]}»"
+    assert "In sintesi".upper() not in "\n".join(p2).upper()
 
 
 def test_argos_trova_ancora_tutti_i_capitoli(stampa):

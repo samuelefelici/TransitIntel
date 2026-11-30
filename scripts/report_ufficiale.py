@@ -249,25 +249,107 @@ def _durata(m) -> str:
 #  CRUSCOTTO (prima pagina)
 # ═══════════════════════════════════════════════════════════════
 
-def render_cruscotto(d: dict, N: dict) -> str:
+GIORNI = ("lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica")
+MESI = ("gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre",
+        "ottobre", "novembre", "dicembre")
+
+
+def _data_lunga(iso) -> str:
+    """«2026-11-29» → «domenica 29 novembre 2026»: la data per esteso del titolo.
+    Una data che non si legge da' stringa vuota (il titolo resta senza data)."""
+    try:
+        g = _dt.date.fromisoformat(str(iso or "")[:10])
+    except ValueError:
+        return ""
+    return f"{GIORNI[g.weekday()]} {g.day} {MESI[g.month - 1]} {g.year}"
+
+
+def _data_ora(testo) -> str:
+    """«2026-11-30 17:06» (anche con la T dell'ISO) → «30/11/2026 17:06»: l'unico
+    formato numerico delle date nel documento (la data di produzione)."""
+    t = str(testo or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?", t)
+    if not m:
+        return t
+    return f"{m[3]}/{m[2]}/{m[1]}" + (f" {m[4]}:{m[5]}" if m[4] else "")
+
+
+def _senza_conteggio(nome) -> str:
+    """Il nome dell'unità di validità senza il «(340 corse)» finale: e' il numero
+    di quando l'unità e' stata creata, non si aggiorna, e accanto ai conteggi veri
+    del documento sembra un errore."""
+    return re.sub(r"\s*\(\s*\d+\s+corse\s*\)\s*$", "", str(nome or "")).strip()
+
+
+def _giorno_tipo(m: dict) -> str:
+    """«Festivo · Domenica (scuole aperte) (festivo/domenica_aperte/-)» → «Festivo ·
+    Domenica (scuole aperte)»: Cerbero mette il codice tecnico nell'ultima
+    parentesi; le parentesi del nome restano."""
+    return re.sub(r"\s*\([^()]*\)\s*$", "", str(m.get("dayType") or "")).strip()
+
+
+def numero_grande(etichetta: str, valore: str, nota_html: str, tema: str) -> str:
+    """Uno dei quattro numeri della prima pagina: stessa struttura delle tessere
+    (etichetta, valore, nota), in grande. `nota_html` e' gia' HTML sicuro."""
+    return (f'<div class="t grande" style="--tema:{TEMA[tema]}"><div class="t-l">{esc(etichetta)}</div>'
+            f'<div class="t-v">{esc(valore)}</div><div class="t-n">{nota_html}</div></div>')
+
+
+def render_copertina(d: dict, N: dict) -> str:
+    """Pagina 1: chi legge solo questa deve sapere com'e' andata. Titolo (il
+    progetto e il giorno), i dati del documento, la sintesi, i quattro numeri
+    che contano e la giornata in un grafico. I dettagli sono nel cruscotto."""
     m = d.get("meta") or {}
     titolo = titolo_del_documento(d)
-    gen = m.get("generatedAt") or _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-    giorno = str(m.get("dayType") or "").split("(")[0].strip()
-    dati = [("Progetto", m.get("projectName")), ("Unità di validità", m.get("udpName")),
-            ("Giorno di servizio", rb._data_it(m.get("serviceDate"))), ("Giorno-tipo", giorno),
-            ("Turni guida", m.get("dssName")), ("Prodotta il", gen)]
-    out = ['<section class="cruscotto" id="cruscotto">',
-           f'<header class="testata">{marchio_cerbero()}<div class="t-centro">Relazione del programma di esercizio</div>{marchio_sf()}</header>',
+    data = _data_lunga(m.get("serviceDate"))
+    giorno = _giorno_tipo(m)
+    categoria = giorno.split("·")[0].strip()
+    scenario = str(m.get("scenarioName") or "")
+    turni = str(m.get("dssName") or "")
+    dati = [("Scenario", scenario), ("Unità di validità", _senza_conteggio(m.get("udpName"))), ("Giorno-tipo", giorno),
+            # il nome dei turni guida salvati distingue due piani dello stesso scenario
+            # (32 o 30 turni); se e' il nome dello scenario ripetuto, non dice niente
+            ("Turni guida", turni if turni and turni != scenario else ""),
+            ("Prodotta il", _data_ora(m.get("generatedAt") or _dt.datetime.now().strftime("%Y-%m-%d %H:%M")))]
+    out = ['<section class="copertina">',
+           f'<header class="testata">{marchio_cerbero()}<div class="t-centro">Relazione del programma di esercizio</div></header>',
            '<div class="titolo">',
-           f'<div class="occhiello">{esc(giorno or "Programma di esercizio")}</div>',
+           f'<div class="occhiello">Programma di esercizio{" · " + esc(categoria) if categoria else ""}</div>',
            f'<h1>{esc(titolo)}</h1>',
+           f'<div class="sottotitolo">{esc(data)}</div>' if data else "",
            '<dl class="dati">' + "".join(f'<div><dt>{esc(k)}</dt><dd>{esc(str(v))}</dd></div>' for k, v in dati if v) + "</dl>",
            "</div>"]
     if m.get("isTest"):
         out.append('<div class="banner"><b>Versione di prova.</b> '
                    + esc(m.get("testNote") or "I costi unitari e i fuorilinea non sono ancora verificati: i valori economici sono indicativi.")
                    + "</div>")
+    out.append('<div class="intero chiave"><div class="k-t">In sintesi</div><ul>'
+               + "".join(f'<li style="--tema:{TEMA[t]}">{x}</li>' for t, x in punti_chiave(d, N)) + "</ul></div>")
+    eco, st = N["eco"], N["st"]
+    if eco:
+        colore = BUONO if eco["margine"] >= 0 else CRITICO
+        copre = f' · copre il {fmt_n(eco["copertura"], 0)}%' if eco["copertura"] is not None else ""
+        nota_costo = f'<b style="color:{colore}">margine {esc(fmt_eur(eco["margine"]))}</b>{esc(copre)}'
+    else:
+        nota_costo = esc(f'vetture {fmt_eur(N["costoVetture"])} · guida {fmt_eur(N["costoGuida"])}')
+    composizione = " · ".join(f'{st["byType"].get(k, 0)} {rb.DUTY_TYPE_LABEL[k].lower()}' for k in rb.DUTY_TYPE_ORDER if st["byType"].get(k))
+    out.append('<div class="intero"><div class="numeri">'
+               + numero_grande("Costo giornaliero", fmt_eur(N["costo"]), nota_costo, "economia")
+               + numero_grande("Corse", fmt_n(N["nCorse"]), esc(f'{fmt_n(N["nLinee"])} linee · {fmt_n(N["kmLinea"], 0)} km in linea'), "servizio")
+               + numero_grande("Vetture", fmt_n(N["vetture"]), esc(f'picco {fmt_n(N["piccoVetture"])} in linea insieme'), "vetture")
+               + numero_grande("Turni guida", fmt_n(N["turni"]),
+                               esc(" · ".join(x for x in (composizione, f'lavoro medio {_durata(N["lavoroMedio"])}') if x)), "guida")
+               + "</div></div>")
+    out.append(rg.giornata(N["ore"], N["corseOra"], N["vettureOra"], N["conducentiOra"], "La giornata",
+                           sottotitolo="Corse in partenza ogni ora, vetture in linea e conducenti in servizio.", width=900, height=230,
+                           colori={"corse": "#cbd5e1", "vetture": TEMA["vetture"], "conducenti": TEMA["guida"]}))
+    out.append("</section>")
+    return "".join(out)
+
+
+def render_cruscotto(d: dict, N: dict) -> str:
+    """Pagina 2: tutti i numeri del programma per tema, le due barre (dove va il
+    costo, carico dei turni guida) e l'indice dei capitoli."""
     eco, st, car = N["eco"], N["st"], N["carico"]
     # ── economia
     g_eco = [tessera("Costo giornaliero", fmt_eur(N["costo"]), f'vetture {fmt_eur(N["costoVetture"])} · guida {fmt_eur(N["costoGuida"])}')]
@@ -315,27 +397,25 @@ def render_cruscotto(d: dict, N: dict) -> str:
         g_cam.append(tessera("Auto aziendali (picco)", f'{N["autoPicco"]}' + (f' / {N["autoDisponibili"]}' if N["autoDisponibili"] is not None else ""),
                              "per i cambi in linea",
                              "critico" if N["autoDisponibili"] is not None and N["autoPicco"] > N["autoDisponibili"] else None))
+    out = ['<section class="cruscotto" id="cruscotto">',
+           '<div class="pag-testa"><div class="pag-t">Cruscotto</div>'
+           '<div class="pag-s">I numeri del programma per tema; i capitoli che seguono li spiegano uno per uno.</div></div>']
     out.append('<div class="intero gruppi">'
                + gruppo("Economia", "economia", g_eco) + gruppo("Servizio", "servizio", g_srv)
                + gruppo("Turni macchina", "vetture", g_vet) + gruppo("Turni guida", "guida", g_gui)
                + gruppo("Qualità e carico", "qualita", g_qua) + gruppo("Cambi", "cambi", g_cam) + "</div>")
-    # ── due grafici
-    out.append('<div class="due">')
-    out.append(rg.giornata(N["ore"], N["corseOra"], N["vettureOra"], N["conducentiOra"], "La giornata",
-                           sottotitolo="Corse in partenza ogni ora, vetture in linea e conducenti in servizio.", height=170,
-                           colori={"corse": "#cbd5e1", "vetture": TEMA["vetture"], "conducenti": TEMA["guida"]}))
+    # ── le due barre
     parti_costo = [("Vetture", N["costoVetture"], TEMA["vetture"]), ("Conducenti", N["costoGuida"], TEMA["guida"])]
-    blocco = rg.barra_parti(parti_costo, "Dove va il costo", sottotitolo="Costo giornaliero fra vetture e conducenti.",
-                            fmt=lambda v: fmt_eur(v), height=40)
+    barre = [rg.barra_parti(parti_costo, "Dove va il costo", sottotitolo="Costo giornaliero fra vetture e conducenti.",
+                            fmt=lambda v: fmt_eur(v), height=40)]
     if car["n"]:
-        blocco += rg.barra_parti([("leggeri", car["leggeri"], BUONO), ("medi", car["medi"], ATTENZIONE), ("pesanti", car["pesanti"], CRITICO)],
-                                 "Carico dei turni guida", sottotitolo="Turni per classe di carico (indice 0–100).",
-                                 fmt=lambda v: f"{fmt_n(v)} turni", height=40)
-    out.append(f'<div>{blocco}</div></div>')
-    # ── i punti chiave
-    out.append('<div class="chiave"><div class="k-t">In sintesi</div><ul>'
-               + "".join(f'<li style="--tema:{TEMA[t]}">{x}</li>' for t, x in punti_chiave(d, N)) + "</ul></div>")
-    out.append('<nav class="indice">' + "".join(f'<a href="#{i_}">{esc(t)}</a>' for i_, t in TOC[1:]) + "</nav>")
+        barre.append(rg.barra_parti([("leggeri", car["leggeri"], BUONO), ("medi", car["medi"], ATTENZIONE), ("pesanti", car["pesanti"], CRITICO)],
+                                    "Carico dei turni guida", sottotitolo="Turni per classe di carico (indice 0–100).",
+                                    fmt=lambda v: f"{fmt_n(v)} turni", height=40))
+    out.append('<div class="intero due barre">' + "".join(f"<div>{b}</div>" for b in barre) + "</div>")
+    # ── l'indice: chiude la pagina
+    out.append('<nav class="indice" aria-label="Indice"><div class="i-t">In questo documento</div><div class="i-c">'
+               + "".join(f'<a href="#{i_}">{esc(t)}</a>' for i_, t in TOC[1:]) + "</div></nav>")
     out.append("</section>")
     return "".join(out)
 
@@ -361,7 +441,7 @@ def punti_chiave(d: dict, N: dict) -> list[tuple[str, str]]:
     if car["n"]:
         piu = car["turni"][0]
         out.append(("guida", f'Carico medio <b>{fmt_n(car["indiceMedio"], 0)}/100</b>: {rb.classi_in_parole(car)}. '
-                             f'Il più pesante è il {esc(piu["turno"])} ({piu["indice"]}).'))
+                             f'Il turno più pesante è {esc(piu["turno"])} ({piu["indice"]}).'))
     if N["cambiLinea"]:
         luoghi = Counter(c["luogo"] for c in N["cambiLinea"])
         lg, n = luoghi.most_common(1)[0]
@@ -371,8 +451,20 @@ def punti_chiave(d: dict, N: dict) -> list[tuple[str, str]]:
 
 
 def titolo_del_documento(d: dict) -> str:
+    """Il titolo in prima pagina: quello dato a mano a Cerbero, se c'e',
+    altrimenti il nome del progetto («Rete festiva»). Il nome tecnico dello
+    scenario resta nei dati della copertina e nel <title> del file."""
     m = d.get("meta") or {}
-    return str(m.get("scenarioName") or m.get("title") or "Relazione del programma di esercizio")
+    return str(m.get("title") or m.get("projectName") or m.get("scenarioName") or "Relazione del programma di esercizio")
+
+
+def titolo_completo(d: dict) -> str:
+    """Titolo e giorno di servizio in una riga («Rete festiva · domenica 29
+    novembre 2026»): la testatina delle pagine stampate e il titolo con cui
+    Cerbero salva la relazione (arriva col summary_of), cosi' non divergono."""
+    titolo = titolo_del_documento(d)
+    data = _data_lunga((d.get("meta") or {}).get("serviceDate"))
+    return f"{titolo} · {data}" if data else titolo
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -954,14 +1046,26 @@ body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Seg
 .sf-barra {{ display: block; width: 100%; height: 2px; border-radius: 2px; background: {ARANCIO}; margin-top: 4px;
   box-shadow: 0 0 6px rgba(235,82,0,.55); }}
 .sf-sito {{ font-size: 9px; color: #78716c; letter-spacing: .06em; margin-top: 4px; }}
-/* cruscotto */
-.cruscotto .titolo {{ margin: 12px 0 8px; }}
+/* prima pagina: titolo, dati, sintesi, i quattro numeri, la giornata */
+.copertina .titolo {{ margin: 22px 0 14px; }}
 .occhiello {{ font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: {ARANCIO}; }}
-.cruscotto h1 {{ font-size: 25px; line-height: 1.15; margin: 4px 0 10px; letter-spacing: -.015em; }}
-.dati {{ display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0; }}
-.dati div {{ display: flex; gap: 6px; align-items: baseline; }}
+.copertina h1 {{ font-size: 34px; line-height: 1.1; margin: 6px 0 2px; letter-spacing: -.02em; }}
+.sottotitolo {{ font-size: 16px; color: #57534e; margin-bottom: 14px; }}
+.dati {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin: 0; padding: 10px 0 0; border-top: 1px solid #e7e4de; }}
+.dati div {{ display: flex; flex-direction: column; gap: 1px; min-width: 0; }}
 .dati dt {{ font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: #78716c; }}
-.dati dd {{ margin: 0; font-size: 12px; font-weight: 600; }}
+.dati dd {{ margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }}
+.copertina .chiave {{ margin: 12px 0; padding: 10px 14px; }}
+.numeri {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }}
+.t.grande {{ background: rgba(255,255,255,.95); border: 1px solid #e7e4de; border-top: 4px solid var(--tema); border-radius: 8px; padding: 10px 12px; }}
+.t.grande .t-l {{ font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #57534e; }}
+.t.grande .t-v {{ font-size: 30px; line-height: 1.1; letter-spacing: -.02em; margin: 4px 0 3px; }}
+.t.grande .t-n {{ font-size: 11px; color: #57534e; line-height: 1.3; }}
+/* pagina 2: cruscotto */
+.pag-testa {{ padding: 4px 0 8px; margin-bottom: 10px; border-bottom: 2px solid {INCHIOSTRO}; }}
+.pag-t {{ font-size: 21px; font-weight: 800; letter-spacing: -.01em; }}
+.pag-s {{ font-size: 12.5px; color: #57534e; margin-top: 2px; }}
+.barre {{ grid-template-columns: 1fr 1fr; }}
 .gruppi {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }}
 .gruppo {{ background: rgba(255,255,255,.95); border: 1px solid #e7e4de; border-top: 4px solid var(--tema); border-radius: 8px; padding: 8px 10px 6px; }}
 .g-t {{ font-size: 10px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--tema); margin-bottom: 4px; }}
@@ -976,8 +1080,10 @@ body.uff {{ background: #f4f2ee; color: {INCHIOSTRO}; font-family: "Inter", "Seg
 .chiave ul {{ margin: 0; padding: 0; list-style: none; }}
 .chiave li {{ position: relative; padding-left: 14px; margin: 3px 0; font-size: 12px; line-height: 1.4; }}
 .chiave li::before {{ content: ""; position: absolute; left: 0; top: 6px; width: 7px; height: 7px; border-radius: 2px; background: var(--tema); }}
-.indice {{ display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 10.5px; margin-top: 8px; padding-top: 6px; border-top: 1px solid #e7e4de; }}
-.indice a {{ color: #57534e; text-decoration: none; }}
+.indice {{ margin-top: 12px; padding-top: 8px; border-top: 1px solid #e7e4de; }}
+.i-t {{ font-size: 10px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: #57534e; margin-bottom: 6px; }}
+.i-c {{ display: grid; grid-template-columns: 1fr 1fr; gap: 4px 24px; font-size: 12px; }}
+.indice a {{ color: {INCHIOSTRO}; text-decoration: none; padding: 3px 0; border-bottom: 1px dotted #d6d3d1; }}
 /* capitoli */
 .cap {{ margin-top: 34px; }}
 .cap-testa {{ display: flex; align-items: center; gap: 14px; padding: 10px 0 10px; margin-bottom: 10px; border-bottom: 2px solid var(--tema); }}
@@ -1013,13 +1119,13 @@ table.compatta td {{ font-size: 11px; }}
   font-size: 10.5px; color: #78716c; }}
 /* La pagina stampata: testatina in alto (titolo e data), il marchio <sf/> in
    basso a sinistra e «pagina N di M» in basso a destra, con i margin box di
-   @page. La prima pagina non li ha. Chi non li conosce (Safari) li ignora e
-   stampa la pagina senza, il resto non cambia. */
+   @page. La prima pagina ha solo <sf/>. Chi non li conosce (Safari) li ignora
+   e stampa la pagina senza, il resto non cambia. */
 @page {{ size: A4 portrait; margin: 15mm 11mm 15mm;
   @top-left {{ content: "{_stringa_css(testatina)}"; font: 600 7.5pt "Inter", "Segoe UI", sans-serif; color: #78716c; }}
   @bottom-left {{ content: "<sf/>"; font: 800 9pt ui-monospace, "SF Mono", Menlo, monospace; color: {ARANCIO}; }}
   @bottom-right {{ content: "pagina " counter(page) " di " counter(pages); font: 600 7.5pt "Inter", "Segoe UI", sans-serif; color: #78716c; }} }}
-@page :first {{ @top-left {{ content: none; }} @bottom-left {{ content: none; }} @bottom-right {{ content: none; }} }}
+@page :first {{ @top-left {{ content: none; }} @bottom-right {{ content: none; }} }}
 @media print {{
   body.uff {{ background: #fff; font-size: 12px; }}
   .uff .page {{ max-width: none; padding: 0; box-shadow: none; background: transparent; }}
@@ -1027,7 +1133,7 @@ table.compatta td {{ font-size: 11px; }}
   .chiusura {{ display: none; }}
   /* ogni capitolo comincia su una pagina sua: il bianco va a fine capitolo,
      dove si accetta, e non a meta' */
-  .cruscotto {{ break-after: page; page-break-after: always; }}
+  .copertina, .cruscotto {{ break-after: page; page-break-after: always; }}
   .cap {{ break-before: page; page-break-before: always; margin-top: 0; }}
   .cap-testa {{ break-after: avoid; page-break-after: avoid; }}
   .cap-testa + * {{ break-before: avoid; page-break-before: avoid; }}
@@ -1038,22 +1144,15 @@ table.compatta td {{ font-size: 11px; }}
      ma il titolo resta attaccato alla prima fila */
   .uff figure.viz.divisibile {{ break-inside: auto; page-break-inside: auto; }}
   .uff figure.viz.divisibile figcaption {{ break-after: avoid; page-break-after: avoid; }}
-  /* il cruscotto sta in una pagina sola, indice compreso */
-  .cruscotto .titolo {{ margin: 8px 0 6px; }}
-  .cruscotto .due figure.viz {{ margin: 0 0 4px; }}
-  .cruscotto .chiave {{ margin: 6px 0; padding: 6px 10px; }}
-  .cruscotto .chiave li {{ margin: 2px 0; font-size: 11.5px; line-height: 1.35; }}
-  .indice {{ display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 2px 10px;
-    font-size: 9.5px; margin-top: 4px; padding-top: 4px; }}
 }}
 """
 
 
 def build(d: dict) -> str:
     m = d.get("meta") or {}
-    titolo = titolo_del_documento(d)
+    titolo = titolo_completo(d)
     N = numeri(d)
-    parti = [render_cruscotto(d, N)]
+    parti = [render_copertina(d, N), render_cruscotto(d, N)]
     for render, nome in ((render_domanda, "domanda e territorio"), (render_linee, "linee e percorrenze"),
                          (render_scambi, "scambi e coincidenze"), (render_distribuzione, "corse nella giornata"),
                          (render_turni, "turni"), (render_vetture, "assegnazione delle vetture"),
@@ -1061,12 +1160,14 @@ def build(d: dict) -> str:
         parti.append(rb._capitolo(lambda dd, r=render: r(dd, N), d, nome))
     if m.get("allegati"):
         parti.append(rb._capitolo(rb.render_appendix, d, "allegati"))
-    gen = m.get("generatedAt") or _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-    testatina = f'{titolo} · {rb._data_it(m.get("serviceDate"))}' if m.get("serviceDate") else titolo
+    gen = _data_ora(m.get("generatedAt") or _dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
+    # il <title> (e quindi il nome proposto per il PDF) e' il nome completo dello scenario
+    nome_file = str(m.get("scenarioName") or titolo)
+    # <sf/> sta a pie' di pagina: in stampa nei margini (css), a schermo qui in fondo
     chiusura = (f'<footer class="chiusura"><span>{esc(titolo)} · relazione generata da Cerbero Scheduling Engine il {esc(gen)}</span>'
-                f'<span class="sf" style="font-size:13px"><span class="sf-k">&lt;</span>sf<span class="sf-k">/&gt;</span></span></footer>')
+                f'{marchio_sf()}</footer>')
     return (f'<!doctype html><html lang="it"><head><meta charset="utf-8">'
-            f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(titolo)}</title>'
-            f'<style>{css(testatina)}</style></head><body class="uff">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(nome_file)}</title>'
+            f'<style>{css(titolo)}</style></head><body class="uff">'
             f'<img class="filigrana" src="{_filigrana()}" alt="" aria-hidden="true">'
             f'<div class="page">{"".join(parti)}{chiusura}</div></body></html>')
