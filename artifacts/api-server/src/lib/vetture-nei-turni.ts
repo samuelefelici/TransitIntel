@@ -64,6 +64,13 @@ const eDeposito = (e: any) => e && e.type === "depot";
 const eRientro = (e: any) => e && e.type === "deadhead" && (e.depotLeg === "in" || /^rientro/i.test(String(e.routeName ?? "")));
 const eUscita = (e: any) => e && e.type === "deadhead" && (e.depotLeg === "out" || /^uscita/i.test(String(e.routeName ?? "")));
 
+/** Sposta di d minuti un orario (minuti e, se c'è, "HH:MM"). */
+function sposta(o: any, campoMin: string, campoOra: string, d: number): void {
+  if (!o || !d || !num(o[campoMin])) return;
+  o[campoMin] += d;
+  if (typeof o[campoOra] === "string") o[campoOra] = hhmm(o[campoMin]);
+}
+
 /** Il nome di una tratta col deposito, coi km nuovi se il nome li porta ("Rientro Ancona (2.1 Km)"). */
 function nomeConKm(nome: unknown, km: number): string {
   const s = String(nome ?? "");
@@ -379,55 +386,125 @@ export function applicaAiTurniGuida(result: unknown, vett: EsitoVetture): EsitoG
     if (!meta) { out.errori.push(`corsa delle ${hhmm(t.departureMin)}: nessun conducente guida la vettura ${sp.a} prima e dopo quella corsa`); continue; }
     if (meta.rip === daRip) continue;
     if ((daRip.trips ?? []).length <= 1) { out.errori.push(`corsa delle ${hhmm(t.departureMin)}: è l'unica della ripresa del turno ${daSh.driverId}`); continue; }
+    const ordinate = [...daRip.trips].sort((x: any, y: any) => x.departureMin - y.departureMin);
+    const eraPrima = ordinate[0] === t, eraUltima = ordinate[ordinate.length - 1] === t;
     daRip.trips = daRip.trips.filter((x: any) => x !== t);
+    // la ripresa che perde la corsa al bordo finisce (o comincia) con la corsa accanto
+    if (eraUltima) {
+      const d = ordinate[ordinate.length - 2].arrivalMin - t.arrivalMin;
+      sposta(daRip, "serviceEndMin", "serviceEndTime", d); sposta(daRip, "endMin", "endTime", d);
+      if (num(daRip.workMin)) daRip.workMin += d;
+      if (daRip.carPoolReturn) { sposta(daRip.carPoolReturn, "departMin", "departTime", d); sposta(daRip.carPoolReturn, "arriveMin", "arriveTime", d); }
+    }
+    if (eraPrima) {
+      const d = ordinate[1].departureMin - t.departureMin;
+      sposta(daRip, "serviceStartMin", "serviceStartTime", d); sposta(daRip, "startMin", "startTime", d);
+      if (num(daRip.workMin)) daRip.workMin -= d;
+      if (daRip.carPoolOut) { sposta(daRip.carPoolOut, "departMin", "departTime", d); sposta(daRip.carPoolOut, "arriveMin", "arriveTime", d); }
+    }
     meta.rip.trips = [...meta.rip.trips, t].sort((x: any, y: any) => x.departureMin - y.departureMin);
     rifaiVetture(daRip); rifaiVetture(meta.rip);
     toccati.add(String(daSh.driverId)); toccati.add(String(meta.sh.driverId));
     out.cambi.push(`corsa ${t.routeName ?? ""} delle ${hhmm(t.departureMin)}: dal turno ${daSh.driverId} al turno ${meta.sh.driverId}`);
   }
 
-  // 3. i passaggi di vettura: chi guida ogni vettura, in ordine
+  // 3. i passaggi di vettura: chi guida ogni vettura, in ordine (solo le vetture toccate)
+  const toccate = new Set(vett.vetture);
   const pezzi = new Map<string, { driver: string; da: number; a: number }[]>();
   for (const sh of shifts) for (const rip of (sh.riprese ?? [])) {
     const perV = new Map<string, any[]>();
-    for (const t of (rip.trips ?? [])) { const v = String(t.vehicleId ?? ""); if (v) perV.set(v, [...(perV.get(v) ?? []), t]); }
+    for (const t of (rip.trips ?? [])) { const v = String(t.vehicleId ?? ""); if (toccate.has(v)) perV.set(v, [...(perV.get(v) ?? []), t]); }
     for (const [v, ts] of perV) {
       const l = pezzi.get(v) ?? [];
       l.push({ driver: String(sh.driverId), da: Math.min(...ts.map(t => t.departureMin)), a: Math.max(...ts.map(t => t.arrivalMin)) });
       pezzi.set(v, l);
     }
   }
-  const coppie = new Set<string>();
-  const nuoveInDeposito: { v: string; out: string; in: string; at: number; taken: number }[] = [];
-  const toccate = new Set(vett.vetture);
+  interface Coppia { v: string; out: string; in: string; a: number; da: number; dep: any | null }
+  const coppie: Coppia[] = [];
   for (const [v, l] of pezzi) {
-    if (!toccate.has(v)) continue;
     l.sort((x, y) => x.da - y.da);
     const voci: any[] = veicoli.find(s => String(s.vehicleId) === v)?.trips ?? [];
     for (let i = 0; i + 1 < l.length; i++) {
       if (l[i].driver === l[i + 1].driver) continue;
-      coppie.add(`${v}|${l[i].driver}|${l[i + 1].driver}`);
-      const dep = voci.find(e => eDeposito(e) && e.departureMin >= l[i].a && e.arrivalMin <= l[i + 1].da);
-      if (dep) nuoveInDeposito.push({ v, out: l[i].driver, in: l[i + 1].driver, at: dep.departureMin, taken: dep.arrivalMin });
+      const dep = voci.find(e => eDeposito(e) && e.departureMin >= l[i].a && e.arrivalMin <= l[i + 1].da) ?? null;
+      coppie.push({ v, out: l[i].driver, in: l[i + 1].driver, a: l[i].a, da: l[i + 1].da, dep });
     }
   }
-  const chiave = (h: any) => `${h.vehicleId}|${h.outgoingDriver}|${h.incomingDriver}`;
+
+  // i passaggi salvati: nell'elenco del piano e/o dentro i turni (un piano
+  // salvato a parte può averli solo dentro i turni)
+  interface Salvato { v: string; out: string; in: string; at: number; top: any | null; viste: { sh: any; h: any }[]; deposito: boolean }
+  const salvati: Salvato[] = [];
+  const trovaSalvato = (v: string, o: string, i: string, at: number) =>
+    salvati.find(x => x.v === v && x.out === o && x.in === i && Math.abs(x.at - at) <= 1);
   const globali: any[] = Array.isArray(valore?.handovers) ? valore.handovers : [];
-  const esistenti = new Set(globali.map(chiave));
-  const tolti = globali.filter(h => toccate.has(String(h.vehicleId)) && !coppie.has(chiave(h)));
-  if (Array.isArray(valore?.handovers)) valore.handovers = globali.filter(h => !tolti.includes(h));
-  const aggiunti = nuoveInDeposito.filter(x => !esistenti.has(`${x.v}|${x.out}|${x.in}`));
-  for (const x of aggiunti) {
-    if (!coppie.has(`${x.v}|${x.out}|${x.in}`)) continue;
-    const base = { vehicleId: x.v, atMin: x.at, atTime: hhmm(x.at), takenMin: x.taken, takenTime: hhmm(x.taken), unattendedMin: 0,
+  for (const h of globali) {
+    const v = String(h?.vehicleId ?? ""), o = String(h?.outgoingDriver ?? ""), i = String(h?.incomingDriver ?? "");
+    const at = num(h?.atMin) ? h.atMin : 0;
+    salvati.push({ v, out: o, in: i, at, top: h, viste: [], deposito: h?.kind === "depot" });
+  }
+  for (const sh of shifts) for (const h of (Array.isArray(sh.handovers) ? sh.handovers : [])) {
+    const v = String(h?.vehicleId ?? ""), me = String(sh.driverId), altro = String(h?.otherDriver ?? "");
+    const [o, i] = h?.role === "incoming" ? [altro, me] : [me, altro];
+    const at = num(h?.atMin) ? h.atMin : 0;
+    const x = trovaSalvato(v, o, i, at);
+    if (x) x.viste.push({ sh, h });
+    else salvati.push({ v, out: o, in: i, at, top: null, viste: [{ sh, h }], deposito: h?.kind === "depot" });
+  }
+
+  const usati = new Set<Salvato>();
+  const nuovi: Coppia[] = [];
+  for (const c of coppie) {
+    const cand = salvati.filter(x => !usati.has(x) && x.v === c.v && x.out === c.out && x.in === c.in)
+      .sort((x, y) => Math.abs(x.at - c.a) - Math.abs(y.at - c.a))[0];
+    if (!cand) { nuovi.push(c); continue; }
+    usati.add(cand);
+    // il passaggio resta: orari nuovi se la vettura si lascia (o si prende) a un'altra ora
+    const aggiorna = (h: any) => {
+      const atPrima = num(h.atMin) ? h.atMin : null;
+      if (c.dep) { h.atMin = c.dep.departureMin; h.takenMin = c.dep.arrivalMin; }
+      else if (atPrima == null || Math.abs(atPrima - c.a) > 1) {
+        h.atMin = c.a;
+        const presa = num(h.takenMin) ? h.takenMin : c.a;
+        h.takenMin = Math.min(Math.max(presa, c.a), c.da);
+        if ("unattendedMin" in h || num(h.unattendedMin)) h.unattendedMin = Math.max(0, h.takenMin - h.atMin);
+      } else return false;
+      if (atPrima === h.atMin) return false;
+      if ("atTime" in h) h.atTime = hhmm(h.atMin);
+      if ("takenTime" in h) h.takenTime = hhmm(h.takenMin);
+      return true;
+    };
+    let cambiato = false;
+    if (cand.top) cambiato = aggiorna(cand.top) || cambiato;
+    for (const { sh, h } of cand.viste) {
+      if (aggiorna(h)) { cambiato = true; if ("label" in h || "description" in h) Object.assign(h, testiDelCambio(h)); toccati.add(String(sh.driverId)); }
+    }
+    if (cambiato) out.cambi.push(`vettura ${c.v}: il passaggio dal turno ${c.out} al turno ${c.in} ora è alle ${hhmm(c.dep ? c.dep.departureMin : c.a)}`);
+  }
+
+  // quelli che non valgono più si tolgono (solo sulle vetture toccate)
+  const tolti = salvati.filter(x => toccate.has(x.v) && !usati.has(x));
+  if (Array.isArray(valore?.handovers)) valore.handovers = globali.filter(h => !tolti.some(x => x.top === h));
+  for (const x of tolti) {
+    for (const { sh, h } of x.viste) { sh.handovers = sh.handovers.filter((y: any) => y !== h); toccati.add(String(sh.driverId)); }
+    out.cambi.push(`vettura ${x.v}: non c'è più il passaggio dal turno ${x.out} al turno ${x.in} delle ${hhmm(x.at)}`);
+    if (!x.deposito) out.errori.push(`vettura ${x.v}: il cambio in linea delle ${hhmm(x.at)} fra ${x.out} e ${x.in} non vale più, va rifatto il giro`);
+  }
+
+  // quelli nuovi: in deposito si aggiungono, in linea no (va rifatto il giro)
+  for (const c of nuovi) {
+    if (!c.dep) { out.errori.push(`vettura ${c.v}: fra ${c.out} e ${c.in} servirebbe un cambio in linea nuovo alle ${hhmm(c.a)}, va rifatto il giro`); continue; }
+    const at = c.dep.departureMin, taken = c.dep.arrivalMin;
+    const base = { vehicleId: c.v, atMin: at, atTime: hhmm(at), takenMin: taken, takenTime: hhmm(taken), unattendedMin: 0,
       atStop: "Deposito", cluster: null, kind: "depot", cutType: "inter", tripId: "", routeName: "" };
     if (Array.isArray(valore?.handovers)) {
-      valore.handovers.push({ ...base, clusterName: "", outgoingDriver: x.out, incomingDriver: x.in, carDriverTo: x.in, carDriverFrom: x.out,
+      valore.handovers.push({ ...base, clusterName: "", outgoingDriver: c.out, incomingDriver: c.in, carDriverTo: c.in, carDriverFrom: c.out,
         incomingMode: "depot", outgoingMode: "depot",
-        description: `Vettura ${x.v}: il turno ${x.out} la riporta in deposito alle ${hhmm(x.at)}, il turno ${x.in} la riprende in deposito alle ${hhmm(x.taken)}.` });
+        description: `Vettura ${c.v}: il turno ${c.out} la riporta in deposito alle ${hhmm(at)}, il turno ${c.in} la riprende in deposito alle ${hhmm(taken)}.` });
       valore.handovers.sort((a: any, b: any) => a.atMin - b.atMin);
     }
-    for (const [cod, role, other] of [[x.out, "outgoing", x.in], [x.in, "incoming", x.out]] as const) {
+    for (const [cod, role, other] of [[c.out, "outgoing", c.in], [c.in, "incoming", c.out]] as const) {
       const sh = shifts.find(s => String(s.driverId) === cod);
       if (!sh) continue;
       const vista: any = { ...base, clusterName: "Deposito", role, otherDriver: other, mode: "depot", otherVehicle: null };
@@ -435,29 +512,13 @@ export function applicaAiTurniGuida(result: unknown, vett: EsitoVetture): EsitoG
       sh.handovers = [...(Array.isArray(sh.handovers) ? sh.handovers : []), vista].sort((a: any, b: any) => (a.atMin ?? 0) - (b.atMin ?? 0));
       toccati.add(cod);
     }
-    out.cambi.push(`vettura ${x.v}: il turno ${x.out} la riporta in deposito alle ${hhmm(x.at)}, il turno ${x.in} la riprende alle ${hhmm(x.taken)}`);
+    out.cambi.push(`vettura ${c.v}: il turno ${c.out} la riporta in deposito alle ${hhmm(at)}, il turno ${c.in} la riprende alle ${hhmm(taken)}`);
   }
-  for (const h of tolti) {
-    for (const [cod, role, other] of [[h.outgoingDriver, "outgoing", h.incomingDriver], [h.incomingDriver, "incoming", h.outgoingDriver]]) {
-      const sh = shifts.find(s => String(s.driverId) === String(cod));
-      if (!sh || !Array.isArray(sh.handovers)) continue;
-      sh.handovers = sh.handovers.filter((v: any) => !(String(v.vehicleId) === String(h.vehicleId) && v.role === role && String(v.otherDriver) === String(other)));
-      toccati.add(String(cod));
-    }
-    out.cambi.push(`vettura ${h.vehicleId}: non c'è più il passaggio dal turno ${h.outgoingDriver} al turno ${h.incomingDriver} delle ${hhmm(h.atMin)}`);
-  }
+
   // le frasi del foglio seguono i passaggi
   for (const sh of shifts) {
     if (!toccati.has(String(sh.driverId)) || !Array.isArray(sh.handovers)) continue;
     if (Array.isArray(sh.vehicleHandoverLabels)) sh.vehicleHandoverLabels = sh.handovers.map((h: any) => h.label).filter(Boolean);
-  }
-  // un passaggio in linea che non vale più non si rifà qui: va rifatto il giro
-  for (const h of tolti) if (h.kind !== "depot") out.errori.push(`vettura ${h.vehicleId}: il cambio in linea delle ${hhmm(h.atMin)} fra ${h.outgoingDriver} e ${h.incomingDriver} non vale più`);
-  // e uno nuovo fuori deposito nemmeno
-  for (const k of coppie) {
-    if (esistenti.has(k)) continue;
-    const [v, o, i] = k.split("|");
-    if (!nuoveInDeposito.some(x => x.v === v && x.out === o && x.in === i)) out.errori.push(`vettura ${v}: fra ${o} e ${i} servirebbe un cambio in linea nuovo, va rifatto il giro`);
   }
 
   out.turni = [...toccati].sort();
