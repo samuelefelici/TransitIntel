@@ -151,7 +151,7 @@ def _bollino(colore: str | None, nome: str = "") -> tuple[str, str]:
 
 # ── Tempi di percorrenza per ora di partenza, una linea per riquadro ──
 def percorrenze_per_linea(pannelli: Sequence[dict], titolo: str, sottotitolo: str = "", nota: str = "",
-                          ora0: int = 5, ora1: int = 26, larghezza: int = 290) -> str:
+                          ora0: int = 5, ora1: int = 26, larghezza: int = 290, altezza: int | None = None) -> str:
     """pannelli: [{linea, colore, versi: [{nome, corse: [(partenza_min, durata_min)]}]}].
 
     Ogni riquadro e' una linea: l'asse orizzontale e' la giornata (uguale per
@@ -160,7 +160,7 @@ def percorrenze_per_linea(pannelli: Sequence[dict], titolo: str, sottotitolo: st
     punta si vede subito; una piatta dice che l'orario non segue il traffico."""
     if not pannelli:
         return ""
-    W, H = larghezza, round(larghezza * 118 / 290)
+    W, H = larghezza, altezza or round(larghezza * 118 / 290)
     left, right, top, bottom = 30, 8, 8, 20
     pw, ph = W - left - right, H - top - bottom
     t0, t1 = ora0 * 60, ora1 * 60
@@ -194,7 +194,7 @@ def percorrenze_per_linea(pannelli: Sequence[dict], titolo: str, sottotitolo: st
                 svg.append(f'<path d="{d_}" fill="none" stroke="{st}" stroke-width="1.2" stroke-opacity="0.55"{tratteggio}/>')
             for a, b in pts:
                 svg.append(f'<circle cx="{X(a):.1f}" cy="{Y(b):.1f}" r="2.6" fill="{st if k == 0 else "#ffffff"}" stroke="{st}" stroke-width="1.2">'
-                           f'<title>{esc(v["nome"])} · partenza {hm(a)}: {fmt_n(b)} minuti</title></circle>')
+                           f'<title>{esc(v["nome"])} · partenza {rc.ora_asse(a)}: {fmt_n(b)} minuti</title></circle>')
             if pts:
                 ds = sorted(b for _, b in pts)
                 righe_tab.append((p["linea"], v["nome"], fmt_n(len(pts)), f'{fmt_n(ds[0])}′', f'{fmt_n(ds[len(ds) // 2])}′', f'{fmt_n(ds[-1])}′'))
@@ -215,6 +215,64 @@ def percorrenze_per_linea(pannelli: Sequence[dict], titolo: str, sottotitolo: st
     file = "".join(f'<div class="intero fila-pannelli"><div class="pannelli">{"".join(celle[i:i + 3])}</div></div>'
                    for i in range(0, len(celle), 3))
     return rc.figure(titolo, file, subtitle=sottotitolo, table=tab, note=nota, classe="divisibile")
+
+
+# ── Le percorrenze di tutte le linee su una scala sola ──
+def fasce_percorrenza(righe: Sequence[dict], titolo: str, sottotitolo: str = "", nota: str = "",
+                      width: int = 900, row_h: int = 15) -> str:
+    """righe: [{linea, colore, verso, durate: [minuti]}], gia' nell'ordine voluto.
+
+    Una riga per linea e verso; la barra va dalla corsa piu' breve alla piu'
+    lunga, sulla stessa scala per tutte le righe, e il trattino chiaro e' la
+    mediana. Una barra corta (o un punto) e' una linea con la stessa percorrenza
+    tutto il giorno; una barra lunga, una linea che cambia con le ore."""
+    righe = [r for r in righe if r.get("durate")]
+    if not righe:
+        return ""
+    tutte = [x for r in righe for x in r["durate"]]
+    lo = max(0, math.floor(min(tutte) / 5) * 5)
+    hi = max(lo + 10, math.ceil(max(tutte) / 5) * 5)
+    bl_w, verso_w, val_w, top, bottom = 40, 196, 58, 20, 6
+    left = bl_w + verso_w + 6
+    pw = width - left - val_w
+    height = top + len(righe) * row_h + bottom
+    X = lambda m: left + pw * (m - lo) / (hi - lo)  # noqa: E731
+    passo = 5 if hi - lo <= 40 else 10
+    out = [f'<svg class="chart" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-label="{esc(titolo)}">']
+    for g in range(lo, hi + 1, passo):
+        x = X(g)
+        out.append(f'<line x1="{x:.1f}" y1="{top - 4}" x2="{x:.1f}" y2="{height - bottom}" stroke="{GRID}" stroke-width="1"/>'
+                   f'<text x="{x:.1f}" y="{top - 8}" font-size="9.5" fill="{MUTED}" text-anchor="middle" font-family=\'{FONT}\'>{g}′</text>')
+    tab = []
+    for i, r in enumerate(righe):
+        y = top + i * row_h
+        cy = y + row_h / 2
+        sf, tx = _bollino(r["colore"], r["linea"])
+        bordo = bordo_bollino(sf)
+        tratto_b = f' stroke="{bordo}" stroke-width="1"' if bordo else ""
+        verso = str(r.get("verso") or "")
+        verso = verso if len(verso) <= 36 else verso[:35].rstrip() + "…"
+        ds = sorted(r["durate"])
+        a, b, med = ds[0], ds[-1], ds[len(ds) // 2]
+        col = colore_tratto(r["colore"])
+        out.append(f'<rect x="1" y="{y + 1.5:.1f}" width="{bl_w - 8}" height="{row_h - 3}" rx="3" fill="{sf}"{tratto_b}/>'
+                   f'<text x="{1 + (bl_w - 8) / 2:.1f}" y="{cy + 3.4:.1f}" font-size="9.5" font-weight="700" fill="{tx}" '
+                   f'text-anchor="middle" font-family=\'{FONT}\'>{esc(r["linea"])}</text>'
+                   f'<text x="{bl_w}" y="{cy + 3.4:.1f}" font-size="9.5" fill="{INK2}" font-family=\'{FONT}\'>{esc(verso)}</text>')
+        titolo_r = f'{r["linea"]} {r.get("verso") or ""}: {len(ds)} corse, da {a}′ a {b}′ (mediana {med}′)'
+        if b > a:
+            out.append(f'<rect x="{X(a):.1f}" y="{cy - 3:.1f}" width="{X(b) - X(a):.1f}" height="6" rx="3" fill="{col}">'
+                       f'<title>{esc(titolo_r)}</title></rect>'
+                       f'<rect x="{X(med) - 1:.1f}" y="{cy - 2:.1f}" width="2" height="4" fill="#ffffff"/>')
+        else:
+            out.append(f'<circle cx="{X(a):.1f}" cy="{cy:.1f}" r="3.5" fill="{col}"><title>{esc(titolo_r)}</title></circle>')
+        out.append(f'<text x="{width - val_w + 6}" y="{cy + 3.4:.1f}" font-size="9.5" fill="{INK}" font-family=\'{FONT}\'>'
+                   f'{f"{a}–{b}′" if b > a else f"{a}′"}</text>')
+        tab.append((r["linea"], r.get("verso") or "", fmt_n(len(ds)), f"{a}′", f"{med}′", f"{b}′"))
+    out.append("</svg>")
+    tabella = rc._table(["Linea", "Verso", "Corse", "Più breve", "Mediana", "Più lunga"], tab,
+                        caption="Durate delle corse per linea e verso", numeric_from=2)
+    return rc.figure(titolo, "".join(out), subtitle=sottotitolo, table=tabella, note=nota)
 
 
 # ── La giornata in un colpo d'occhio: corse per ora (colonne), vetture e conducenti (linee) ──
@@ -241,7 +299,7 @@ def giornata(ore: Sequence[int], corse: Sequence[float], vetture: Sequence[float
     for i, h in enumerate(ore):
         x = left + banda * i
         out.append(f'<rect x="{x + banda * 0.14:.1f}" y="{Y(corse[i]):.1f}" width="{banda * 0.72:.1f}" height="{ph * corse[i] / vtop:.1f}" '
-                   f'rx="2" fill="{c_corse}"><title>{_ora(h)}:00 · {fmt_n(corse[i])} corse in partenza</title></rect>')
+                   f'rx="2" fill="{c_corse}"><title>{rc.ora_asse(h * 60)} · {fmt_n(corse[i])} corse in partenza</title></rect>')
         if i % 2 == 0:
             out.append(f'<text x="{x + banda / 2:.1f}" y="{height - 7}" font-size="9" fill="{MUTED}" text-anchor="middle" font-family=\'{FONT}\'>{_ora(h)}</text>')
     for vals, col, nome in ((vetture, c_vett, "vetture in linea"), (conducenti, c_cond, "conducenti in servizio")):
@@ -251,7 +309,7 @@ def giornata(ore: Sequence[int], corse: Sequence[float], vetture: Sequence[float
     out.append("</svg>")
     legenda = rc._legend(["corse in partenza", "vetture in linea", "conducenti in servizio"], [c_corse, c_vett, c_cond])
     tab = rc._table(["Ora", "Corse", "Vetture", "Conducenti"],
-                    [(f"{_ora(h)}:00", fmt_n(corse[i]), fmt_n(vetture[i]), fmt_n(conducenti[i])) for i, h in enumerate(ore)],
+                    [(rc.ora_asse(h * 60), fmt_n(corse[i]), fmt_n(vetture[i]), fmt_n(conducenti[i])) for i, h in enumerate(ore)],
                     caption="La giornata ora per ora")
     return rc.figure(titolo, "".join(out), subtitle=sottotitolo, legend=legenda, table=tab)
 

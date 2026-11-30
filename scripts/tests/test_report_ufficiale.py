@@ -2,6 +2,7 @@
 capitoli nell'ordine del ragionamento, i marchi, i colori delle linee."""
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -108,9 +109,11 @@ def test_linee_coi_loro_colori_e_tempi_di_percorrenza_nella_giornata():
     cap = html[html.index('id="linee"'):html.index('id="scambi"')]
     # arancio chiaro: numero scuro e un bordo di 1 px piu' scuro che lo stacca dal foglio
     assert '<span class="bl" style="background:#ff9900;color:#0f172a;box-shadow:inset 0 0 0 1px #d68100">1/4</span>' in cap
-    assert ">NORD - SUD<" in cap, "il nome lungo senza «LINEA 1-4»"
-    assert 'class="pannello"' in cap and "<strong>Tempi di percorrenza nell&#x27;arco della giornata</strong>" in cap
-    assert "verso Capolinea Sud" in cap and "verso Capolinea Nord" in cap
+    assert ">Nord - Sud<" in cap, "il nome lungo senza «LINEA 1-4», scritto per bene"
+    # tutte le linee su una scala sola, ogni verso una riga
+    assert "<strong>Quanto dura una corsa, linea per linea</strong>" in cap
+    fasce = cap[cap.index("Quanto dura una corsa"):]
+    assert "verso Capolinea Sud" in fasce and "verso Capolinea Nord" in fasce and ">3</text>" in fasce
     # la distribuzione delle corse: colonne per linea e mappa di calore
     dist = html[html.index('id="distribuzione"'):html.index('id="turni"')]
     assert "Corse in partenza ora per ora, per linea" in dist and "Il ritmo di ogni linea" in dist
@@ -136,8 +139,39 @@ def test_vetture_per_la_centrale_operativa_e_cambi_in_linea():
     assert "Passaggi di vettura in deposito" in vet and "centrale operativa" in vet
     cam = html[html.index('id="cambi"'):html.index('id="metodo"')]
     assert "Dove si cambia vettura" in cam and "Nodo Nord" in cam, "la mappa dei luoghi di cambio"
-    assert "Lo schema dei cambi in linea" in cam
+    # un solo schema, nel capitolo 6, coi due marcatori; il capitolo 7 ci rimanda
+    assert "Lo schema dei cambi in linea" not in html and "capitolo 6 («Chi guida ogni vettura, ora per ora»)" in cam
+    assert "numeri nei quadrati sono le righe dei passaggi in deposito" in vet and "nei cerchi le righe dei cambi in linea" in vet
     assert "10′ (11:40–11:50)" in cam, "la vettura ferma senza conducente"
+
+
+def test_cambi_numerati_da_uno_senza_buchi_nello_schema_e_nella_tabella():
+    d = _con_cambi(_con_linee(_dossier()))
+    N = ru.numeri(d)
+    for elenco in (N["cambiLinea"], N["cambiDeposito"]):
+        assert [c["n"] for c in elenco] == list(range(1, len(elenco) + 1))
+        assert [c["at"] for c in elenco] == sorted(c["at"] for c in elenco), "in ordine di ora"
+    html = rb.build(d)
+    cam = html[html.index('id="cambi"'):html.index('id="metodo"')]
+    righe = re.findall(r"<tr><td[^>]*>(\d+)</td>", cam)
+    assert [int(x) for x in righe] == list(range(1, len(N["cambiLinea"]) + 1))
+
+
+def test_testi_puliti():
+    assert ru.plurale(1, "volta", "volte") == "1 volta" and ru.plurale(2, "volta", "volte") == "2 volte"
+    assert ru.ora(440) == "7:20" and ru.ora(1540) == "1:40⁺¹" and ru.ora("25:22") == "1:22⁺¹" and ru.ora(None) == "–"
+    casi = {"PIAZZA XX SETTEMBRE": "Piazza XX Settembre", "Piazza Iv Maggio": "Piazza IV Maggio",
+            "P.ZA DEL MERCATO": "P.za del Mercato", "STAZIONE F.S. (CAP. 6)": "Stazione F.S. (Cap. 6)",
+            "VIA DELL'ORTO": "Via dell'Orto", "Corso Mario rossi": "Corso Mario Rossi", "C.D.": "C.D.",
+            "V.LE DELLA REPUBBLICA - CAPOLINEA": "V.le della Repubblica - Capolinea", "STAZIONE FS": "Stazione FS",
+            "Piazza U.Rossi Centro": "Piazza U.Rossi Centro", "": ""}
+    for dentro, fuori in casi.items():
+        assert ru.nome_fermata(dentro) == fuori, (dentro, ru.nome_fermata(dentro))
+    # niente «comune di –» se il nome manca, niente «1 volte»
+    d = _con_cambi(_con_linee(_dossier()))
+    d.setdefault("analisi", {}).setdefault("territorio", {})["comune"] = {"abitanti": 1000}
+    html = rb.build(d)
+    assert "comune di –" not in html and not re.search(r"\b1 volte", html)
 
 
 def test_un_capitolo_rotto_non_si_porta_via_il_documento(monkeypatch):
@@ -257,3 +291,35 @@ def test_font_incorporato_e_peso_degli_allegati():
     allegati = sum(len(m) for m in _re.findall(r"data:(?:font/woff2|image/png);base64,[A-Za-z0-9+/=]+", html))
     assert allegati < 400 * 1024, allegati
     assert len(b64.b64decode(ru._immagine("fonts/inter-400.woff2").split(",", 1)[1])) > 10000
+
+
+def test_sui_dati_di_prova_mappa_nota_linee_e_orari_tornano():
+    """Il dossier di prova (una giornata vera, anonima): i cambi sulla mappa e
+    nella nota sono tutti, ogni linea e' nel grafico a scala comune, gli orari
+    sono in un formato solo."""
+    import html as H
+    d = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "dossier_relazione.json")))
+    html = rb.build(d)
+    N = ru.numeri(d)
+    cam = html[html.index('id="cambi"'):html.index('id="metodo"')]
+    assert len(N["cambiLinea"]) == 22
+    if '<figure class="viz"><figcaption><strong>Dove si cambia vettura</strong>' in cam:
+        # la mappa c'e': i suoi luoghi e quelli della nota fanno tutti i cambi
+        fig = cam[cam.index("Dove si cambia vettura"):cam.index("</figure>", cam.index("Dove si cambia vettura"))]
+        per_luogo = {n: int(c) for n, c in re.findall(r'<tr><td>([^<]+)</td><td class="num">(\d+)</td>', fig)}
+        assert sum(per_luogo.values()) == 22
+        nota_ = re.search(r"Senza coordinate, quindi non sulla mappa: ([^<]*)\.", cam)
+        for nome, k in re.findall(r"([^,]+?) \((\d+) cambi?o?\)", nota_.group(1) if nota_ else ""):
+            assert per_luogo[H.unescape(nome.strip())] == int(k)
+    else:
+        # nessun luogo ha le coordinate: la nota li dice tutti, coi loro cambi
+        nota_ = re.search(r"non c'è la mappa: ([^<]*)\.</p>", cam)
+        assert nota_ and sum(int(k) for k in re.findall(r"\((\d+) cambi?o?\)", nota_.group(1))) == 22
+    lin = html[html.index('id="linee"'):html.index('id="scambi"')]
+    f = lin[lin.index("Quanto dura una corsa"):lin.index("</figure>", lin.index("Quanto dura una corsa"))]
+    in_fasce = set(re.findall(r'font-weight="700" fill="[^"]+" text-anchor="middle" font-family=[^>]*>([^<]+)</text>', f))
+    assert {str(t.get("routeName")) for t in ru.corse_di_servizio(d)} <= in_fasce, "nessuna linea scompare"
+    testo = " ".join(H.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S))).split())
+    assert not re.findall(r"\b2[4-9]:\d\d\b", testo), "dopo mezzanotte si scrive 1:40⁺¹"
+    assert not re.findall(r"(?<![\d:/])0\d:\d\d\b", testo) and "(+1)" not in testo
+    assert not re.search(r"\b1 volte|comune di –| Iv ", testo)
