@@ -114,17 +114,17 @@ def test_palette_is_the_reference_instance():
 
 
 def test_builder_on_empty_and_partial_dossier():
-    html = rb.build({})
+    html = rb.build_esteso({})
     assert "<h1>" in html and "Relazione" in html
     for _, title in rb.TOC:
         assert title in html
-    html2 = rb.build({"meta": {"isTest": True}, "final": {"vsp": {"metrics": {"vehicles": 0}}}})
+    html2 = rb.build_esteso({"meta": {"isTest": True}, "final": {"vsp": {"metrics": {"vehicles": 0}}}})
     assert "Versione di prova" in html2
 
 
 def test_builder_full_dossier_sections_and_summary():
     d = _dossier()
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     for needle in ("1. Sintesi", "Diagramma tempo-vettura", "Diagramma tempo-turno", "Distribuzione del nastro",
                    "Valori unitari in uso", "Scenari confrontati", "Fogli turno macchina", "Fogli turno guida",
                    "violazione di prova", "Tariffa oraria conducente", "Regole di struttura", "Sonda di spostamento", "Disegno della rete",
@@ -144,7 +144,7 @@ def test_le_analisi_fatte_finiscono_tutte_nel_documento():
     servizio produce, non solo il risultato: il ciclo integrato con i suoi
     giri, il termometro del feedback, la sonda con le sue lezioni, la regola
     della sagoma e la mappa delle coincidenze."""
-    html = rb.build(_dossier())
+    html = rb.build_esteso(_dossier())
     for needle in ("7. Il ciclo integrato", "I giri del ciclo", "Come il segnale si è mosso",
                    "La sonda: spostare corse per salvare un turno", "Il controllo", "La memoria",
                    "8. Coincidenze fra linee", "Le relazioni che l'orario realizza",
@@ -164,7 +164,7 @@ def test_il_documento_regge_senza_le_analisi_nuove():
     d = _dossier()
     d["final"].pop("vcsp", None)
     d.pop("analisi", None)
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     assert "7. Il ciclo integrato" in html and "senza retroazione" in html
     assert "8. Coincidenze fra linee" in html and "non disponibile" in html
 
@@ -275,7 +275,7 @@ def test_un_capitolo_rotto_non_si_porta_via_la_relazione(monkeypatch, capsys):
     def esplode(_d):
         raise TypeError("unsupported format string passed to dict.__format__")
     monkeypatch.setattr(rb, "render_coincidenze", esplode)
-    html = rb.build(_dossier())
+    html = rb.build_esteso(_dossier())
     assert "non e' stato prodotto" in html.replace("'", "'")
     assert "TypeError" in html
     # Il resto c'e' tutto.
@@ -1214,7 +1214,7 @@ def _con_incasso(d):
 
 def test_l_incasso_e_il_margine_stanno_in_sintesi_e_nei_costi():
     d = _con_incasso(_dossier())
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     eco = rb.economia(d)
     # costo del documento: vetture al netto delle penalità d'arco (100 − 12) + guida 600
     assert round(eco["costo"], 2) == 688.0 and round(eco["margine"], 2) == round(86.32 - 688.0, 2)
@@ -1228,17 +1228,17 @@ def test_l_incasso_e_il_margine_stanno_in_sintesi_e_nei_costi():
     assert "1 corse senza un percorso misurabile" in html and "Urbano di Jesi" in html
     s = rb.summary_of(d)
     assert s["incassoEur"] == 86.32 and s["serviceKmPercorsi"] == 30.0 and s["margineEur"] == round(86.32 - 688.0, 2)
-    assert "9. Costi, incasso e margine" in s["sections"]
+    assert "5. Turni macchina e turni guida" in s["sections"]
 
 
 def test_senza_incasso_il_capitolo_lo_dice():
     d = _dossier()
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     assert rb.economia(d) is None
     assert "Incasso non calcolato" in html and "Incasso giornaliero" not in html
     assert "km di linea (stima)" in html
     d["incasso"] = {"errore": "incasso non calcolato: reti non lette"}
-    assert "reti non lette" in rb.build(d)
+    assert "reti non lette" in rb.build_esteso(d)
     assert "incassoEur" not in rb.summary_of(d)
 
 
@@ -1288,7 +1288,7 @@ def test_lo_schema_dei_cambi_racconta_ogni_cambio():
     righe = rb.righe_schema_cambi(d)
     assert [r["label"] for r in righe] == ["V1"] and righe[0]["span"] == (420, 900)
     assert {sg["duty"] for sg in righe[0]["segments"]} == {"U1", "U2"}
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     assert "6.3 Cambi in linea" in html and "Schema dei cambi in linea" in html
     assert "6.4 Verifiche normative" in html and "6.5 Elenco dei turni" in html
     assert "2 cambi</b>: 1 in linea e 1 in deposito" in html
@@ -1314,9 +1314,9 @@ def test_i_passaggi_in_deposito_stanno_in_relazione_per_la_centrale_operativa():
 
 def test_senza_cambi_lo_schema_lo_dice():
     d = _dossier()
-    assert "Il dossier non porta i cambi in linea" in rb.build(d)
+    assert "Il dossier non porta i cambi in linea" in rb.build_esteso(d)
     d["final"]["crew"]["handovers"] = []
-    assert "Nessun cambio" in rb.build(d)
+    assert "Nessun cambio" in rb.build_esteso(d)
 
 
 # ── Controllo del documento: i numeri sono quelli dei turni guida salvati ────
@@ -1331,11 +1331,11 @@ def _ricalcolato(d):
 def test_i_turni_ricalcolati_dopo_il_giro_si_dicono():
     d = _dossier()
     assert not rb.turni_ricalcolati(d), "stessi turni del giro: niente da dire"
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     assert "ricalcolati dopo il giro" not in html and "↳ turni guida di questo documento" not in html
     d = _ricalcolato(d)
     assert rb.turni_ricalcolati(d)
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     # sintesi: il giro ne aveva 3, il documento 2
     assert "ricalcolati dopo il giro</b>: il giro selezionato ne aveva 3 (1 interi, 1 semiunici, 1 spezzati), qui sono 2 (1 interi, 1 spezzati)" in html
     # la campagna va dal primo giro a QUESTO piano, coi numeri del documento
@@ -1380,7 +1380,7 @@ def test_i_cambi_si_contano_una_volta_sola():
 
 def test_piccole_cose_del_documento():
     d = _con_incasso(_dossier())
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     # il diagramma dei turni dice il tipo intero, non le prime quattro lettere
     assert "U2 · Spezzato" in html and "U2 · spez<" not in html
     # i valori unitari stanno nel capitolo 9
@@ -1570,7 +1570,7 @@ def test_il_cruscotto_del_carico_di_lavoro_in_apertura():
                  (655, 685), (688, 714), (715, 745), (748, 774), (775, 805), (808, 834)]
     d["final"]["crew"]["driverShifts"].append(
         _duty("U3", "intero", [_piece("V1", 475, 834, [("44", s, e) for s, e in staffetta])], 391, 391))
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     sintesi = html.split('id="rete"')[0]
     assert "1.1 Carico di lavoro dei turni guida" in sintesi
     # U1 della prova ha una corsa di 3 ore: il più pesante è lui; U3 è fra i pesanti per la staffetta
@@ -1587,5 +1587,5 @@ def test_il_cruscotto_del_carico_di_lavoro_in_apertura():
 def test_senza_turni_guida_niente_cruscotto():
     d = _dossier()
     d["final"]["crew"]["driverShifts"] = []
-    html = rb.build(d)
+    html = rb.build_esteso(d)
     assert "Carico di lavoro" not in html and "carico" not in rb.summary_of(d)
