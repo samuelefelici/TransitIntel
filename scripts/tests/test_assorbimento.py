@@ -208,11 +208,16 @@ def _un_bus(fasce):
 
 
 def test_tre_turni_da_quattro_ore_diventano_due():
-    # 24 anelli di 25′ dalle 07:00 alle 19:00 sullo stesso bus, in tre turni da 8 anelli
+    # 24 anelli di 25′ dalle 07:00 alle 19:00 sullo stesso bus, in tre turni da 8 anelli.
+    # Tre ricotture da semi diversi, come in produzione (lì sono a tempo): la
+    # ricerca è casuale e una sola può fermarsi su due semiunici, che i tetti
+    # percentuali scartano. Da quando auto e rientri sono lavoro, lo stacco di
+    # 95′ fra due pezzi in linea è 70′ fermi in deposito, non più un semiunico:
+    # le strade per arrivare a due turni sono meno.
     config, clusters, bds, blocks, duties = _un_bus([(0, 8), (8, 16), (16, 24)])
     assert len(duties) == 3 and all(d.duty_type == "intero" for d in duties)
     nuovi, info = ca.assorbi(duties, blocks, config, clusters, bds,
-                             scadenza=time.monotonic() + 120, max_iterazioni=3000)
+                             scadenza=time.monotonic() + 120, max_iterazioni=3000, ricotture=3)
     assert info["accettata"] and len(nuovi) == 2
     assert _corse(nuovi) == _corse(duties)
     assert v4.validate_all_bds(nuovi, bds, clusters)["totalViolations"] == 0

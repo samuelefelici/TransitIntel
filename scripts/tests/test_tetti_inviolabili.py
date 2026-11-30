@@ -96,10 +96,12 @@ def test_fuori_tetto_vuol_dire_invalido():
     assert v4.classify_duty(_duty("intero", 435, 435), BDS, CLUSTERS) == "intero"
     assert v4.classify_duty(_duty("intero", 441, 441), BDS, CLUSTERS) == "invalido"
     assert v4.classify_duty(_duty("intero", 445, 445), BDS, CLUSTERS) == "invalido"
-    # semiunico: 555/480 con interruzione nella finestra
-    assert v4.classify_duty(_duty("semiunico", 555, 480, 90, segs=2), BDS, CLUSTERS) == "semiunico"
-    assert v4.classify_duty(_duty("semiunico", 558, 480, 90, segs=2), BDS, CLUSTERS) == "invalido"
-    assert v4.classify_duty(_duty("semiunico", 555, 483, 90, segs=2), BDS, CLUSTERS) == "invalido"
+    # semiunico: 555/480 con interruzione nella finestra. I pezzi finiscono e
+    # cominciano in linea: 120′ di stacco meno 10′ d'auto al rientro, 5′ di
+    # pre-turno e 10′ d'auto all'uscita fanno 95′ fermi in deposito.
+    assert v4.classify_duty(_duty("semiunico", 555, 480, 120, segs=2), BDS, CLUSTERS) == "semiunico"
+    assert v4.classify_duty(_duty("semiunico", 558, 480, 120, segs=2), BDS, CLUSTERS) == "invalido"
+    assert v4.classify_duty(_duty("semiunico", 555, 483, 120, segs=2), BDS, CLUSTERS) == "invalido"
 
 
 def test_classificatore_e_validazione_dicono_la_stessa_cosa():

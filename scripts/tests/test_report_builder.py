@@ -1589,3 +1589,20 @@ def test_senza_turni_guida_niente_cruscotto():
     d["final"]["crew"]["driverShifts"] = []
     html = rb.build_esteso(d)
     assert "Carico di lavoro" not in html and "carico" not in rb.summary_of(d)
+
+
+def test_l_interruzione_va_dal_rientro_alla_pre_ripresa():
+    """Nel semiunico la banda d'interruzione è il tempo fermo in deposito:
+    dalla fine della prima ripresa (10′ d'auto dopo l'ultima corsa) all'inizio
+    della seconda (5′ di pre-turno e 10′ d'auto prima della prima corsa).
+    Nell'intero resta lo stacco di servizio."""
+    a = _piece("V1", 440, 620, [("1/4", 440, 610)])
+    b = _piece("V2", 700, 900, [("3", 715, 900)])
+    a.update(serviceEndMin=610, transferBackMin=10)
+    b.update(serviceStartMin=715, preTurnoMin=5, transferMin=10)
+    bande = lambda tipo: [s for s in rb.duty_gantt_rows([_duty("U9", tipo, [a, b], 460, 380, 80)])[0]["segments"]
+                          if s["kind"] == "break"]
+    semi = bande("semiunico")
+    assert [(s["start"], s["end"]) for s in semi] == [(620, 700)]
+    assert "interruzione 10:20→11:40 (80′)" in semi[0]["text"]
+    assert [(s["start"], s["end"]) for s in bande("intero")] == [(610, 715)]
