@@ -288,7 +288,7 @@ router.get("/planning-studio/:projectId/timetables/route/:routeId", async (req, 
     const rowsQ = await db.execute<any>(sql.raw(`
       SELECT t.id AS trip_id, COALESCE(t.headsign, v.headsign) AS headsign, t.direction,
              t.attributes AS attributes,
-             v.code AS variant_code,
+             t.variant_id, v.code AS variant_code,
              st.stop_id, st.stop_seq, st.departure_time, st.arrival_time,
              s.name AS stop_name
       FROM ps_trips t
@@ -302,11 +302,11 @@ router.get("/planning-studio/:projectId/timetables/route/:routeId", async (req, 
       ORDER BY t.id, st.stop_seq
     `));
 
-    interface TripRow { tripId: string; headsign: string | null; directionId: number | null; variantCode: string | null; attributes: any; stops: Array<{ stopId: string; stopName: string | null; time: string | null }> }
+    interface TripRow { tripId: string; headsign: string | null; directionId: number | null; variantId: string | null; variantCode: string | null; attributes: any; stops: Array<{ stopId: string; stopName: string | null; time: string | null }> }
     const trips = new Map<string, TripRow>();
     for (const r of rowsQ.rows as any[]) {
       let t = trips.get(r.trip_id);
-      if (!t) { t = { tripId: r.trip_id, headsign: r.headsign, directionId: r.direction, variantCode: r.variant_code ?? null, attributes: r.attributes ?? {}, stops: [] }; trips.set(r.trip_id, t); }
+      if (!t) { t = { tripId: r.trip_id, headsign: r.headsign, directionId: r.direction, variantId: r.variant_id ?? null, variantCode: r.variant_code ?? null, attributes: r.attributes ?? {}, stops: [] }; trips.set(r.trip_id, t); }
       t.stops.push({ stopId: r.stop_id, stopName: r.stop_name, time: (r.departure_time ?? r.arrival_time ?? null) });
     }
 
@@ -386,6 +386,13 @@ router.get("/planning-studio/:projectId/timetables/route/:routeId", async (req, 
           // Il CODICE PERCORSO della variante segue la corsa: serve alle viste
           // (elenco corse, locandine) e ad Argos per ragionare per percorso.
           variantCode: t.variantCode,
+          // Il percorso (la variante) e i capolinea veri della corsa: la prima
+          // e l'ultima fermata servite, nell'ordine di stop_seq come gli orari
+          // qui sotto. Con questi si confronta una linea coi cartellini senza
+          // rileggere ogni passaggio.
+          variantId: t.variantId,
+          firstStopName: t.stops.find((s2) => s2.time)?.stopName ?? null,
+          lastStopName: [...t.stops].reverse().find((s2) => s2.time)?.stopName ?? null,
           firstTime: t.stops.find((s2) => s2.time)?.time ?? "99:99:99",
           // Arrivo AUTOREVOLE (ultima fermata per stop_seq): partenza/arrivo
           // NON vanno dedotti dal vettore `times`, che è allineato al master —
