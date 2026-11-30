@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { genereStacco, etichettaStacco } from "./stacco-turno";
+import { genereStacco, etichettaStacco, minutiFraRiprese } from "./stacco-turno";
 
 describe("lo stacco fra due riprese", () => {
   it("interruzione solo nei semiunici e negli spezzati", () => {
@@ -20,5 +20,20 @@ describe("lo stacco fra due riprese", () => {
     expect(etichettaStacco("intero", 36)).toBe("Riserva");
     expect(etichettaStacco("intero", 64)).toBe("Riserva");
     expect(etichettaStacco("semiunico", 79)).toBe("Interruzione");
+  });
+});
+
+describe("i minuti fra le riprese (come il motore)", () => {
+  it("nei semiunici e negli spezzati l'interruzione non contiene i 12′ di pre-ripresa", () => {
+    expect(minutiFraRiprese("semiunico", 76)).toBe(64);
+    expect(minutiFraRiprese("spezzato", 185)).toBe(173);
+    expect(minutiFraRiprese("semiunico", 8)).toBe(0);
+  });
+  it("vale il pre/post-ripresa della configurazione", () => {
+    expect(minutiFraRiprese("semiunico", 100, { preRipresa: 8, postRipresa: 3 })).toBe(89);
+  });
+  it("negli interi lo stacco resta intero: è attesa pagata", () => {
+    expect(minutiFraRiprese("intero", 37)).toBe(37);
+    expect(minutiFraRiprese("supplemento", 20)).toBe(20);
   });
 });

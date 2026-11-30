@@ -985,6 +985,9 @@ export default function DriverWorkspace({
           ...s,
           type: (rr.type as DriverShiftType) ?? s.type,
           bdsValidation: rr.bdsValidation ?? s.bdsValidation,
+          ...(typeof rr.interruptionMin === "number"
+            ? { interruptionMin: rr.interruptionMin, interruption: rr.interruptionMin > 0 ? formatDuration(rr.interruptionMin) : null }
+            : {}),
           ...(typeof rr.transferMin === "number" ? { preTurnoMin: rr.preTurnoMin ?? 0, transferMin: rr.transferMin ?? 0, transferBackMin: rr.transferBackMin ?? 0 } : {}),
           riprese: s.riprese.map((rp2, i, arr) => ({
             ...rp2,
@@ -1116,7 +1119,13 @@ export default function DriverWorkspace({
         driverShifts: cur.driverShifts.map(s => {
           const rr = data.results[s.driverId];
           if (!ids.includes(s.driverId) || !rr || rr.error) return s;
-          return { ...s, type: (rr.type as DriverShiftType) ?? s.type, bdsValidation: rr.bdsValidation ?? s.bdsValidation };
+          return {
+            ...s, type: (rr.type as DriverShiftType) ?? s.type, bdsValidation: rr.bdsValidation ?? s.bdsValidation,
+            // l'interruzione del motore (netta nei semiunici e negli spezzati)
+            ...(typeof rr.interruptionMin === "number"
+              ? { interruptionMin: rr.interruptionMin, interruption: rr.interruptionMin > 0 ? formatDuration(rr.interruptionMin) : null }
+              : {}),
+          };
         }),
       } : cur);
     }).catch(() => { /* restano da verificare */ });

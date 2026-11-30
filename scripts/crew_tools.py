@@ -49,6 +49,8 @@ from crew_scheduler_v4 import (
     compute_work_bds,
     depot_transfer_min,
     merge_config,
+    interruzione_del_turno,
+    interruzione_netta,
     pair_nastro_work,
     pre_turno_for,
     single_nastro_work,
@@ -163,7 +165,10 @@ def duty_from_segments(driver_id: str, segments: list, bds, clusters) -> DriverD
         # ricontrollava (lavoro più corto del nastro, o più lungo per il
         # pre-ripresa).
         stacco = s2.start_min - s1.end_min
-        composto = len(segments) == 2 and 0 <= stacco < _v4.SHIFT_RULES["semiunico"]["intMin"]
+        # intero composto se l'interruzione NETTA (senza pre-ripresa) è sotto
+        # il minimo del semiunico: la stessa soglia di _feasible_pair
+        composto = (len(segments) == 2 and stacco >= 0
+                    and interruzione_netta(stacco, bds.pre_post) < _v4.SHIFT_RULES["semiunico"]["intMin"])
         nastro, work = pair_nastro_work(s1, s2, bds, clusters, "intero" if composto else None)
         # lavoro dei segmenti intermedi (caso anomalo >2 riprese)
         for mid in segments[1:-1]:
@@ -206,7 +211,7 @@ def _duty_report(d: DriverDutyV3, bds, clusters) -> dict:
         "nastroMin": d.nastro_min,
         "workMin": d.work_min,
         "drivingMin": d.driving_min,
-        "interruptionMin": d.interruption_min,
+        "interruptionMin": interruzione_del_turno(d, bds.pre_post),
         "workCalculation": wc.to_dict() if hasattr(wc, "to_dict") else None,
         # Fuorilinea calcolati dalla FONTE UNICA (per la Finestra di lavoro:
         # il turno rimpacchettato riceve pre-turno/trasferimenti automatici)
@@ -397,7 +402,7 @@ def run_turni_unici(raw: dict) -> dict:
             "nastroMin": duty.nastro_min,
             "workMin": duty.work_min,
             "drivingMin": duty.driving_min,
-            "interruptionMin": duty.interruption_min,
+            "interruptionMin": interruzione_del_turno(duty, bds.pre_post),
             "bdsValidation": v.to_dict(),
             "riprese": [{
                 # confini di NASTRO (pre-turno + trasferimento … rientro), come
