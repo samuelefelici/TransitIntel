@@ -189,6 +189,61 @@ describe("turni guida", () => {
   });
 });
 
+describe("i fuorilinea seguono la corsa a cui sono attaccati", () => {
+  // andata 18:55 → 19:25, rientro in deposito 19:25 → 19:40, uscita 19:50 → 20:00, corsa delle 20:00
+  const fuori = () => [
+    { type: "trip", tripId: T1, routeName: "44", departureTime: "18:55:00", arrivalTime: "19:25:16", departureMin: 1135, arrivalMin: 1165,
+      firstStopName: "NODO VECCHIO", lastStopName: "CAPOLINEA EST" },
+    { type: "deadhead", tripId: "", routeName: "Rientro Deposito", departureTime: "19:25", arrivalTime: "19:40", departureMin: 1165, arrivalMin: 1180,
+      firstStopName: "CAPOLINEA EST", lastStopName: "Deposito" },
+    { type: "deadhead", tripId: "", routeName: "Uscita Deposito", departureTime: "19:50", arrivalTime: "20:00", departureMin: 1190, arrivalMin: 1200,
+      firstStopName: "Deposito", lastStopName: "NODO VECCHIO" },
+    { type: "trip", tripId: T2, routeName: "30", departureTime: "20:00:00", arrivalTime: "20:17:13", departureMin: 1200, arrivalMin: 1217,
+      firstStopName: "NODO VECCHIO", lastStopName: "OSPEDALE" },
+  ];
+  const corse = () => new Map([
+    [T1, corsa(T1, "18:55:00", "19:30:00", "NODO VECCHIO", "CAPOLINEA EST")],
+    [T2, corsa(T2, "20:00:00", "20:17:13", "NODO VECCHIO", "OSPEDALE")],
+  ]);
+
+  it("turno macchina: l'andata arriva 5′ dopo, il rientro slitta, l'uscita resta attaccata alla corsa dopo", () => {
+    const e = aggiornaTurniMacchina({ shifts: [{ vehicleId: "V1", trips: fuori() }] }, corse());
+    expect(e.conflitti).toEqual([]);
+    const v = e.valore.shifts[0].trips;
+    expect(v[1]).toMatchObject({ departureMin: 1170, arrivalMin: 1185, departureTime: "19:30", arrivalTime: "19:45" });
+    expect(v[2]).toMatchObject({ departureMin: 1190, arrivalMin: 1200, departureTime: "19:50", arrivalTime: "20:00" });
+  });
+
+  it("turno guida: lo stesso nella ripresa", () => {
+    const [a, rientro, uscita, b] = fuori();
+    const tg = { driverShifts: [{ driverId: "G1", riprese: [{
+      startMin: 1123, endMin: 1227, serviceStartMin: 1135, serviceEndMin: 1217,
+      deadheads: [
+        { departureMin: rientro.departureMin, arrivalMin: rientro.arrivalMin, departureTime: "19:25", arrivalTime: "19:40", fromStop: "CAPOLINEA EST", toStop: "Deposito" },
+        { departureMin: uscita.departureMin, arrivalMin: uscita.arrivalMin, departureTime: "19:50", arrivalTime: "20:00", fromStop: "Deposito", toStop: "NODO VECCHIO" },
+      ],
+      trips: [{ ...a, vehicleId: "V1" }, { ...b, vehicleId: "V1" }],
+    }] }] };
+    const e = aggiornaTurniGuida(tg, corse(), punti);
+    expect(e.conflitti).toEqual([]);
+    const dh = e.valore.driverShifts[0].riprese[0].deadheads;
+    expect(dh[0]).toMatchObject({ departureMin: 1170, arrivalMin: 1185, arrivalTime: "19:45" });
+    expect(dh[1]).toMatchObject({ departureMin: 1190, arrivalMin: 1200, departureTime: "19:50" });
+  });
+
+  it("l'uscita che si anticipa non parte prima dell'arrivo della corsa prima", () => {
+    const v = fuori();
+    v[2] = { ...v[2], departureTime: "19:26", departureMin: 1166, arrivalTime: "19:36", arrivalMin: 1176 };
+    v[3] = { ...v[3], departureTime: "19:36:00", departureMin: 1176 };
+    const e = aggiornaTurniMacchina({ shifts: [{ vehicleId: "V1", trips: [v[0], v[2], v[3]] }] }, new Map([
+      [T1, corsa(T1, "18:55:00", "19:25:00", "NODO VECCHIO", "CAPOLINEA EST")],
+      [T2, corsa(T2, "19:30:00", "19:47:13", "NODO VECCHIO", "OSPEDALE")],
+    ]));
+    expect(e.valore.shifts[0].trips[1]).toMatchObject({ departureMin: 1165, arrivalMin: 1170 });
+    expect(e.conflitti).toEqual([]);
+  });
+});
+
 describe("la verifica del motore nel turno e il riepilogo", () => {
   it("tipologia, nastro e lavoro vengono dalla verifica; il riepilogo li somma", () => {
     const r: any = turniGuida();
