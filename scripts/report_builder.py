@@ -41,6 +41,7 @@ import traceback
 from collections import Counter, defaultdict
 from typing import Any
 
+import carico_turni as ct
 import report_charts as rc
 from report_charts import esc, hm, fmt_eur, fmt_n, _numero
 
@@ -487,12 +488,103 @@ def render_summary(d: dict) -> str:
                         f'e il costo da {fmt_eur(k0.get("totalCostEur"))} a {fmt_eur(doc["totalCostEur"])}.')
     for mm in msgs:
         out.append(para(mm))
+    out.append(render_carico(d))
     if st["byType"]:
         cats = [DUTY_TYPE_LABEL[k] for k in DUTY_TYPE_ORDER if st["byType"].get(k)]
         vals = [st["byType"].get(k, 0) for k in DUTY_TYPE_ORDER if st["byType"].get(k)]
         out.append(rc.bar_h(list(zip(cats, vals)), "Turni guida per tipo", unit="turni",
                             subtitle="Struttura del piano: gli interi sono la forma preferita nel festivo."))
     return "".join(out)
+
+
+# le tinte delle classi di carico, scure abbastanza da leggersi come testo
+TINTA_CLASSE = {"pesante": "#b42318", "medio": "#9a5b00", "leggero": "#006300"}
+
+
+def classe_html(c: str) -> str:
+    return f'<span style="color:{TINTA_CLASSE.get(c, "inherit")};font-weight:600">{esc(c)}</span>'
+
+
+def _pct(x: float) -> str:
+    return f"{ct.arrotonda(x * 100)}%"
+
+
+def classi_in_parole(c: dict, grassetto: bool = False) -> str:
+    """«2 pesanti, 1 medio e 0 leggeri», con il numero giusto."""
+    voce = lambda n, uno, tanti: f"{n} {uno if n == 1 else tanti}"  # noqa: E731
+    pes = voce(c["pesanti"], "pesante", "pesanti")
+    return (f"<b>{pes}</b>" if grassetto else pes) + f', {voce(c["medi"], "medio", "medi")} e {voce(c["leggeri"], "leggero", "leggeri")}'
+
+
+NOTA_CARICO = ("Come si legge l'indice (da 0 a 100): fino a 30 punti per il lavoro rispetto a 7h15; fino a 25 per la "
+               "parte del lavoro passata alla guida (0 al 50%, pieno dal 90%); fino a 25 per il tratto più lungo di "
+               "guida senza scendere, cioè con soste sotto i 5′ (0 fino a 1h, pieno da 3h); fino a 10 per il tempo più "
+               "lungo senza una pausa di almeno 15′ (0 fino a 3h, pieno da 5h); 5 se il turno comincia prima delle 6:00 "
+               "e 5 se finisce dopo le 22:00. Leggero sotto 40, medio da 40 a 59, pesante da 60. L'indice legge gli orari "
+               "programmati: dove una percorrenza contiene già un margine, l'autista nella realtà si ferma di più.")
+
+
+def render_carico(d: dict) -> str:
+    """Il cruscotto del carico di lavoro in apertura: a chi legge la relazione
+    interessano prima di tutto i turni guida, e di un turno guida conta quanto
+    pesa a chi lo guida, non solo quanto costa (carico_turni.py)."""
+    ds = g(d, "final", "crew", "driverShifts", default=[]) or []
+    c = ct.carico_del_piano(ds)
+    if not c["n"]:
+        return ""
+    turni = c["turni"]
+    piu = turni[0]
+    out = ["<h3>1.1 Carico di lavoro dei turni guida</h3>"]
+    frase = (f'Su {c["n"]} turni guida, {classi_in_parole(c, grassetto=True)}; '
+             f'indice medio <b>{fmt_n(c["indiceMedio"], 0)} su 100</b>. Il più pesante è il <b>{esc(piu["turno"])}</b> '
+             f'({piu["indice"]}' + (f': {esc("; ".join(piu["motivi"]))}' if piu["motivi"] else "") + ").")
+    if c["oltre2hSenzaScendere"]:
+        frase += (f' {c["oltre2hSenzaScendere"]} {"turno guida" if c["oltre2hSenzaScendere"] == 1 else "turni guidano"} '
+                  f'più di 2 ore di fila senza scendere dal bus.')
+    else:
+        frase += " Nessun turno guida più di 2 ore di fila senza scendere dal bus."
+    out.append(para(frase))
+    out.append(rc.kpi_row([
+        ("Indice di carico medio", f'{fmt_n(c["indiceMedio"], 0)} / 100', classi_in_parole(c)),
+        ("Turno più pesante", f'{piu["turno"]} · {piu["indice"]}', piu["classe"]),
+        ("Guida sul lavoro", _pct(c["quotaGuida"]), f'in media {hm(c["guidaMedia"])} di guida a turno'),
+        ("Guida senza scendere (max)", hm(c["staffettaMax"]),
+         f'{c["staffettaTurno"]} · {c["oltre2hSenzaScendere"]} turni oltre 2h'),
+        ("Senza una pausa di 15′ (max)", hm(c["senzaPausaMax"]),
+         f'{c["senzaPausaTurno"]} · {c["oltre4hSenzaPausa"]} turni oltre 4h'),
+        ("Orari disagiati", fmt_n(c["comincianoPresto"] + c["finisconoTardi"]),
+         f'{c["comincianoPresto"]} prima delle 6:00 · {c["finisconoTardi"]} dopo le 22:00'),
+    ]))
+    out.append(rc.histogram([k["indice"] for k in turni], "Turni per indice di carico", 0, 10, 10, unit="punti",
+                            subtitle="Quanti turni per fascia di 10 punti: a sinistra i leggeri, a destra i pesanti.",
+                            label=lambda lo, hi: f"{int(lo)}–{int(hi) - 1}", marker=ct.PESANTE, marker_label="da qui pesante"))
+    scelti = [k for k in turni if k["classe"] == "pesante"][:10] or turni[:3]
+    out.append(f'<h4>{"I turni pesanti" if scelti[0]["classe"] == "pesante" else "I turni più carichi"}</h4>')
+    out.append(table(["Turno", "Tipo", "Perché", "Indice", "Lavoro", "Guida", "Senza scendere", "Senza pausa 15′"],
+                     [(k["turno"], k["tipo"], "; ".join(k["motivi"]) or "–", f'{k["indice"]}', hm(k["lavoro"]),
+                       f'{hm(k["guida"])} ({_pct(k["quotaGuida"])})', hm(k["staffetta"]), hm(k["senzaPausa"])) for k in scelti],
+                     numeric_from=3))
+    out.append(para(f'<span class="small">{esc(NOTA_CARICO)} Tutti i turni, uno per uno, nella sezione 6.6.</span>'))
+    return "".join(out)
+
+
+def tabella_carico(d: dict) -> str:
+    """Il carico turno per turno, dal più pesante (capitolo 6)."""
+    ds = g(d, "final", "crew", "driverShifts", default=[]) or []
+    c = ct.carico_del_piano(ds)
+    if not c["n"]:
+        return ""
+    rows = []
+    for k in c["turni"]:
+        orario = f'{ora_del_giorno(k["inizio"])}–{ora_del_giorno(k["fine"])}' if k["inizio"] is not None and k["fine"] is not None else "–"
+        rows.append((k["turno"], k["tipo"], classe_html(k["classe"]), orario, f'{k["indice"]}', hm(k["lavoro"]), hm(k["guida"]),
+                     _pct(k["quotaGuida"]), hm(k["staffetta"]), hm(k["senzaPausa"]), fmt_n(k["pause"]),
+                     "–" if k["sostaMedia"] is None else f'{fmt_n(k["sostaMedia"], 1)}′'))
+    return ("<h3>6.6 Carico di lavoro turno per turno</h3>"
+            + table(["Turno", "Tipo", "Carico", "Nastro", "Indice", "Lavoro", "Guida", "% guida", "Senza scendere",
+                     "Senza pausa 15′", "Pause ≥15′", "Sosta media"], rows, numeric_from=4)
+            + para(f'<span class="small">{esc(NOTA_CARICO)} «Pause ≥15′» conta anche lo stacco fra le riprese; la sosta media '
+                   f'è fra una corsa e la successiva dentro le riprese.</span>'))
 
 
 def ora_del_giorno(x) -> str:
@@ -1158,6 +1250,7 @@ def render_crew(d: dict) -> str:
                      f'{x.get("interruptionMin")}′' if x.get("interruptionMin") else "–", fmt_n(x.get("cambiCount") or 0),
                      fmt_eur(x.get("costEuro"), 0), ("✗ " + str(viol)) if viol else "✓", desc))
     out.append(table(["Turno", "Tipo", "Nastro", "Lavoro", "Interr.", "Cambi", "Costo", "Norma", "Pezzi (vettura, orario, linee)"], rows, numeric_from=2))
+    out.append(tabella_carico(d))
     return "".join(out)
 
 
@@ -2633,6 +2726,10 @@ def summary_of(dossier: dict) -> dict:
         "deadheadKm": vm.get("totalDeadheadKm"), "serviceKm": vm.get("totalServiceKm"),
         **({"serviceKmPercorsi": round(_eco["kmLinea"], 1), "incassoEur": round(_eco["incasso"], 2),
             "margineEur": round(_eco["margine"], 2)} if (_eco := economia(dossier)) else {}),
+        **({"carico": {"indiceMedio": round(_c["indiceMedio"], 1), "indiceMax": _c["indiceMax"],
+                       "turnoPiuPesante": _c["turnoPiuPesante"], "pesanti": _c["pesanti"], "medi": _c["medi"],
+                       "leggeri": _c["leggeri"], "oltre2hSenzaScendere": _c["oltre2hSenzaScendere"]}}
+           if (_c := ct.carico_del_piano(ds))["n"] else {}),
         "companyCarsPeak": cs.get("companyCarsMaxSimultaneous"), "runs": len(dossier.get("runs") or []),
         "lines": len(g(dossier, "network", "lines", default=[]) or []),
         "planningEvents": len(g(dossier, "planning", "timeline", default=[]) or []),

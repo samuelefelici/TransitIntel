@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from typing import Any, Callable
 
+import carico_turni as ct
 import report_builder as rb
 import report_charts as rc
 from report_charts import esc, hm, fmt_eur, fmt_n
@@ -47,7 +48,16 @@ def indicatori(x: dict) -> dict[str, Any]:
     ccost = float(cs.get("totalDailyCost") or st["cost"] or 0)
     dh_rows, _ = rb.deadhead_table(vs)
     media = lambda v: (sum(v) / len(v)) if v else None  # noqa: E731
+    car = ct.carico_del_piano(ds)
     return {
+        "caricoMedio": car["indiceMedio"] if car["n"] else None,
+        "caricoMax": car["indiceMax"] if car["n"] else None,
+        "pesanti": car["pesanti"] if car["n"] else None,
+        "leggeri": car["leggeri"] if car["n"] else None,
+        "quotaGuida": car["quotaGuida"] * 100 if car["n"] else None,
+        "staffettaMax": car["staffettaMax"] if car["n"] else None,
+        "oltre2h": car["oltre2hSenzaScendere"] if car["n"] else None,
+        "senzaPausaMax": car["senzaPausaMax"] if car["n"] else None,
         "corse": vm.get("totalTrips"), "vetture": vm.get("vehicles") or len(vs) or None,
         "kmLinea": eco["kmLinea"] if eco and eco["kmLinea"] > 0 else None,
         "kmVuoto": round(sum(r[6] for r in dh_rows), 1) if dh_rows else vm.get("totalDeadheadKm"),
@@ -80,6 +90,14 @@ _VOCI: list[tuple[str, str, Callable[[Any], str], int]] = [
     ("avvisi", "Avvisi", lambda v: fmt_n(v), -1),
     ("lavoro", "Lavoro medio", lambda v: hm(v), 0),
     ("nastro", "Nastro medio", lambda v: hm(v), -1),
+    ("caricoMedio", "Indice di carico medio (0–100)", lambda v: fmt_n(v, 1), -1),
+    ("caricoMax", "Indice del turno più pesante", lambda v: fmt_n(v), -1),
+    ("pesanti", "Turni pesanti (indice ≥ 60)", lambda v: fmt_n(v), -1),
+    ("leggeri", "Turni leggeri (indice < 40)", lambda v: fmt_n(v), 1),
+    ("quotaGuida", "Lavoro passato alla guida", lambda v: f"{fmt_n(v, 1)} %", -1),
+    ("staffettaMax", "Guida senza scendere (max)", lambda v: hm(v), -1),
+    ("oltre2h", "Turni oltre 2h senza scendere", lambda v: fmt_n(v), -1),
+    ("senzaPausaMax", "Senza una pausa di 15′ (max)", lambda v: hm(v), -1),
     ("cambiLinea", "Cambi in linea", lambda v: fmt_n(v), -1),
     ("cambiDeposito", "Cambi in deposito", lambda v: fmt_n(v), 0),
     ("fermaMax", "Vettura ferma senza conducente (max)", lambda v: f"{fmt_n(v)}′", -1),
@@ -196,6 +214,30 @@ def render_guida(d: dict) -> str:
     out.append(rc.columns([hm(lo) for lo in fasce], [("A", conta(sa["work"])), ("B", conta(sb["work"]))],
                           "Distribuzione del lavoro", unit="turni", height=240,
                           subtitle="Turni per fascia di lavoro pagato (classi di 30 minuti)."))
+    out.append(render_carico_confronto(da, db))
+    return "".join(out)
+
+
+def render_carico_confronto(da: list, db: list) -> str:
+    """Il carico di lavoro di A e di B con la stessa regola (carico_turni.py)."""
+    ca, cb = ct.carico_del_piano(da), ct.carico_del_piano(db)
+    if not ca["n"] and not cb["n"]:
+        return ""
+    out = ["<h3>Carico di lavoro</h3>"]
+    fasce = list(range(0, 100, 10))
+    conta = lambda c: [sum(1 for k in c["turni"] if lo <= k["indice"] < lo + 10 or (lo == 90 and k["indice"] >= 100)) for lo in fasce]  # noqa: E731
+    out.append(rc.columns([f"{lo}–{lo + 9}" for lo in fasce], [("A", conta(ca)), ("B", conta(cb))],
+                          "Turni per indice di carico", unit="turni", height=240,
+                          subtitle="Quanti turni per fascia di 10 punti: a sinistra i leggeri, da 60 in su i pesanti."))
+    frasi = []
+    for lettera, c in (("A", ca), ("B", cb)):
+        if c["n"]:
+            piu = c["turni"][0]
+            frasi.append(f'in {lettera} {rb.classi_in_parole(c)}, indice medio '
+                         f'{fmt_n(c["indiceMedio"], 0)}; il più pesante è il {esc(piu["turno"])} ({piu["indice"]}'
+                         + (f': {esc("; ".join(piu["motivi"]))}' if piu["motivi"] else "") + ")")
+    out.append(rb.para("Con la stessa regola per i due piani: " + "; ".join(frasi) + "."))
+    out.append(rb.para(f'<span class="small">{esc(rb.NOTA_CARICO)}</span>'))
     return "".join(out)
 
 
@@ -310,7 +352,8 @@ def build(d: dict) -> str:
 def summary_of(d: dict) -> dict:
     a, b = d["confronto"]["a"], d["confronto"]["b"]
     ka, kb = indicatori(a), indicatori(b)
-    campi = ("vetture", "turni", "intero", "semiunico", "spezzato", "supplemento", "violazioni", "costo", "incasso", "margine")
+    campi = ("vetture", "turni", "intero", "semiunico", "spezzato", "supplemento", "violazioni", "costo", "incasso", "margine",
+             "caricoMedio", "pesanti")
     tondo = lambda v: round(v, 2) if isinstance(v, float) else v  # noqa: E731
     return {"confronto": True, "a": {"nome": nome_piano(a), **{k: tondo(ka.get(k)) for k in campi}},
             "b": {"nome": nome_piano(b), **{k: tondo(kb.get(k)) for k in campi}},

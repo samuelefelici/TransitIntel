@@ -26,6 +26,7 @@
  * stesse corse si confrontano lì, non sui totali.
  */
 import { incassoDelPiano } from "./incasso";
+import { caricoDelPiano } from "./carico-turni";
 import {
   COST_VEHICLE_FIXED_DAY, COST_VEHICLE_PER_SERVICE_KM, COST_VEHICLE_PER_DEADHEAD_KM,
   COST_PER_DEPOT_RETURN, AVG_SERVICE_SPEED, type VehicleType,
@@ -76,6 +77,21 @@ export interface MetrichePiano {
   marginePerKm: number | null;
   /** i km in linea sono stimati dalle ore (mancano i percorsi di qualche corsa) */
   kmStimati: boolean;
+  /**
+   * IL CARICO DI LAVORO dei turni guida (lib/carico-turni.ts, la stessa regola
+   * della relazione): indice 0–100 medio e del turno più pesante, quanti turni
+   * pesanti (≥ 60) e leggeri (< 40), la parte del lavoro passata alla guida (%),
+   * la guida più lunga senza scendere (soste < 5′) e senza una pausa di 15′ (min).
+   * null senza turni guida.
+   */
+  caricoMedio: number | null;
+  caricoMax: number | null;
+  turniPesanti: number | null;
+  turniLeggeri: number | null;
+  quotaGuida: number | null;
+  guidaSenzaScendereMax: number | null;
+  turniOltre2hSenzaScendere: number | null;
+  senzaPausaMax: number | null;
 }
 
 const TIPI: readonly VehicleType[] = ["autosnodato", "12m", "10m", "pollicino"];
@@ -168,6 +184,7 @@ export function metricheDelPiano(
   const kmRif = kmLinea > 0 ? kmLinea : kmLineaVetture;
   const perKm = (x: number | null) => (x == null || kmRif <= 0 ? null : tondo(x / kmRif, 2));
   const margine = incasso == null ? null : incasso - costoTotale;
+  const carico = dss ? caricoDelPiano(ds) : null;
   return {
     corse,
     vetture,
@@ -194,6 +211,14 @@ export function metricheDelPiano(
     costoGuidaPerKm: dss ? perKm(costoGuida) : null,
     marginePerKm: perKm(margine),
     kmStimati: kmLinea <= 0 && kmStimati,
+    caricoMedio: carico ? tondo(carico.indiceMedio) : null,
+    caricoMax: carico ? carico.indiceMax : null,
+    turniPesanti: carico ? carico.pesanti : null,
+    turniLeggeri: carico ? carico.leggeri : null,
+    quotaGuida: carico ? tondo(carico.quotaGuida * 100) : null,
+    guidaSenzaScendereMax: carico ? carico.staffettaMax : null,
+    turniOltre2hSenzaScendere: carico ? carico.oltre2hSenzaScendere : null,
+    senzaPausaMax: carico ? carico.senzaPausaMax : null,
   };
 }
 

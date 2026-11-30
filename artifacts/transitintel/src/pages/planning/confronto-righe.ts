@@ -27,6 +27,10 @@ export interface MetrichePiano {
   kmPerPersona?: number | null; kmPerVettura?: number | null;
   costoPerKm?: number | null; costoGuidaPerKm?: number | null; marginePerKm?: number | null;
   kmStimati?: boolean;
+  /** il carico di lavoro dei turni guida (server: lib/carico-turni.ts, la stessa regola della relazione); null senza turni guida */
+  caricoMedio?: number | null; caricoMax?: number | null; turniPesanti?: number | null; turniLeggeri?: number | null;
+  quotaGuida?: number | null; guidaSenzaScendereMax?: number | null; turniOltre2hSenzaScendere?: number | null;
+  senzaPausaMax?: number | null;
 }
 export interface Piano {
   chiave: string; nome: string;
@@ -48,6 +52,11 @@ export const nf = (v: number) => (isFinite(v) ? Math.round(v) : 0).toLocaleStrin
 export const nf1 = (v: number) => (isFinite(v) ? v : 0).toLocaleString("it-IT", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 export const pct = (v: number) => nf1(v) + "%";
 export const eur = (v: number) => (v < 0 ? "−€ " : "€ ") + nf(Math.abs(v));
+/** minuti come durata: 179 → «2h59» */
+export const durata = (v: number) => {
+  const m = Math.round(isFinite(v) ? Math.max(0, v) : 0);
+  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+};
 export const eur2 = (v: number) => (v < 0 ? "−€ " : "€ ")
   + (isFinite(v) ? Math.abs(v) : 0).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -144,6 +153,19 @@ export function sezioniDelConfronto(piani: Piano[]): Gruppo[] {
           { label: "Cambi in linea", valori: t((m) => m.cambi), fmt: nf, dir: "down", hint: "meno cambi = turni più stabili" },
           { label: "Costo guida", valori: t((m) => m.costoGuida), fmt: eur, dir: "down",
             hint: "ore di lavoro × 27 €/h, +30% oltre 7h15, supplementi" },
+        ] },
+        { chiave: "carico", titolo: "Carico di lavoro dei turni guida", righe: [
+          { label: "Indice di carico medio (0–100)", valori: t((m) => m.caricoMedio), fmt: nf1, dir: "down",
+            hint: "lavoro, guida, guida senza scendere, pause e orari: la stessa regola della relazione" },
+          { label: "Indice del turno più pesante", valori: t((m) => m.caricoMax), fmt: nf, dir: "down" },
+          { label: "Turni pesanti (indice ≥ 60)", valori: t((m) => m.turniPesanti), fmt: nf, dir: "down" },
+          { label: "Turni leggeri (indice < 40)", valori: t((m) => m.turniLeggeri), fmt: nf, dir: "neutral" },
+          { label: "Lavoro passato alla guida", valori: t((m) => m.quotaGuida), fmt: pct, dir: "neutral",
+            hint: "più è alto, meno soste fra le corse" },
+          { label: "Guida senza scendere (max)", valori: t((m) => m.guidaSenzaScendereMax), fmt: durata, dir: "down",
+            hint: "corse una dietro l'altra con soste sotto i 5′" },
+          { label: "Turni oltre 2h senza scendere", valori: t((m) => m.turniOltre2hSenzaScendere), fmt: nf, dir: "down" },
+          { label: "Senza una pausa di 15′ (max)", valori: t((m) => m.senzaPausaMax), fmt: durata, dir: "down" },
         ] },
         { chiave: "costi", titolo: "Costi, incasso e margine", righe: [
           { label: "Costo giornaliero", valori: t((m) => m.costoTotale), fmt: eur, dir: "down", hint: "vetture + guida, stesse tariffe per tutti" },

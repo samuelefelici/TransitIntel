@@ -51,7 +51,7 @@ describe("le sezioni del confronto", () => {
 
   it("ci sono i rapporti per persona, per vettura e per km, col verso giusto", () => {
     expect(gruppi.map((g) => g.sezioni.map((s) => s.chiave))).toEqual([
-      ["macchina", "guida", "costi", "rapporti"], ["rete", "intermodalita", "traffico"],
+      ["macchina", "guida", "carico", "costi", "rapporti"], ["rete", "intermodalita", "traffico"],
     ]);
     expect(righe["Km in linea per persona"]!.dir).toBe("up");
     expect(righe["Costo per km in linea"]!.dir).toBe("down");
@@ -61,6 +61,25 @@ describe("le sezioni del confronto", () => {
     expect(chiVince(righe["Costo giornaliero"]!).testo).toBe("B");
     // il costo dichiarato è solo informativo
     expect(righe["Costo dichiarato dal calcolo"]!.dir).toBe("neutral");
+  });
+
+  it("il carico di lavoro dei turni guida: meno pesanti e meno guida senza scendere vince", () => {
+    const g = sezioniDelConfronto([
+      piano("x", { caricoMedio: 46.3, caricoMax: 73, turniPesanti: 4, turniLeggeri: 14, quotaGuida: 69.6,
+        guidaSenzaScendereMax: 180, turniOltre2hSenzaScendere: 5, senzaPausaMax: 335 }),
+      piano("y", { caricoMedio: 43.3, caricoMax: 77, turniPesanti: 3, turniLeggeri: 17, quotaGuida: 70.1,
+        guidaSenzaScendereMax: 180, turniOltre2hSenzaScendere: 3, senzaPausaMax: 330 }),
+    ]);
+    const carico = g[0]!.sezioni.find((s) => s.chiave === "carico")!;
+    const riga = (l: string) => carico.righe.find((x) => x.label === l)!;
+    expect(chiVince(riga("Indice di carico medio (0–100)")).testo).toBe("B");
+    expect(chiVince(riga("Indice del turno più pesante")).testo).toBe("A");
+    expect(chiVince(riga("Guida senza scendere (max)")).testo).toBe("A = B");
+    expect(chiVince(riga("Lavoro passato alla guida")).testo).toBe("—");
+    expect(riga("Senza una pausa di 15′ (max)").fmt(335)).toBe("5h35");
+    // senza turni guida la riga è vuota, non zero
+    const vuoto = sezioniDelConfronto([piano("x", { caricoMedio: null }), piano("y", {})]);
+    expect(vuoto[0]!.sezioni.find((s) => s.chiave === "carico")!.righe[0]!.valori).toEqual([null, null]);
   });
 
   it("gli avvisi: corse diverse, km stimati, progetto non materializzato", () => {

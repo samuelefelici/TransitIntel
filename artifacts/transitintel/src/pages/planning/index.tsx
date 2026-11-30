@@ -21,7 +21,7 @@ import { useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   GitCompareArrows, Loader2, AlertTriangle, Trophy, Plus, X, FileDown,
-  Bus, Users, Map as MapIcon, Activity, ArrowRightLeft, Route, Gauge, Clock, Wallet, Scale,
+  Bus, Users, Map as MapIcon, Activity, ArrowRightLeft, Route, Gauge, Clock, Wallet, Scale, HeartPulse,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { stampaInFinestra } from "@/lib/stampa-documento";
@@ -38,7 +38,7 @@ interface Slot { ps: string; scelta: string }
 
 const MAX_PIANI = 4;
 
-const ICONE = { macchina: Bus, guida: Clock, costi: Wallet, rapporti: Scale, rete: Route, intermodalita: ArrowRightLeft, traffico: Activity };
+const ICONE = { macchina: Bus, guida: Clock, carico: HeartPulse, costi: Wallet, rapporti: Scale, rete: Route, intermodalita: ArrowRightLeft, traffico: Activity };
 function IconaSezione({ chiave }: { chiave: string }) {
   const I = ICONE[chiave as keyof typeof ICONE] ?? Gauge;
   return <I className="w-4 h-4" />;
