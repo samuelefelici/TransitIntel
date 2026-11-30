@@ -34,6 +34,7 @@ import { normalizzaWaypoints } from "./waypoints-tracciato";
 import { ricalcaTratto, elencaRicalchi, coordinateValide, verificaTracciato, type TracciatoCandidato } from "./ricalca-tratto";
 import { ancoraAllAsse, trattePerTappe, type LngLat } from "./asse-fermate";
 import { erroreLeggibile } from "../middlewares/errori-interni";
+import { normalizzaColore } from "./colore-linea";
 import {
   verificaAllineamento, raggioValido, senzaToken, vettore, MAX_FERMATE, SPOSTAMENTO_MAX_M,
   type EsitoFermata, type FermataProgetto,
@@ -2110,7 +2111,21 @@ router.post("/planning-studio/projects/:id/stop-times/bulk", async (req, res): P
       shapeDistTraveled: row.shape_dist_traveled,
     });
   }
-  res.json({ stopTimesByTrip: byTrip });
+  // Il colore della linea di ogni corsa: il foglio turno della Fucina mette il
+  // numero della linea in un bollino del suo colore.
+  const rc = await db.execute(sql`
+    SELECT t.id AS trip_id, r.color
+      FROM ps_trips t
+      JOIN ps_routes r ON r.id = t.route_id
+     WHERE t.id = ANY(${idsLiteral}::uuid[])
+       AND t.project_id = ${proj.id}::uuid
+  `);
+  const lineColorByTrip: Record<string, string> = {};
+  for (const row of ((rc as any).rows ?? (rc as any) ?? []) as any[]) {
+    const c = normalizzaColore(row.color);
+    if (c) lineColorByTrip[row.trip_id] = c;
+  }
+  res.json({ stopTimesByTrip: byTrip, lineColorByTrip });
 });
 
 // PUT /trips/:tripId/stop-times — sostituisce gli orari

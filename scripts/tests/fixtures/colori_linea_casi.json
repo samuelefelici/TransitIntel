@@ -1,0 +1,93 @@
+{
+ "_nota": "Casi comuni del colore delle linee sul foglio turno: li leggono scripts/tests/test_report_builder.py e artifacts/transitintel/src/lib/colore-linea.test.ts. Le due implementazioni devono dare gli stessi colori.",
+ "casi": [
+  {
+   "colore": null,
+   "nome": "44",
+   "atteso": {
+    "sfondo": "#0e7490",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": null,
+   "nome": "1/4",
+   "atteso": {
+    "sfondo": "#4d7c0f",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": null,
+   "nome": "30",
+   "atteso": {
+    "sfondo": "#0f766e",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": "",
+   "nome": "89",
+   "atteso": {
+    "sfondo": "#047857",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": null,
+   "nome": "2/6Z",
+   "atteso": {
+    "sfondo": "#0f766e",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": null,
+   "nome": "Città",
+   "atteso": {
+    "sfondo": "#7c3aed",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": "E2001A",
+   "nome": "1/4",
+   "atteso": {
+    "sfondo": "#e2001a",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": "#FFD700",
+   "nome": "3",
+   "atteso": {
+    "sfondo": "#ffd700",
+    "testo": "#0f172a"
+   }
+  },
+  {
+   "colore": "ffffff",
+   "nome": "22/24",
+   "atteso": {
+    "sfondo": "#1d4ed8",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": "#12345",
+   "nome": "40",
+   "atteso": {
+    "sfondo": "#4338ca",
+    "testo": "#ffffff"
+   }
+  },
+  {
+   "colore": "#0d6efd",
+   "nome": "41",
+   "atteso": {
+    "sfondo": "#0d6efd",
+    "testo": "#ffffff"
+   }
+  }
+ ]
+}

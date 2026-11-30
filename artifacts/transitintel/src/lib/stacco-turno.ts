@@ -3,10 +3,13 @@
  *
  * L'INTERRUZIONE è solo dei turni semiunici e spezzati (il conducente smonta e
  * riprende più tardi). In un turno intero (o un supplemento) quello stacco non
- * è un'interruzione: è una SOSTA se è corta, una RISERVA se dura più di 45
- * minuti (il conducente resta a disposizione).
+ * è un'interruzione: è una SOSTA se è corta, una RISERVA se dura più di 30
+ * minuti (il conducente resta a disposizione, pagato). Sul foglio turno la
+ * riserva è una banda verde come una corsa; vale anche per le attese lunghe
+ * al capolinea fra due corse. Stessa soglia in scripts/report_builder.py e in
+ * Argos (argos/api/turni_guida.py).
  */
-export const SOGLIA_RISERVA_MIN = 45;
+export const SOGLIA_RISERVA_MIN = 30;
 
 export type GenereStacco = "interruzione" | "sosta" | "riserva";
 

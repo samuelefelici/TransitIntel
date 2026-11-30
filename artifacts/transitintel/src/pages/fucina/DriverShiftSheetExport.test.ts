@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { driverShiftSheetsHtml, pickStops, vehicleLabel, type StopPassage } from "./DriverShiftSheetExport";
+import { cambioInDeposito, driverShiftSheetsHtml, pickStops, vehicleLabel, type StopPassage } from "./DriverShiftSheetExport";
 import type { DriverShiftData, DriverShiftsResult, RipresaTrip } from "@/pages/fucina/turni-guida/types";
 
 const fermate = (n: number, timepoint?: (i: number) => number | null): StopPassage[] =>
@@ -64,9 +64,29 @@ describe("foglio turno a schede", () => {
     expect(vehicleLabel("autosnodato")).toBe("Snodato 18 m");
   });
 
-  it("stampa poche fermate per corsa", () => {
+  it("stampa poche fermate per corsa, al centro della scheda al posto della freccia", () => {
     const tappe = html.match(/class="tappa"/g) ?? [];
     expect(tappe.length).toBe(4 + 1 + 4);   // 20 → 4, 3 → 1 intermedia, 15 → 4
+    expect(html.match(/<div class="percorso"><span class="tappa">/g)).toHaveLength(3);
+    expect(html).not.toContain('class="binario"');
+    expect(html).not.toContain('class="durata"');
+    expect(html).not.toContain('class="tappe"');
+  });
+
+  it("il numero della linea nel suo colore", () => {
+    const colorato = driverShiftSheetsHtml(risultato([turno("A108", trips)]), { lineColors: { r30: "#0033FF", t3: "#FFFF00" } },
+      {}, { autoPrint: false });
+    expect(colorato.match(/style="--linea:#0033ff;--linea-testo:#ffffff">30</g)).toHaveLength(2);
+    expect(colorato).toContain('style="--linea:#ffff00;--linea-testo:#0f172a">30<');   // per corsa vince sulla linea
+    // senza colore, una tinta fissa della tavolozza
+    expect(html).toMatch(/class="linea" style="--linea:#[0-9a-f]{6};--linea-testo:#ffffff">30</);
+  });
+
+  it("la data di esercizio scritta tutta attaccata vale lo stesso", () => {
+    const r = { ...risultato([turno("A108", trips)]), date: "20261129" } as DriverShiftsResult;
+    const h = driverShiftSheetsHtml(r, {}, {}, { autoPrint: false });
+    expect(h).toContain("in vigore dal <b>29/11/2026</b>");
+    expect(h).toContain('style="--accento:#DC2626"');      // domenica: festivo
   });
 
   it("ha l'accento del tipo di giorno e una pagina per turno", () => {
@@ -100,13 +120,13 @@ describe("lo stacco fra le due riprese sul foglio", () => {
   const foglio = (tipo: string, stacco: number) =>
     driverShiftSheetsHtml(risultato([dueRiprese(tipo, stacco)]), {}, {}, { autoPrint: false });
 
-  it("nell'intero: sosta se corta, riserva oltre i 45 minuti; mai interruzione", () => {
-    const sosta = foglio("intero", 36);
-    expect(sosta).toContain("<span>Sosta 16:00 – 16:36</span>");
-    expect(sosta).toContain("Sosta 00:36");
+  it("nell'intero: sosta se corta, riserva (banda verde) oltre i 30 minuti; mai interruzione", () => {
+    const sosta = foglio("intero", 25);
+    expect(sosta).toContain("<span>Sosta 16:00 – 16:25</span>");
+    expect(sosta).toContain("Sosta 00:25");
     expect(sosta).not.toMatch(/Interruzione/);
     const riserva = foglio("intero", 64);
-    expect(riserva).toContain("<span>Riserva 16:00 – 17:04</span>");
+    expect(riserva).toMatch(/<div class="card riserva">\s*<div class="ora">16:00<\/div>\s*<div class="r-centro"><span class="r-nome">Riserva<\/span><span class="r-dett">1h04 · [^<]+<\/span><\/div>\s*<div class="ora">17:04<\/div>/);
     expect(riserva).toContain("Riserva 01:04");
     expect(riserva).not.toMatch(/Interruzione/);
   });
@@ -114,5 +134,60 @@ describe("lo stacco fra le due riprese sul foglio", () => {
   it("nei semiunici e negli spezzati resta interruzione", () => {
     expect(foglio("semiunico", 90)).toContain("<span>Interruzione 16:00 – 17:30</span>");
     expect(foglio("spezzato", 200)).toContain("Interruzione 03:20");
+  });
+});
+
+describe("l'intero che rimonta e i passaggi in deposito", () => {
+  // come l'A001: rientra in deposito alle 06:46, rimonta alle 07:30 su un'altra vettura
+  const a001 = (tipo: string): DriverShiftData => {
+    const t = turno("A001", [corsa("a", 340, 358, "10m"), corsa("b", 380, 396, "10m")]);
+    const prima = {
+      ...(t as any).riprese[0], startMin: 328, endMin: 406, preTurnoMin: 12, transferMin: 0, transferBackMin: 0,
+      vehicleIds: ["U001"], trips: [corsa("a", 340, 358, "10m", { vehicleId: "U001" }), corsa("b", 380, 396, "10m", { vehicleId: "U001" })],
+      deadheads: [
+        { kind: "pullout", fromStop: "Deposito", toStop: "CAPOLINEA NORD", departureMin: 330, arrivalMin: 340, minutes: 10 },
+        { kind: "pullin", fromStop: "CAPOLINEA NORD", toStop: "Deposito", departureMin: 396, arrivalMin: 406, minutes: 10 },
+      ],
+    };
+    const seconda = {
+      ...prima, startMin: 438, endMin: 700, preTurnoMin: 12, vehicleIds: ["U002"],
+      trips: [corsa("c", 460, 479, "10m", { vehicleId: "U002", routeName: "2" }), corsa("d", 482, 700, "10m", { vehicleId: "U002", routeName: "2" })],
+      deadheads: [{ kind: "pullout", fromStop: "Deposito", toStop: "CAPOLINEA SUD", departureMin: 450, arrivalMin: 460, minutes: 10 }],
+    };
+    return { ...t, type: tipo, interruptionMin: 44, riprese: [prima, seconda],
+      handovers: [
+        { role: "outgoing", atMin: 406, vehicleId: "U001", kind: "depot", otherDriver: "A002", description: "In deposito lascia la vettura U001 al turno A002" },
+        { role: "incoming", atMin: 450, takenMin: 450, vehicleId: "U002", kind: "depot", otherDriver: "A002", description: "In deposito prende la vettura U002 dal turno A002" },
+        { role: "outgoing", atMin: 700, vehicleId: "U002", kind: "inline", otherDriver: "A101", description: "Al Capolinea Sud lascia la vettura U002 al turno A101" },
+      ] } as unknown as DriverShiftData;
+  };
+  const foglio = (tipo: string) => driverShiftSheetsHtml(risultato([a001(tipo)]), {}, {}, { autoPrint: false });
+
+  it("niente pre-turno quando l'intero rimonta: è già pagato; lo stacco diventa riserva fino al fuorilinea", () => {
+    const h = foglio("intero");
+    expect(h.match(/<span class="v-et">Pre_Turno<\/span>/g)).toHaveLength(1);       // solo quello d'inizio
+    expect(h).toMatch(/<div class="card riserva">\s*<div class="ora">06:46<\/div>[^]*?44&#39; · Deposito<\/span><\/div>\s*<div class="ora">07:30<\/div>/);
+  });
+
+  it("i passaggi in deposito non si scrivono, il cambio in linea sì", () => {
+    const h = foglio("intero");
+    expect(h).not.toMatch(/In deposito (lascia|prende)/);
+    expect(h).toContain("Al Capolinea Sud lascia la vettura U002 al turno A101");
+    expect(cambioInDeposito({ description: "06:46 · In deposito lascia la vettura U001" } as any)).toBe(true);
+    expect(cambioInDeposito({ kind: "inline", description: "In deposito?" } as any)).toBe(false);
+  });
+
+  it("nei semiunici il pre-turno della ripresa resta e lo stacco è interruzione", () => {
+    const h = foglio("semiunico");
+    expect(h.match(/<span class="v-et">Pre_Turno<\/span>/g)).toHaveLength(2);
+    expect(h).toContain("<span>Interruzione 06:46 – 07:18</span>");
+    expect(h).not.toContain("card riserva");
+  });
+
+  it("una sosta lunga al capolinea fra due corse è riserva", () => {
+    const t = turno("A050", [corsa("x", 900, 960, "10m", { lastStopName: "Capolinea Nord" }), corsa("y", 1000, 1060, "10m")]);
+    const h = driverShiftSheetsHtml(risultato([t]), {}, {}, { autoPrint: false });
+    expect(h).toContain('<span class="r-dett">40&#39; · Capolinea Nord</span>');
+    expect(h).not.toContain("Sosta 40");
   });
 });

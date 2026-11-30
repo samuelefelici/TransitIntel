@@ -24,6 +24,7 @@ import { incassoDelPiano } from "../lib/incasso";
 import { crewConfigDelDss } from "../lib/config-turni-guida";
 import { lunghezzePercorsi } from "../lib/km-programmati";
 import { rileggiReti } from "../lib/reti-lettura";
+import { normalizzaColore } from "../lib/colore-linea";
 
 const router: IRouter = Router();
 const UUID_RE = /^[0-9a-f-]{36}$/i;
@@ -339,14 +340,6 @@ async function coperturaDeiPercorsi(percorsi: any[], logger: { info: (...a: any[
   }
 }
 
-/** Un colore GTFS ("E2001A", "#e2001a", vuoto) in una tinta CSS, o null. */
-function normalizzaColore(c: unknown): string | null {
-  const t = String(c ?? "").trim().replace(/^#/, "");
-  if (!/^[0-9a-fA-F]{6}$/.test(t)) return null;
-  // il bianco su sfondo chiaro sparisce: meglio lasciare decidere alla tavolozza
-  if (t.toLowerCase() === "ffffff") return null;
-  return `#${t.toLowerCase()}`;
-}
 
 function uuidArray(ids: string[]) {
   return sql`ARRAY[${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)}]::uuid[]`;

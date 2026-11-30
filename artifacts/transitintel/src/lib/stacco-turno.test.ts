@@ -7,15 +7,17 @@ describe("lo stacco fra due riprese", () => {
     expect(genereStacco("spezzato", 200)).toBe("interruzione");
     expect(genereStacco("Spezzato", 10)).toBe("interruzione");
   });
-  it("nell'intero: sosta fino a 45 minuti, riserva oltre", () => {
+  it("nell'intero: sosta fino a 30 minuti, riserva oltre", () => {
     expect(genereStacco("intero", 19)).toBe("sosta");
-    expect(genereStacco("intero", 45)).toBe("sosta");
-    expect(genereStacco("intero", 46)).toBe("riserva");
+    expect(genereStacco("intero", 30)).toBe("sosta");
+    expect(genereStacco("intero", 31)).toBe("riserva");
+    expect(genereStacco("intero", 44)).toBe("riserva");
     expect(genereStacco("supplemento", 64)).toBe("riserva");
     expect(genereStacco(null, 30)).toBe("sosta");
   });
   it("l'etichetta", () => {
-    expect(etichettaStacco("intero", 36)).toBe("Sosta");
+    expect(etichettaStacco("intero", 25)).toBe("Sosta");
+    expect(etichettaStacco("intero", 36)).toBe("Riserva");
     expect(etichettaStacco("intero", 64)).toBe("Riserva");
     expect(etichettaStacco("semiunico", 79)).toBe("Interruzione");
   });

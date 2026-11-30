@@ -56,7 +56,7 @@ import {
   exportDriverShiftsToCsv,
   triggerDownload,
 } from "@/pages/fucina/DriverShiftsPrintExport";
-import { exportDriverShiftSheetsToPrint, stopTimesLoaderFor } from "@/pages/fucina/DriverShiftSheetExport";
+import { exportDriverShiftSheetsToPrint, tripDetailsLoaderFor } from "@/pages/fucina/DriverShiftSheetExport";
 import type { DriverShiftsResult, DriverShiftSummary, DriverShiftType, DriverActivity, DriverActivityType, RipresaTrip, DriverShiftData } from "@/pages/fucina/turni-guida/types";
 import {
   mkRipresaFromTrips, normalizeDriverShiftsResult, VincoliReport, SwapDialog, applyPieceToShift, type SwapProposal,
@@ -640,7 +640,7 @@ export default function DriverWorkspace({
     setExportMenuOpen(false);
     void exportDriverShiftSheetsToPrint(result, {
       scenarioName: scenarioLabel,
-      loadStopTimes: projectIdFromUrl ? stopTimesLoaderFor(getApiBase(), projectIdFromUrl) : undefined,
+      loadTripDetails: projectIdFromUrl ? tripDetailsLoaderFor(getApiBase(), projectIdFromUrl) : undefined,
     });
     toast.success("Fogli turno generati", { description: "Una pagina per turno: da lì puoi stampare o salvare in PDF" });
   }, [result, scenarioLabel, projectIdFromUrl]);
@@ -1360,7 +1360,7 @@ export default function DriverWorkspace({
     if (!sh || !result) { toast.error("Turno non trovato"); return; }
     void exportDriverShiftSheetsToPrint(
       { ...result, driverShifts: [sh] },
-      { scenarioName: scenarioLabel, loadStopTimes: projectIdFromUrl ? stopTimesLoaderFor(getApiBase(), projectIdFromUrl) : undefined },
+      { scenarioName: scenarioLabel, loadTripDetails: projectIdFromUrl ? tripDetailsLoaderFor(getApiBase(), projectIdFromUrl) : undefined },
     );
   }, [result, scenarioLabel, projectIdFromUrl]);
 

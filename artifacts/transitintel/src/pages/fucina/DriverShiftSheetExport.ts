@@ -10,22 +10,34 @@
  *  │━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│
  *  │ Programma                           in vigore dal 29/11/2026 │
  *  │   Pre_Turno  14:59 Deposito di Ancona                5'  15:04│
- *  │ ┃ (30)  15:20 ○──── 16' ────▶ 15:36                    [30A] │
- *  │ ┃ TM U012 Ospedale Regionale       Piazza U.Bassi            │
- *  │ ┃ [10 M]  fermata 15:24 · fermata 15:29 · … (al massimo 4)   │
+ *  │ ┃ (30)  15:20   fermata 15:24 · fermata 15:29   15:36  [30A] │
+ *  │ ┃ TM U012 Ospedale Regionale  (al massimo 4)  Piazza U.Bassi │
  *  │ ──────────────────────── SOSTA 25' ───────────────────────── │
+ *  │ ▓ 10:40          RISERVA 44′ · Deposito             11:24 ▓ │
  *  │ COMPETENZE  Nastro 06:04 · Lavoro 05:49                      │
  *  │ NOTE  (A) …                                                  │
  *  └──────────────────────────────────────────────────────────────┘
  *
- * I passaggi alle fermate intermedie arrivano dal caricatore opzionale
- * (POST /planning-studio/projects/:id/stop-times/bulk); senza, la scheda
- * mostra solo partenza e arrivo. Delle fermate se ne stampano poche (le
- * fermate orario, al massimo `maxStops`): vedi pickStops. La finestra si
- * apre SUBITO (i popup bloccati nascono dalle aperture dopo un'attesa) e si
- * riempie a dati pronti; ogni foglio si adatta da solo a una pagina.
+ * I passaggi alle fermate intermedie e il colore delle linee arrivano dal
+ * caricatore opzionale (POST /planning-studio/projects/:id/stop-times/bulk);
+ * senza, la scheda mostra solo partenza e arrivo e la linea prende un colore
+ * della tavolozza. Delle fermate se ne stampano poche (le fermate orario, al
+ * massimo `maxStops`): vedi pickStops. Stanno al centro della scheda, fra
+ * partenza e arrivo, come descrizione del percorso. La finestra si apre SUBITO
+ * (i popup bloccati nascono dalle aperture dopo un'attesa) e si riempie a dati
+ * pronti; ogni foglio si adatta da solo a una pagina.
+ *
+ * Regole del foglio (le stesse di righe_del_foglio in scripts/report_builder.py):
+ *  - negli interi chi rimonta dopo lo stacco è già al lavoro e pagato: niente
+ *    pre-turno alla seconda ripresa, lo stacco arriva fino al fuorilinea;
+ *  - una sosta pagata oltre SOGLIA_RISERVA_MIN (30′), fra due riprese o fra due
+ *    corse, è una RISERVA: banda verde come una corsa, inizio a sinistra e fine
+ *    a destra. L'interruzione dei semiunici e degli spezzati resta com'è;
+ *  - i passaggi di vettura in deposito non si scrivono: in deposito le vetture
+ *    le assegna la centrale operativa (la relazione li elenca al 6.3).
  */
-import { etichettaStacco } from "@/lib/stacco-turno";
+import { etichettaStacco, genereStacco, SOGLIA_RISERVA_MIN } from "@/lib/stacco-turno";
+import { coloreLinea } from "@/lib/colore-linea";
 import type {
   DriverShiftsResult,
   DriverShiftData,
@@ -43,6 +55,13 @@ export interface StopPassage {
   timepoint?: number | null;
 }
 
+/** Quello che il foglio chiede al Planning Studio per le sue corse. */
+export interface TripDetails {
+  stopsByTrip: Record<string, StopPassage[]>;
+  /** colore della linea di ogni corsa ("#rrggbb"), dove la linea ne ha uno */
+  lineColorByTrip: Record<string, string>;
+}
+
 export interface SheetPrintOptions {
   /** nome del programma (riga sotto l'intestazione) */
   scenarioName?: string;
@@ -52,8 +71,10 @@ export interface SheetPrintOptions {
   validFrom?: string;
   /** deposito da stampare quando il turno non porta la residenza */
   depotName?: string;
-  /** passaggi alle fermate intermedie per corsa */
-  loadStopTimes?: (tripIds: string[]) => Promise<Record<string, StopPassage[]>>;
+  /** passaggi alle fermate intermedie e colore della linea, per corsa */
+  loadTripDetails?: (tripIds: string[]) => Promise<TripDetails>;
+  /** colore delle linee: per id della corsa, id della linea o nome della linea */
+  lineColors?: Record<string, string>;
   /** sosta al capolinea da cui stampare il separatore SOSTA (default 15′) */
   sostaMin?: number;
   /** fermate intermedie stampate al massimo per corsa (default 4; 0 = nessuna) */
@@ -71,12 +92,16 @@ const hhmm = (m: number) => {
 };
 const hhmmFromTime = (t: string) => (t ? t.slice(0, 5) : "");
 const durHM = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+/** «2026-11-29» o «20261129» (la data di esercizio dei giri) → [anno, mese, giorno]. */
+const partiData = (iso: string) => /^(\d{4})-?(\d{2})-?(\d{2})/.exec(iso || "");
 const itDate = (iso: string) => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+  const m = partiData(iso);
   return m ? `${m[3]}/${m[2]}/${m[1]}` : (iso || "");
 };
 const dayTypeFromDate = (iso: string) => {
-  const d = new Date(`${iso}T12:00:00`);
+  const m = partiData(iso);
+  if (!m) return "";
+  const d = new Date(`${m[1]}-${m[2]}-${m[3]}T12:00:00`);
   if (Number.isNaN(d.getTime())) return "";
   const wd = d.getDay();
   return wd === 0 ? "FESTIVO" : wd === 6 ? "SABATO" : "FERIALE";
@@ -88,11 +113,33 @@ type SheetRow =
   | { kind: "trip"; trip: RipresaTrip; marker?: string }
   | { kind: "line"; label: string; startMin: number; from: string; to?: string; minutes: number; endMin: number }
   | { kind: "sosta"; minutes: number; startMin: number }
-  /** lo stacco fra due riprese: «Interruzione» nei semiunici/spezzati, «Sosta» o «Riserva» negli interi */
+  /** lo stacco fra due riprese: «Interruzione» nei semiunici/spezzati, «Sosta» negli interi */
   | { kind: "interruzione"; startMin: number; endMin: number; etichetta: string }
+  /** una sosta pagata oltre SOGLIA_RISERVA_MIN: banda verde come una corsa */
+  | { kind: "riserva"; startMin: number; endMin: number; where?: string }
   | { kind: "cambio"; startMin: number; text: string; marker?: string };
 
 interface SheetNote { marker: string; text: string }
+
+/** Il passaggio di vettura avviene in deposito? Lì le vetture le assegna la
+ *  centrale operativa: il foglio del conducente non lo scrive. */
+export function cambioInDeposito(h: HandoverInfo): boolean {
+  if (h.kind) return h.kind === "depot";
+  if (/deposito/i.test(`${h.atStop ?? ""} ${h.clusterName ?? ""}`)) return true;
+  return /^(\d{1,2}:\d{2}\s*·\s*)?in deposito\b/i.test(h.description || h.label || "");
+}
+
+/** Dove sta il conducente dopo una ripresa: in deposito se ci è tornato. */
+function luogoDopo(rip: Ripresa, depot: string): string {
+  if ((rip.transferBackMin || 0) > 0) return `Deposito di ${depot}`;
+  const dh = (rip.deadheads ?? []).slice().sort((a, b) => a.arrivalMin - b.arrivalMin);
+  const ultimo = dh[dh.length - 1];
+  const ultimaCorsa = Math.max(-1, ...rip.trips.map(t => t.arrivalMin));
+  if (ultimo && ultimo.arrivalMin >= ultimaCorsa && (ultimo.kind === "pullin" || ultimo.kind === "depot_in")) {
+    return ultimo.toStop || `Deposito di ${depot}`;
+  }
+  return rip.lastStop || rip.trips.slice().sort((a, b) => a.arrivalMin - b.arrivalMin).pop()?.lastStopName || "";
+}
 
 function pickHandovers(rip: Ripresa, all: HandoverInfo[], used: Set<HandoverInfo>): HandoverInfo[] {
   const { start, end } = ripresaServiceBounds(rip);
@@ -118,14 +165,23 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
     notes.push({ marker, text });
     return marker;
   };
+  // stacco pagato (interi, supplementi) o interruzione (semiunici, spezzati)
+  const pagato = genereStacco(shift.type, 0) !== "interruzione";
   shift.riprese.forEach((rip, idx) => {
     const { start: svcStart, end: svcEnd } = ripresaServiceBounds(rip);
+    // Negli interi chi rimonta è già al lavoro, pagato al 100%: niente
+    // pre-turno alla ripresa, lo stacco arriva fino al fuorilinea.
+    const preMin = idx > 0 && pagato ? 0 : (rip.preTurnoMin || 0);
     if (idx > 0) {
       const prev = shift.riprese[idx - 1];
       const prevEnd = ripresaServiceBounds(prev).end + (prev.transferBackMin || 0);
-      const thisStart = svcStart - (rip.transferMin || 0) - (rip.preTurnoMin || 0);
-      rows.push({ kind: "interruzione", startMin: prevEnd, endMin: thisStart,
-        etichetta: etichettaStacco(shift.type, Math.max(0, thisStart - prevEnd)) });
+      const thisStart = svcStart - (rip.transferMin || 0) - preMin;
+      const minuti = thisStart - prevEnd;
+      if (minuti > 0) {
+        rows.push(pagato && minuti > SOGLIA_RISERVA_MIN
+          ? { kind: "riserva", startMin: prevEnd, endMin: thisStart, where: luogoDopo(prev, depot) }
+          : { kind: "interruzione", startMin: prevEnd, endMin: thisStart, etichetta: etichettaStacco(shift.type, minuti) });
+      }
     }
     const handovers = pickHandovers(rip, shift.handovers ?? [], used);
     const trips = rip.trips.slice().sort((a, b) => a.departureMin - b.departureMin);
@@ -134,10 +190,10 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
     const byCar = (rip.transferMin || 0) > 0;
 
     // Pre-turno: in deposito (12′, poi l'uscita col bus) o prima dell'auto (5′)
-    if (rip.preTurnoMin > 0) {
-      const ptStart = svcStart - (rip.transferMin || 0) - rip.preTurnoMin;
+    if (preMin > 0) {
+      const ptStart = svcStart - (rip.transferMin || 0) - preMin;
       const where = byCar || !pullout ? `Deposito di ${depot}` : (pullout.fromStop || `Deposito di ${depot}`);
-      rows.push({ kind: "line", label: "Pre_Turno", startMin: ptStart, from: where, minutes: rip.preTurnoMin, endMin: ptStart + rip.preTurnoMin });
+      rows.push({ kind: "line", label: "Pre_Turno", startMin: ptStart, from: where, minutes: preMin, endMin: ptStart + preMin });
     }
     if (byCar) {
       rows.push({ kind: "line", label: "Trasferimento", startMin: svcStart - rip.transferMin, from: `Deposito di ${depot}`,
@@ -148,6 +204,7 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
         minutes: d.minutes || Math.max(0, d.arrivalMin - d.departureMin), endMin: d.arrivalMin });
     }
     for (const h of handovers) {
+      if (cambioInDeposito(h)) continue;
       const taken = typeof h.takenMin === "number" ? h.takenMin : h.atMin;
       const t = h.role === "outgoing" ? h.atMin : taken;
       // la riga porta già l'orario: il testo senza il prefisso «HH:MM · »
@@ -156,8 +213,12 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
     }
     trips.forEach((t, i) => {
       if (i > 0) {
-        const gap = t.departureMin - trips[i - 1].arrivalMin;
-        if (gap >= sostaMin) rows.push({ kind: "sosta", minutes: gap, startMin: trips[i - 1].arrivalMin });
+        const prima = trips[i - 1];
+        const gap = t.departureMin - prima.arrivalMin;
+        // dentro una ripresa la sosta è sempre pagata: oltre la soglia è riserva
+        if (gap > SOGLIA_RISERVA_MIN) {
+          rows.push({ kind: "riserva", startMin: prima.arrivalMin, endMin: t.departureMin, where: prima.lastStopName || "" });
+        } else if (gap >= sostaMin) rows.push({ kind: "sosta", minutes: gap, startMin: prima.arrivalMin });
       }
       rows.push({ kind: "trip", trip: t });
     });
@@ -172,6 +233,7 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
       case "sosta": return [r.startMin, 1];
       case "cambio": return [r.startMin, /\blascia\b/i.test(r.text) ? 3 : 0];
       case "interruzione": return [r.startMin, 1];
+      case "riserva": return [r.startMin, 1];
       default: return [r.startMin, 1];
     }
   };
@@ -250,10 +312,17 @@ function durataTesto(min: number): string {
   return min > 0 ? `${min}'` : "";
 }
 
+/** Il colore della linea di una corsa: quello caricato per la corsa, o per la
+ *  linea (id o nome); senza, la tavolozza fissa di lib/colore-linea. */
+function bollinoLinea(t: RipresaTrip, lineColors: Record<string, string>): { sfondo: string; testo: string } {
+  const c = lineColors[t.tripId] ?? lineColors[t.routeId] ?? lineColors[t.routeName];
+  return coloreLinea(c, t.routeName);
+}
+
 function tripCardHtml(t: RipresaTrip, rip: Ripresa, stops: StopPassage[] | undefined, maxStops: number,
-                      colori: Record<string, string>, marker?: string): string {
-  const dur = durataTesto(Math.max(0, t.arrivalMin - t.departureMin));
+                      colori: Record<string, string>, lineColors: Record<string, string>, marker?: string): string {
   const mezzo = vehicleLabel(t.vehicleType || rip.vehicleType);
+  const linea = bollinoLinea(t, lineColors);
   const tappe = pickStops(stops, maxStops)
     .map(s => `<span class="tappa"><span class="t-luogo">${esc(s.stopName)}</span><span class="t-ora">${esc(hhmmFromTime(s.time))}</span></span>`)
     .join("");
@@ -265,7 +334,7 @@ function tripCardHtml(t: RipresaTrip, rip: Ripresa, stops: StopPassage[] | undef
 <div class="card corsa">
   <div class="tratta">
     <div class="c-linea">
-      <span class="linea">${esc(t.routeName || "—")}</span>
+      <span class="linea" style="--linea:${linea.sfondo};--linea-testo:${linea.testo}">${esc(t.routeName || "—")}</span>
       ${t.vehicleId || mezzo
     ? `<span class="tm">${t.vehicleId ? `TM ${esc(t.vehicleId)}` : ""}${mezzo ? `<span class="mezzo">${esc(mezzo)}</span>` : ""}</span>`
     : ""}
@@ -274,18 +343,13 @@ function tripCardHtml(t: RipresaTrip, rip: Ripresa, stops: StopPassage[] | undef
       <div class="ora">${esc(hhmmFromTime(t.departureTime) || hhmm(t.departureMin))}</div>
       <div class="luogo">${esc(t.firstStopName || "—")}</div>
     </div>
-    <div class="binario">
-      <span class="pallino"></span><span class="linea-b"></span>
-      ${dur ? `<span class="durata">${esc(dur)}</span>` : ""}
-      <span class="linea-b"></span><span class="freccia"></span>
-    </div>
+    <div class="percorso">${tappe}</div>
     <div class="capo capo-arr">
       <div class="ora">${esc(hhmmFromTime(t.arrivalTime) || hhmm(t.arrivalMin))}</div>
       <div class="luogo">${esc(t.lastStopName || "—")}</div>
     </div>
     ${meta ? `<div class="c-meta">${meta}</div>` : ""}
   </div>
-  ${tappe ? `<div class="tappe">${tappe}</div>` : ""}
 </div>`;
 }
 
@@ -305,17 +369,34 @@ function rigaServizio(label: string, startMin: number, from: string, to: string 
 </div>`;
 }
 
+/** «44'», o «1h04» da un'ora in su. */
+const durataRiserva = (m: number) => (m < 60 ? `${m}'` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`);
+
+/** La riserva: una banda verde come una corsa, inizio a sinistra e fine a destra. */
+function riservaHtml(r: { startMin: number; endMin: number; where?: string }): string {
+  const min = Math.max(0, r.endMin - r.startMin);
+  return `
+<div class="card riserva">
+  <div class="ora">${hhmm(r.startMin)}</div>
+  <div class="r-centro"><span class="r-nome">Riserva</span><span class="r-dett">${esc(durataRiserva(min))}${r.where ? ` · ${esc(r.where)}` : ""}</span></div>
+  <div class="ora">${hhmm(r.endMin)}</div>
+</div>`;
+}
+
 function rowHtml(r: SheetRow, ripDi: Map<string, Ripresa>, stopsByTrip: Record<string, StopPassage[]>,
-                 maxStops: number, colori: Record<string, string>): string {
+                 maxStops: number, colori: Record<string, string>, lineColors: Record<string, string>): string {
   switch (r.kind) {
     case "trip":
-      return tripCardHtml(r.trip, ripDi.get(r.trip.tripId) ?? ({} as Ripresa), stopsByTrip[r.trip.tripId], maxStops, colori, r.marker);
+      return tripCardHtml(r.trip, ripDi.get(r.trip.tripId) ?? ({} as Ripresa), stopsByTrip[r.trip.tripId], maxStops, colori,
+        lineColors, r.marker);
     case "line":
       return rigaServizio(r.label, r.startMin, r.from, r.to, r.minutes, r.endMin);
     case "sosta":
       return `<div class="pausa"><span>Sosta ${r.minutes}'</span></div>`;
     case "interruzione":
       return `<div class="interruzione"><span>${r.etichetta} ${hhmm(r.startMin)} – ${hhmm(r.endMin)}</span></div>`;
+    case "riserva":
+      return riservaHtml(r);
     case "cambio":
       return rigaServizio("Cambio", r.startMin, r.text, undefined, 0, null, r.marker, colori);
   }
@@ -385,7 +466,7 @@ function sheetHtml(shift: DriverShiftData, result: DriverShiftsResult, opts: She
     ${validFrom ? `<span>in vigore dal <b>${esc(validFrom)}</b></span>` : ""}
   </div>
 
-  <div class="k-corpo">${rows.map(r => rowHtml(r, ripDi, stopsByTrip, maxStops, colori)).join("\n")}</div>
+  <div class="k-corpo">${rows.map(r => rowHtml(r, ripDi, stopsByTrip, maxStops, colori, opts.lineColors ?? {})).join("\n")}</div>
 
   <div class="k-comp"><span>Competenze</span><span>${esc(competenze)}</span></div>
   ${notes.length ? `<div class="k-note"><div class="k-note-t">Note</div>${notes.map(n => `
@@ -438,9 +519,10 @@ const CSS = `
   .c-spazio { flex: 1; }
   .c-linea { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex: none; }
   .c-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+  /* il numero della linea nel suo colore (lib/colore-linea.ts) */
   .linea { font-size: 17pt; font-weight: 800; letter-spacing: -.3px; padding: 2px 12px; border-radius: 9px;
-    background: color-mix(in srgb, var(--accento) 14%, #fff); color: var(--accento);
-    border: 1px solid color-mix(in srgb, var(--accento) 35%, #fff); }
+    background: var(--linea, #334155); color: var(--linea-testo, #fff);
+    border: 1px solid color-mix(in srgb, var(--linea, #334155) 70%, #000); }
   .tm { font-size: 8pt; font-weight: 700; color: var(--tenue); letter-spacing: .5px; white-space: nowrap;
     display: flex; align-items: center; gap: 5px; }
   /* la dimensione della vettura, accanto alla matricola: si legge senza
@@ -458,15 +540,9 @@ const CSS = `
   .capo-arr { text-align: right; }
   .capo .ora { font-size: 20pt; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
   .capo .luogo { font-size: 11pt; font-weight: 600; color: var(--testo); margin-top: 2px; line-height: 1.2; }
-  .binario { flex: 1; display: flex; align-items: center; gap: 5px; min-width: 60px; }
-  .pallino { width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--accento); flex: none; }
-  .linea-b { flex: 1; height: 2px; background: var(--bordo); border-radius: 1px; }
-  .freccia { width: 0; height: 0; flex: none; border-left: 7px solid var(--accento);
-    border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
-  .durata { font-size: 8pt; font-weight: 700; color: var(--tenue); background: var(--fondo); border-radius: 999px;
-    padding: 1px 8px; white-space: nowrap; }
-
-  .tappe { margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--bordo); display: flex; flex-wrap: wrap; gap: 3px 12px; }
+  /* fra partenza e arrivo, la descrizione del percorso: le fermate principali */
+  .percorso { flex: 1; min-width: 60px; display: flex; flex-wrap: wrap; justify-content: center; align-content: center;
+    gap: 2px 12px; padding: 0 4px; }
   .tappa { font-size: 8.5pt; color: var(--tenue); white-space: nowrap; }
   .t-luogo { margin-right: 4px; }
   .t-ora { font-weight: 700; color: var(--testo); font-variant-numeric: tabular-nums; }
@@ -487,6 +563,13 @@ const CSS = `
   .interruzione::before, .interruzione::after { content: ''; flex: 1; height: 2px;
     background: repeating-linear-gradient(90deg, #FCD34D 0 7px, transparent 7px 14px); }
   .interruzione span { font-size: 9pt; font-weight: 800; text-transform: uppercase; letter-spacing: 1.4px; }
+  /* la riserva: una banda verde alta come una corsa */
+  .card.riserva { display: flex; align-items: center; gap: 11px; background: #DCFCE7; border-color: #16A34A;
+    border-left-color: #15803D; color: #14532D; }
+  .riserva .ora { font-size: 20pt; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .r-centro { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .r-nome { font-size: 14pt; font-weight: 800; text-transform: uppercase; letter-spacing: 2px; }
+  .r-dett { font-size: 9pt; font-weight: 600; }
 
   .k-comp { margin-top: 14px; padding-top: 9px; border-top: 1px solid var(--bordo); font-size: 9.5pt; color: var(--tenue); }
   .k-comp span { font-size: 8pt; font-weight: 700; text-transform: uppercase; letter-spacing: .7px; margin-right: 9px; }
@@ -501,8 +584,9 @@ const CSS = `
   .d-media .linea { font-size: 15pt; padding: 1px 10px; }
   .d-media .capo .ora { font-size: 18pt; }
   .d-media .capo .luogo { font-size: 10.5pt; }
-  .d-media .tappe { margin-top: 5px; padding-top: 5px; gap: 2px 9px; }
+  .d-media .percorso { gap: 2px 9px; }
   .d-media .tappa { font-size: 8pt; }
+  .d-media .riserva .ora { font-size: 18pt; }
   .d-media .k-codice { font-size: 34pt; }
   .d-media .k-testata { padding-bottom: 9px; }
   .d-media .servizio { padding: 2px 11px 2px 16px; font-size: 9pt; }
@@ -511,8 +595,10 @@ const CSS = `
   .d-compatta .linea { font-size: 14pt; padding: 1px 9px; border-radius: 7px; }
   .d-compatta .capo .ora { font-size: 16pt; }
   .d-compatta .capo .luogo { font-size: 10pt; margin-top: 1px; }
-  .d-compatta .tappe { margin-top: 4px; padding-top: 4px; gap: 1px 8px; }
+  .d-compatta .percorso { gap: 1px 8px; }
   .d-compatta .tappa { font-size: 7.5pt; }
+  .d-compatta .riserva .ora { font-size: 16pt; }
+  .d-compatta .r-nome { font-size: 12pt; }
   .d-compatta .k-codice { font-size: 30pt; }
   .d-compatta .k-sotto { margin-top: 4px; }
   .d-compatta .k-testata { padding-bottom: 7px; }
@@ -634,23 +720,28 @@ export async function exportDriverShiftSheetsToPrint(result: DriverShiftsResult,
   w.document.close();
 
   let stopsByTrip: Record<string, StopPassage[]> = {};
-  if (opts.loadStopTimes) {
+  let lineColors: Record<string, string> = { ...(opts.lineColors ?? {}) };
+  if (opts.loadTripDetails) {
     try {
       const ids = Array.from(new Set(result.driverShifts.flatMap(s => s.riprese.flatMap(r => r.trips.map(t => t.tripId))).filter(Boolean)));
-      stopsByTrip = await opts.loadStopTimes(ids);
+      const det = await opts.loadTripDetails(ids);
+      stopsByTrip = det.stopsByTrip;
+      lineColors = { ...lineColors, ...det.lineColorByTrip };
     } catch {
       stopsByTrip = {};
     }
   }
   w.document.open();
-  w.document.write(driverShiftSheetsHtml(result, opts, stopsByTrip));
+  w.document.write(driverShiftSheetsHtml(result, { ...opts, lineColors }, stopsByTrip));
   w.document.close();
 }
 
-/** Caricatore dei passaggi alle fermate dal Planning Studio (bulk). */
-export function stopTimesLoaderFor(apiBase: string, projectId: string) {
-  return async (tripIds: string[]): Promise<Record<string, StopPassage[]>> => {
+/** Caricatore dal Planning Studio (bulk): i passaggi alle fermate e il colore
+ *  della linea di ogni corsa. */
+export function tripDetailsLoaderFor(apiBase: string, projectId: string) {
+  return async (tripIds: string[]): Promise<TripDetails> => {
     const out: Record<string, StopPassage[]> = {};
+    const colori: Record<string, string> = {};
     for (let i = 0; i < tripIds.length; i += 500) {
       const chunk = tripIds.slice(i, i + 500);
       const r = await fetch(`${apiBase}/api/planning-studio/projects/${encodeURIComponent(projectId)}/stop-times/bulk`, {
@@ -660,6 +751,9 @@ export function stopTimesLoaderFor(apiBase: string, projectId: string) {
       if (!r.ok) continue;
       const data = await r.json();
       const by = (data?.stopTimesByTrip ?? {}) as Record<string, any[]>;
+      for (const [tid, c] of Object.entries((data?.lineColorByTrip ?? {}) as Record<string, unknown>)) {
+        if (typeof c === "string" && c) colori[tid] = c;
+      }
       for (const [tid, list] of Object.entries(by)) {
         out[tid] = (list ?? []).map((st: any) => ({
           stopName: String(st.stopName ?? ""),
@@ -668,6 +762,6 @@ export function stopTimesLoaderFor(apiBase: string, projectId: string) {
         }));
       }
     }
-    return out;
+    return { stopsByTrip: out, lineColorByTrip: colori };
   };
 }

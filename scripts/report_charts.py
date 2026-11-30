@@ -1287,7 +1287,7 @@ details.tv table {{ margin-top: 6px; }}
 .foglio .riga.cambio {{ grid-template-columns: 96px 46px 1fr auto; background: #fdf6e3; border-radius: 4px; }}
 .foglio .corsa {{ border: 1px solid var(--grid); border-left: 4px solid var(--accent);
           border-radius: 6px; padding: 7px 9px; margin: 5px 0; break-inside: avoid; }}
-.foglio .corsa-testa {{ display: grid; grid-template-columns: 68px 1fr 112px 1fr 54px;
+.foglio .corsa-testa {{ display: grid; grid-template-columns: 68px fit-content(190px) 1fr fit-content(190px) 54px;
           align-items: center; gap: 8px; }}
 .foglio .bollino {{ display: block; padding: 4px 6px; border: 1px solid #9ccb9c; border-radius: 6px;
           background: #dcf0dc; color: #14532d; font-weight: 800; font-size: 17px; text-align: center; }}
@@ -1296,18 +1296,20 @@ details.tv table {{ margin-top: 6px; }}
           color: var(--ink); font-variant-numeric: tabular-nums; }}
 .foglio .part .dove, .foglio .arrivo .dove {{ font-size: 12px; font-weight: 600; color: var(--ink2); }}
 .foglio .arrivo {{ text-align: right; }}
-.foglio .tratto {{ display: flex; align-items: center; gap: 4px; color: var(--accent); }}
-.foglio .tratto .filo {{ flex: 1; height: 0; border-top: 1px solid var(--accent); }}
-.foglio .tratto .cerchio {{ width: 6px; height: 6px; border: 1px solid var(--accent);
-          border-radius: 50%; background: #fff; }}
-.foglio .tratto .punta {{ width: 0; height: 0; border-top: 4px solid transparent;
-          border-bottom: 4px solid transparent; border-left: 6px solid var(--accent); }}
-.foglio .tratto .dur {{ font-size: 10px; color: var(--ink2); background: #f1f1ed;
-          border-radius: 999px; padding: 0 6px; }}
+/* fra partenza e arrivo, la descrizione del percorso: i punti orari */
+.foglio .percorso {{ display: flex; flex-wrap: wrap; justify-content: center; align-content: center;
+          gap: 2px 12px; font-size: 10.5px; color: var(--ink2); min-width: 0; }}
+.foglio .percorso span {{ white-space: nowrap; }}
+.foglio .percorso b {{ color: var(--ink); font-variant-numeric: tabular-nums; }}
 .foglio .coda {{ display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }}
-.foglio .passaggi {{ margin-top: 6px; padding-top: 5px; border-top: 1px dashed var(--grid);
-          font-size: 10.5px; color: var(--ink2); display: flex; flex-wrap: wrap; gap: 2px 14px; }}
-.foglio .passaggi b {{ color: var(--ink); font-variant-numeric: tabular-nums; }}
+/* la riserva: una banda verde alta come una corsa, inizio a sinistra e fine a destra */
+.foglio .riserva {{ display: flex; align-items: center; gap: 10px; margin: 5px 0; padding: 7px 9px;
+          background: #dcfce7; border: 1px solid #16a34a; border-left: 4px solid #15803d;
+          border-radius: 6px; color: #14532d; break-inside: avoid; }}
+.foglio .riserva .big {{ font-size: 20px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }}
+.foglio .riserva .centro {{ flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1px; }}
+.foglio .riserva .centro b {{ font-size: 15px; letter-spacing: .14em; }}
+.foglio .riserva .centro span {{ font-size: 11px; font-weight: 600; }}
 .foglio .stacco {{ display: flex; align-items: center; gap: 8px; color: var(--muted);
           font-size: 10px; font-weight: 700; letter-spacing: .1em; margin: 5px 0; }}
 .foglio .stacco::before, .foglio .stacco::after {{ content: ""; flex: 1; border-top: 1px dashed var(--grid); }}

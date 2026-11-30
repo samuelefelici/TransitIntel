@@ -3,6 +3,7 @@ builder regge dossier vuoti, parziali e completi producendo tutte le sezioni."""
 import json
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -853,18 +854,20 @@ def test_il_foglio_turno_e_quello_della_fucina():
     assert "Competenze" in foglio and "Lavoro" in foglio
 
 
-def test_la_corsa_sul_foglio_porta_linea_orari_e_durata():
-    """La scheda-corsa: la linea nel bollino, gli orari grandi ai due capi, la
-    durata nel mezzo. È così che si legge una corsa in un secondo."""
+def test_la_corsa_sul_foglio_porta_linea_orari_e_percorso():
+    """La scheda-corsa: la linea nel bollino del suo colore, gli orari grandi ai
+    due capi e, nel mezzo, le fermate come descrizione del percorso (la freccia
+    con i minuti era spazio perso)."""
     corsa = {"routeName": "1/4", "vehicleId": "V1", "vehicleType": "12m",
              "departureMin": 440, "arrivalMin": 520, "departureTime": "07:20",
              "arrivalTime": "08:40", "firstStopName": "Cavour", "lastStopName": "Tavernelle",
              "variantCode": "46A"}
-    html = rb._scheda_corsa(corsa, [])
-    assert 'class="bollino">1/4<' in html
+    html = rb._scheda_corsa(corsa, [{"fermata": "Fermata A", "ora": "07:31"}], colori={"1/4": "#FF9900"})
+    assert 'style="background:#ff9900;color:#0f172a;border-color:#ff9900">1/4<' in html, "arancio: numero scuro"
     assert 'class="big">07:20<' in html and 'class="big">08:40<' in html
     assert "Cavour" in html and "Tavernelle" in html
-    assert ">80′<" in html, "la durata sta sulla freccia, non va calcolata a mano"
+    assert '<div class="percorso"><span>Fermata A <b>07:31</b></span></div>' in html
+    assert "tratto" not in html and ">80′<" not in html, "niente freccia coi minuti"
     assert "TM V1" in html and "12 m" in html, "chi guida deve sapere anche che mezzo è"
     assert "46A" in html
 
@@ -886,11 +889,9 @@ def test_i_punti_orari_finiscono_sotto_la_corsa():
     tid = turno["riprese"][0]["trips"][0]["tripId"]
     passaggi = {tid: [{"fermata": "Stamira", "ora": "07:31"}, {"fermata": "Pinocchio", "ora": "07:48"}]}
     foglio = rb.foglio_turno_guida(turno, d["meta"], passaggi)
-    assert 'class="passaggi"' in foglio
-    assert "Stamira" in foglio and "07:31" in foglio
-    assert "Pinocchio" in foglio and "07:48" in foglio
+    assert '<div class="percorso"><span>Stamira <b>07:31</b></span><span>Pinocchio <b>07:48</b></span></div>' in foglio
     # e senza passaggi il foglio esce lo stesso, con partenza e arrivo
-    assert 'class="passaggi"' not in rb.foglio_turno_guida(turno, d["meta"], {})
+    assert "Stamira" not in rb.foglio_turno_guida(turno, d["meta"], {})
 
 
 def test_la_sosta_e_l_interruzione_si_vedono_a_colpo_d_occhio():
@@ -1295,6 +1296,22 @@ def test_lo_schema_dei_cambi_racconta_ogni_cambio():
     assert "deposito · Deposito" not in html and "Piazza Cavour" in html and "10′ (11:40–11:50)" in html
 
 
+def test_i_passaggi_in_deposito_stanno_in_relazione_per_la_centrale_operativa():
+    """Il foglio del conducente non li scrive: la relazione li elenca, in
+    ordine di ora, con chi riporta la vettura e chi la riprende."""
+    d = _con_cambi(_dossier())
+    d["final"]["crew"]["handovers"][1]["takenMin"] = 650
+    html = rb.render_cambi(d)
+    assert "Passaggi di vettura in deposito, per la centrale operativa" in html
+    assert "non riportano il passaggio in deposito" in html
+    assert ('<td class="">V1</td><td class="">10:10</td><td class="">U2</td>'
+            '<td class="">10:50</td><td class="">U1</td>') in html
+    assert '<td class="num">40′</td>' in html
+    # senza passaggi in deposito la tabella non c'è
+    d["final"]["crew"]["handovers"].pop(1)
+    assert "per la centrale operativa" not in rb.render_cambi(d)
+
+
 def test_senza_cambi_lo_schema_lo_dice():
     d = _dossier()
     assert "Il dossier non porta i cambi in linea" in rb.build(d)
@@ -1437,11 +1454,12 @@ def test_nel_foglio_ogni_cambio_compare_una_volta():
 
 
 def test_lo_stacco_fra_le_riprese_si_chiama_per_tipo_di_turno():
-    """Interruzione solo nei semiunici e negli spezzati; nell'intero sosta (fino a 45′) o riserva."""
+    """Interruzione solo nei semiunici e negli spezzati; nell'intero sosta (fino a 30′) o riserva."""
     assert rb.genere_stacco("semiunico", 80) == "interruzione"
     assert rb.genere_stacco("spezzato", 190) == "interruzione"
-    assert rb.genere_stacco("intero", 36) == "sosta"
-    assert rb.genere_stacco("intero", 45) == "sosta"
+    assert rb.genere_stacco("intero", 25) == "sosta"
+    assert rb.genere_stacco("intero", 30) == "sosta"
+    assert rb.genere_stacco("intero", 31) == "riserva"
     assert rb.genere_stacco("intero", 64) == "riserva"
 
     def turno(tipo, stacco):
@@ -1451,12 +1469,96 @@ def test_lo_stacco_fra_le_riprese_si_chiama_per_tipo_di_turno():
         d["interruptionMin"] = stacco
         return d
 
-    for tipo, stacco, atteso in (("intero", 36, "SOSTA"), ("intero", 64, "RISERVA"), ("semiunico", 90, "INTERRUZIONE")):
+    for tipo, stacco, atteso in (("intero", 25, "SOSTA"), ("intero", 64, "RISERVA"), ("semiunico", 90, "INTERRUZIONE")):
         html = rb.foglio_turno_guida(turno(tipo, stacco), {}, {})
-        assert f"{atteso} " in html, (tipo, stacco)
+        assert (f"{atteso} " in html) or (atteso == "RISERVA" and "<b>RISERVA</b>" in html), (tipo, stacco)
         assert f'<span class="k">{atteso.capitalize()}</span>' in html
         if atteso != "INTERRUZIONE":
             assert "INTERRUZIONE" not in html and ">Interruzione<" not in html
+
+
+def _intero_che_rimonta(tipo="intero", pre=12):
+    """Due riprese: la prima rientra in deposito alle 06:46 (fuorilinea), la
+    seconda ha 12′ di pre-turno, prende la vettura e esce alle 07:30."""
+    a = _piece("U001", 340, 406, [("30", 340, 358), ("30", 380, 396)])
+    a["deadheads"] = [{"kind": "pullin", "fromStop": "CAPOLINEA NORD", "toStop": "Deposito", "departureMin": 396,
+                       "arrivalMin": 406, "minutes": 10}]
+    b = _piece("U002", 438, 700, [("2", 460, 479), ("2", 482, 700)])
+    b["preTurnoMin"] = pre
+    b["deadheads"] = [{"kind": "pullout", "fromStop": "Deposito", "toStop": "CAPOLINEA SUD",
+                       "departureMin": 450, "arrivalMin": 460, "minutes": 10}]
+    d = _duty("A001", tipo, [a, b], 400, 400, 44)
+    d["handovers"] = [
+        {"role": "outgoing", "atMin": 406, "vehicleId": "U001", "kind": "depot", "otherDriver": "A002",
+         "description": "In deposito lascia la vettura U001 al turno A002"},
+        {"role": "incoming", "atMin": 450, "takenMin": 450, "vehicleId": "U002", "kind": "depot", "otherDriver": "A002",
+         "description": "In deposito prende la vettura U002 dal turno A002"},
+        {"role": "outgoing", "atMin": 700, "vehicleId": "U002", "kind": "inline", "otherDriver": "A101",
+         "description": "Al Capolinea Sud lascia la vettura U002 al turno A101"}]
+    return d
+
+
+def test_l_intero_che_rimonta_non_rifa_il_pre_turno_e_la_sosta_lunga_e_riserva():
+    """Chi fa un intero e torna in deposito è già al lavoro, pagato: quando
+    rimonta non rifà i 12′ di pre-turno. Lo stacco arriva fino al fuorilinea
+    (06:46–07:30, 44′) e, sopra i 30′, è una RISERVA: banda verde con l'ora di
+    inizio a sinistra e di fine a destra."""
+    righe = rb.righe_del_foglio(_intero_che_rimonta(), "Centrale", [])
+    assert not any(r.get("lbl") == "Pre-turno" and r["da"] >= 400 for r in righe), "niente pre-turno alla ripresa"
+    ris = [r for r in righe if r["t"] == "riserva"]
+    assert [(r["da"], r["a"], r["dove"]) for r in ris] == [(406, 450, "Deposito")]
+    html = rb.foglio_turno_guida(_intero_che_rimonta(), {}, {})
+    assert ('<div class="riserva"><div class="big">06:46</div><div class="centro"><b>RISERVA</b>'
+            '<span>44′ · Deposito</span></div><div class="big">07:30</div></div>') in html
+    # nei semiunici il pre-turno della ripresa resta: l'interruzione non è pagata
+    semi = rb.righe_del_foglio(_intero_che_rimonta("semiunico"), "Centrale", [])
+    assert any(r.get("lbl") == "Pre-turno" and r["da"] == 438 for r in semi)
+    assert not any(r["t"] == "riserva" for r in semi)
+
+
+def test_i_passaggi_in_deposito_non_vanno_sul_foglio_ma_in_relazione():
+    """In deposito le vetture le assegna la centrale operativa: il foglio del
+    conducente non scrive «in deposito lascia/prende la vettura»; il cambio in
+    linea resta. La relazione li elenca al 6.3 per la centrale operativa."""
+    d = _intero_che_rimonta()
+    note: list = []
+    righe = rb.righe_del_foglio(d, "Centrale", note)
+    testi = [r["testo"] for r in righe if r["t"] == "cambio"]
+    assert testi == ["Al Capolinea Sud lascia la vettura U002 al turno A101"]
+    assert all("deposito" not in t.lower() for _, t in note)
+    assert rb.cambio_in_deposito({"description": "06:46 · In deposito lascia la vettura U001 al turno A002"})
+    assert not rb.cambio_in_deposito({"description": "Al Capolinea Sud lascia la vettura U002 al turno A101"})
+    # le etichette brevi dei turni salvati senza l'elenco dei cambi: idem
+    d.pop("handovers")
+    d["vehicleHandoverLabels"] = ["06:46 · In deposito lascia la vettura U001 al turno A002",
+                                  "11:40 · Al Capolinea Sud lascia la vettura U002 al turno A101"]
+    html = rb.foglio_turno_guida(d, {}, {})
+    assert "In deposito lascia" not in html and "Al Capolinea Sud lascia" in html
+
+
+def test_la_sosta_lunga_al_capolinea_e_riserva():
+    """Anche fra due corse: oltre i 30′ la sosta è una riserva (banda verde)."""
+    t = _duty("U7", "intero", [_piece("V1", 440, 700, [("1/4", 440, 520), ("1/4", 560, 700)])], 260, 260)
+    t["riprese"][0]["trips"][0]["lastStopName"] = "Capolinea Est"
+    righe = rb.righe_del_foglio(t, "Centrale", [])
+    assert [(r["da"], r["a"], r["dove"]) for r in righe if r["t"] == "riserva"] == [(520, 560, "Capolinea Est")]
+    assert not any(r["t"] == "sosta" for r in righe)
+
+
+def test_il_colore_delle_linee_e_lo_stesso_della_fucina():
+    """Stessi casi di artifacts/transitintel/src/lib/colore-linea.test.ts."""
+    casi = json.loads((Path(__file__).parent / "fixtures" / "colori_linea_casi.json").read_text(encoding="utf-8"))
+    for c in casi["casi"]:
+        assert rb.colore_linea(c["colore"], c["nome"]) == (c["atteso"]["sfondo"], c["atteso"]["testo"]), c
+    # la stessa linea ha sempre la stessa tinta di riserva
+    assert rb.colore_linea(None, "44") == rb.colore_linea("", " 44 ")
+
+
+def test_gli_allegati_colorano_le_linee_col_colore_del_planning_studio():
+    d = _dossier()
+    d["network"]["lines"][0]["color"] = "#ff9900"
+    html = rb.render_appendix(d)
+    assert 'style="background:#ff9900;color:#0f172a;border-color:#ff9900">1/4<' in html
 
 
 def test_il_cruscotto_del_carico_di_lavoro_in_apertura():
