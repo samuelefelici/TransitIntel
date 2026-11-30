@@ -9,7 +9,8 @@
  *   (JWT_SECRET, DATABASE_URL, CERBERO_CHIAVE_MFA, CRON_SECRET, chiavi SIRI e
  *   FleetCare…): PATH e PYTHONPATH (OR-Tools sta in .python_packages), lingua,
  *   cartelle; il token di Mapbox, il proxy e i certificati solo alla relazione,
- *   che scarica le mappe.
+ *   che scarica le mappe; al PDF della relazione (report_pdf.py) solo dove sta
+ *   Chromium, e niente proxy: il suo Chromium non deve uscire in rete.
  * - JSON su stdin (con la protezione dall'EPIPE), stdout decodificato in UTF-8
  *   senza spezzare i caratteri, con un tetto; di stderr si tengono l'inizio e
  *   la fine; le righe PROGRESS| si leggono con un parser solo.
@@ -27,6 +28,7 @@ export const SCRIPT_CONSENTITI = Object.freeze([
   "crew_scheduler_v4.py",
   "crew_tools.py",
   "report_builder.py",
+  "report_pdf.py",
   "rotazione_riposi.py",
   "vcsp_orchestrator.py",
   "vehicle_scheduler_cpsat.py",
@@ -54,6 +56,8 @@ const AMBIENTE_RETE = [
 const AMBIENTE_PER_SCRIPT: Partial<Record<ScriptConsentito, readonly string[]>> = {
   // le mappe statiche della relazione (report_charts.py)
   "report_builder.py": ["MAPBOX_ACCESS_TOKEN", "MAPBOX_TOKEN", ...AMBIENTE_RETE],
+  // il PDF della relazione: solo dove Playwright tiene il suo Chromium
+  "report_pdf.py": ["PLAYWRIGHT_BROWSERS_PATH"],
 };
 
 /** L'ambiente di un processo Python: solo le variabili dell'elenco, se ci sono. */

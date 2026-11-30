@@ -26,26 +26,30 @@ if not shutil.which("pdftotext"):
     pytest.skip("serve pdftotext (poppler)", allow_module_level=True)
 
 import report_builder as rb  # noqa: E402
+import report_pdf  # noqa: E402
 import report_ufficiale as ru  # noqa: E402
 
 DOSSIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "dossier_relazione.json")
 
 
 def _pdf(html: str, font: list | None = None) -> bytes:
-    """Il PDF della relazione; in `font`, se c'e', i caratteri incorporati che
-    Chromium ha caricato davvero (famiglia, peso, stato)."""
-    with playwright.sync_playwright() as p:
-        try:
+    """Il PDF della relazione, fatto come lo fa il server (report_pdf.html_in_pdf:
+    JavaScript spento, rete bloccata): quello che questi test controllano e'
+    quello che il server consegna. In `font`, se c'e', i caratteri incorporati
+    che Chromium carica (famiglia, peso, stato): servono gli script della
+    pagina, quindi si chiedono a parte."""
+    try:
+        dati = report_pdf.html_in_pdf(html)
+    except report_pdf.ChromiumAssente as e:
+        pytest.skip(f"Chromium non avviabile: {e}")
+    if font is not None:
+        with playwright.sync_playwright() as p:
             browser = p.chromium.launch()
-        except Exception as e:                                   # noqa: BLE001
-            pytest.skip(f"Chromium non avviabile: {e}")
-        pagina = browser.new_page()
-        pagina.set_content(html, wait_until="load")
-        if font is not None:
+            pagina = browser.new_page()
+            pagina.set_content(html, wait_until="load")
             font.extend(pagina.evaluate("() => document.fonts.ready.then(() => [...document.fonts].map(f => [f.family, f.weight, f.status]))"))
-        dati = pagina.pdf(format="A4", print_background=True, prefer_css_page_size=True)
-        browser.close()
-        return dati
+            browser.close()
+    return dati
 
 
 @pytest.fixture(scope="module")

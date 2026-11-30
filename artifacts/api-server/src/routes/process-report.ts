@@ -16,7 +16,8 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { eseguiPython, jsonDallUscita } from "../lib/lavori/python";
+import { descriviUscita, eseguiPython, jsonDallUscita } from "../lib/lavori/python";
+import { nomeFilePdf } from "../lib/nome-file-pdf";
 import { getVehicleScenarioAccess, requireVehicleScenarioRead, vehicleScenariosAccessibleWhere } from "../lib/scenario-access";
 import { coincidenceMapFor, resolveProjectFeedForRead } from "./service-program";
 import { hasIsochroneProvider, fetchIsochronesMulti, isochroneFromCache, pointInIsoGeometry } from "../lib/isochrones";
@@ -916,7 +917,7 @@ router.post("/service-program/scenarios/:id/report", async (req: Request, res: R
       RETURNING id, created_at
     `));
     const id = ins[0]?.id;
-    res.json({ reportId: id, title, createdAt: ins[0]?.created_at, path: `/fucina/relazioni/${id}`, htmlPath: `/api/service-program/reports/${id}/html`,
+    res.json({ reportId: id, title, createdAt: ins[0]?.created_at, path: `/fucina/relazioni/${id}`, htmlPath: `/api/service-program/reports/${id}/html`, pdfPath: `/api/service-program/reports/${id}/pdf`,
                summary: built.summary, sizeChars: built.html.length });
   } catch (err: any) {
     req.log.error(err, "process report generation failed");
@@ -1005,7 +1006,7 @@ router.post("/service-program/reports/compare", async (req: Request, res: Respon
     `));
     const id = ins[0]?.id;
     res.json({ reportId: id, title: titolo, createdAt: ins[0]?.created_at, path: `/fucina/relazioni/${id}`,
-               htmlPath: `/api/service-program/reports/${id}/html`, summary: built.summary, sizeChars: built.html.length });
+               htmlPath: `/api/service-program/reports/${id}/html`, pdfPath: `/api/service-program/reports/${id}/pdf`, summary: built.summary, sizeChars: built.html.length });
   } catch (err: any) {
     req.log.error(err, "compare report generation failed");
     res.status(500).json({ error: err?.message ?? "errore generazione confronto" });
@@ -1061,6 +1062,53 @@ router.get("/service-program/reports/:id/html", async (req: Request, res: Respon
     res.send(row.html);
   } catch (err: any) {
     res.status(500).send(err?.message ?? "errore");
+  }
+});
+
+// ── Il PDF fatto dal server ────────────────────────────────────────────────
+// Lo stampa scripts/report_pdf.py con Chromium (Playwright), in un processo suo
+// per ogni richiesta, come ogni calcolo (lavori/python.ts): separato dall'API
+// e dai processi del CP-SAT, con l'ambiente ristretto e un timeout. Chromium
+// usa qualche centinaio di MB: al massimo PDF_INSIEME stampe alla volta, le
+// altre richieste ricevono 429 e riprovano. Senza Chromium nell'immagine lo
+// script esce con 3 e qui si risponde 503: l'app stampa dal browser.
+const PDF_INSIEME = 2;
+const PDF_TIMEOUT_MS = 60_000;
+let pdfInCorso = 0;
+
+/** GET /api/service-program/reports/:id/pdf — il documento in PDF A4 */
+router.get("/service-program/reports/:id/pdf", async (req: Request, res: Response) => {
+  if (!UUID_RE.test(String(req.params.id))) { res.status(400).json({ error: "id non valido" }); return; }
+  if (pdfInCorso >= PDF_INSIEME) {
+    res.setHeader("Retry-After", "10");
+    res.status(429).json({ error: "Il server sta già preparando altri PDF: riprova fra qualche secondo." });
+    return;
+  }
+  pdfInCorso++;
+  try {
+    const row = rows(await db.execute(sql`SELECT id, scenario_id, owner_user_id, title, html FROM process_reports WHERE id = ${String(req.params.id)}::uuid`))[0];
+    if (!row || !(await canReadReport(req, row))) { res.status(404).json({ error: "Relazione non trovata o non accessibile" }); return; }
+    const esito = await eseguiPython({ script: "report_pdf.py", ingresso: { html: row.html }, timeoutMs: PDF_TIMEOUT_MS });
+    const j = jsonDallUscita(esito);
+    if (esito.motivo === "uscito" && esito.codice === 3) {
+      res.status(503).json({ error: "Il PDF dal server non è disponibile su questa installazione: stampa dal browser.", codice: "chromium_assente" });
+      return;
+    }
+    if (esito.motivo !== "uscito" || esito.codice !== 0 || !j.ok || typeof j.valore?.pdf !== "string") {
+      req.log.error({ motivo: descriviUscita(esito), errore: j.ok ? j.valore?.error : j.errore, stderr: esito.stderrCoda?.slice(-400) }, "PDF della relazione non riuscito");
+      res.status(500).json({ error: "Il PDF non è riuscito: stampa dal browser." });
+      return;
+    }
+    const pdf = Buffer.from(j.valore.pdf, "base64");
+    req.log.info({ ms: j.valore.ms, kb: Math.round(pdf.length / 1024), bloccate: (j.valore.bloccate ?? []).length }, "relazione in PDF");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${nomeFilePdf(row.title, row.id)}"`);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(pdf);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? "errore" });
+  } finally {
+    pdfInCorso--;
   }
 });
 
