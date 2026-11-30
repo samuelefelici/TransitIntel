@@ -2048,8 +2048,36 @@ router.get("/planning-studio/projects/:id/trips/:tripId/stop-times", async (req,
 // POST /stop-times/bulk — orari di MOLTE corse in una sola chiamata.
 // Nato per il TTD (orario grafico): la versione corsa-per-corsa generava
 // centinaia di GET e faceva scattare il rate limiter (429).
+//
+// Il foglio turno guida della Fucina chiede con l'id del PROGETTO DI ESERCIZIO
+// (quello nell'URL /fucina/:id), non con quello di Planning Studio: prima la
+// richiesta finiva in 404 e il foglio usciva senza fermate intermedie. Se l'id
+// non è un progetto Planning Studio accessibile, si prova come progetto di
+// esercizio accessibile e si leggono le corse del suo progetto Planning Studio
+// (legame diretto o attraverso l'UDP). Solo lettura.
+async function progettoPsDelleCorse(req: Request, res: Response): Promise<string | null> {
+  const id = String(req.params.id || "");
+  if (!UUID_RE.test(id)) { badId(res, "ID progetto"); return null; }
+  const proj = await loadProjectAccessible(id, req.user!.id);
+  if (proj) return String(proj.id);
+  const userId = req.user!.id;
+  const r = await db.execute(sql`
+    SELECT COALESCE(p.planning_studio_project_id,
+                    (SELECT vu.project_id FROM ps_validity_units vu WHERE vu.id = p.validity_unit_id))::text AS ps
+      FROM scheduling_projects p
+      LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ${userId}::uuid
+     WHERE p.id = ${id}::uuid
+       AND (p.owner_user_id = ${userId}::uuid OR pm.user_id IS NOT NULL)
+     LIMIT 1`);
+  const ps = ((r as any).rows?.[0] ?? (r as any)[0])?.ps as string | null | undefined;
+  if (ps) return String(ps);
+  res.status(404).json({ error: "Progetto non trovato o non accessibile" });
+  return null;
+}
+
 router.post("/planning-studio/projects/:id/stop-times/bulk", async (req, res): Promise<void> => {
-  const proj = await requireProject(req, res); if (!proj) return;
+  const psId = await progettoPsDelleCorse(req, res); if (!psId) return;
+  const proj = { id: psId };
   const tripIds: string[] = Array.isArray(req.body?.tripIds)
     ? req.body.tripIds.filter((t: unknown) => UUID_RE.test(String(t))).slice(0, 2000)
     : [];
