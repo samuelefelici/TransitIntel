@@ -26,23 +26,21 @@ export function etichettaStacco(tipoTurno: string | null | undefined, minuti: nu
 }
 
 /**
- * I minuti da mostrare fra le due riprese, dallo STACCO di servizio (rilascio
- * del bus → presa in carico del successivo). Nei semiunici e negli spezzati è
- * l'INTERRUZIONE netta: lo stacco meno il post-ripresa e il pre-ripresa (0′ e
- * 12′ di base), che sono lavoro. Negli interi lo stacco è sosta o riserva
- * retribuita e resta intero. È la regola del motore
- * (scripts/crew_scheduler_v4.py, interruzione_del_turno): qui serve al valore
- * provvisorio dopo uno spostamento nel Gantt, finché la verifica del server
- * non risponde col suo.
+ * I minuti da mostrare fra le due riprese. Nei semiunici e negli spezzati è
+ * l'INTERRUZIONE: il tempo fermo in deposito, l'unico che non è lavoro, cioè
+ * lo spazio fra la fine della prima ripresa (rientro in auto compreso) e
+ * l'inizio della seconda (pre-ripresa e auto comprese): `staccoRiprese`.
+ * Negli interi lo stacco di servizio è sosta o riserva retribuita:
+ * `staccoServizio`. È la regola del motore (scripts/crew_scheduler_v4.py,
+ * interruzione_fra_pezzi): qui serve al valore provvisorio dopo uno
+ * spostamento nel Gantt, finché la verifica del server non risponde col suo.
  */
 export function minutiFraRiprese(
   tipoTurno: string | null | undefined,
-  staccoMin: number,
-  prePost: { preRipresa?: number; postRipresa?: number } = {},
+  staccoServizio: number,
+  staccoRiprese: number,
 ): number {
-  const stacco = Math.max(0, Math.round(staccoMin) || 0);
-  if (genereStacco(tipoTurno, stacco) !== "interruzione") return stacco;
-  const pre = prePost.preRipresa ?? 12;
-  const post = prePost.postRipresa ?? 0;
-  return Math.max(0, stacco - pre - post);
+  const servizio = Math.max(0, Math.round(staccoServizio) || 0);
+  if (genereStacco(tipoTurno, servizio) !== "interruzione") return servizio;
+  return Math.max(0, Math.round(staccoRiprese) || 0);
 }

@@ -9,7 +9,6 @@
  *   - driverShiftsToTripBars    → ESPLOSA (1 bar per trip, drag-and-drop friendly)
  */
 import { etichettaStacco, minutiFraRiprese } from "@/lib/stacco-turno";
-import { DEFAULT_BDS } from "@/lib/optimizer-rules";
 import type { GanttRow, GanttBar } from "@/components/InteractiveGantt";
 import type { DriverShiftData, Ripresa, RipresaTrip, DriverShiftSummary, DriverShiftType } from "./types";
 import { TYPE_COLORS, TYPE_LABELS, ACTIVITY_COLORS, ACTIVITY_SHORT, ACTIVITY_LABELS, minToTime } from "./constants";
@@ -476,12 +475,12 @@ function recomputeShiftAggregates(shift: DriverShiftData) {
   shift.work = `${Math.floor(shift.workMin / 60)}h${String(shift.workMin % 60).padStart(2, "0")}`;
   // interruzione = gap tra riprese se 2
   if (valid.length === 2) {
-    // dallo stacco di SERVIZIO (rilascio del bus → presa in carico): nei
-    // semiunici e negli spezzati l'interruzione netta, senza il pre-ripresa
+    // negli interi lo stacco di SERVIZIO (rilascio del bus → presa in carico);
+    // nei semiunici e negli spezzati il tempo fra le riprese, fermo in deposito
     // (come il motore); il valore vero arriva poi dalla verifica del server
     const svcEnd0 = valid[0].serviceEndMin ?? (valid[0].endMin - (valid[0].transferBackMin || 0));
     const svcStart1 = valid[1].serviceStartMin ?? (valid[1].startMin + valid[1].preTurnoMin + valid[1].transferMin);
-    shift.interruptionMin = minutiFraRiprese(shift.type, svcStart1 - svcEnd0, DEFAULT_BDS.prePost);
+    shift.interruptionMin = minutiFraRiprese(shift.type, svcStart1 - svcEnd0, valid[1].startMin - valid[0].endMin);
     shift.interruption = `${Math.floor(shift.interruptionMin / 60)}h${String(shift.interruptionMin % 60).padStart(2, "0")}`;
   } else {
     shift.interruptionMin = 0;

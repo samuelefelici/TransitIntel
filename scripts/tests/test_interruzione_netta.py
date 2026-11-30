@@ -1,4 +1,8 @@
-"""L'interruzione di un semiunico o di uno spezzato non contiene il pre-ripresa.
+"""L'interruzione di un semiunico o di uno spezzato è solo il tempo fermo in deposito.
+
+È lavoro tutto quello che il conducente fa: fuorilinea, trasferimenti in auto,
+pre e post-ripresa. Non è lavoro solo il tempo fermo in deposito fra le due
+riprese: quella è l'interruzione. Quindi nastro = lavoro + interruzione.
 
 Il conducente riprende servizio 12' prima della prima corsa del secondo pezzo:
 quei 12' sono LAVORO (pair_nastro_work li aggiunge) e non possono essere anche
@@ -54,16 +58,48 @@ def _turno(s1, s2, tipo="semiunico"):
 
 # ── la regola ──────────────────────────────────────────────────────
 
-def test_l_interruzione_e_lo_stacco_meno_il_pre_ripresa():
+def test_fra_due_pezzi_col_bus_in_deposito_l_interruzione_e_lo_stacco_meno_il_pre_ripresa():
     assert BDS.pre_post.pre_ripresa == 12 and BDS.pre_post.post_ripresa == 0
-    assert v4.interruzione_netta(80, BDS.pre_post) == 68
-    assert v4.interruzione_netta(185, BDS.pre_post) == 173
-    assert v4.interruzione_netta(5, BDS.pre_post) == 0, "mai negativa"
+    assert v4.interruzione_fra_pezzi(_seg(300, 480), _seg(560, 700, "U2"), BDS.pre_post, CLUSTERS) == 68
+    assert v4.interruzione_fra_pezzi(_seg(300, 480), _seg(665, 700, "U2"), BDS.pre_post, CLUSTERS) == 173
+    assert v4.interruzione_fra_pezzi(_seg(300, 480), _seg(485, 700, "U2"), BDS.pre_post, CLUSTERS) == 0, "mai negativa"
 
 
 def test_vale_il_pre_ripresa_della_configurazione():
     pp = PrePostRules(pre_ripresa=8, post_ripresa=3)
-    assert v4.interruzione_netta(100, pp) == 89
+    assert v4.interruzione_fra_pezzi(_seg(300, 480), _seg(580, 700, "U2"), pp, CLUSTERS) == 89
+
+
+def _in_linea(start, end, veh="U1", inizio=False, fine=False):
+    """Un pezzo che comincia (inizio) o finisce (fine) in linea al NODO: lì si
+    arriva e si riparte in auto aziendale (10′ dal deposito)."""
+    s = _seg(start, end, veh)
+    if inizio:
+        s.starts_at_depot = False
+    if fine:
+        s.ends_at_depot = False
+    return s
+
+
+def test_le_auto_fra_i_pezzi_sono_lavoro():
+    """Il primo pezzo finisce in linea (10′ d'auto al deposito), il secondo
+    comincia in linea (5′ di pre-turno e 10′ d'auto): 76′ di stacco sono 51′
+    fermi in deposito, non 64."""
+    a, b = _in_linea(360, 414, fine=True), _in_linea(490, 812, "U2", inizio=True)
+    assert v4.lavoro_fra_pezzi(a, b, BDS.pre_post, CLUSTERS) == (10, 15)
+    assert v4.interruzione_fra_pezzi(a, b, BDS.pre_post, CLUSTERS) == 76 - 10 - 15
+
+
+def test_nel_turno_nastro_e_lavoro_piu_interruzione_anche_con_le_auto():
+    a, b = _in_linea(360, 480, fine=True), _in_linea(680, 840, "U2", inizio=True)
+    nastro, lavoro = v4.pair_nastro_work(a, b, BDS, CLUSTERS)
+    assert nastro == lavoro + v4.interruzione_fra_pezzi(a, b, BDS.pre_post, CLUSTERS)
+
+
+def test_anche_l_andata_in_auto_della_prima_ripresa_e_lavoro():
+    s = _in_linea(400, 700, inizio=True)
+    nastro, lavoro = v4.single_nastro_work(s, BDS, CLUSTERS)
+    assert nastro == lavoro == 300 + 5 + 10
 
 
 def test_nastro_e_lavoro_piu_interruzione():
@@ -71,7 +107,7 @@ def test_nastro_e_lavoro_piu_interruzione():
     d = _turno(_seg(360, 480), _seg(600, 840, "U2"))
     d.duty_type = v4.classify_duty(d, BDS, CLUSTERS)
     assert d.duty_type == "semiunico"
-    netta = v4.interruzione_del_turno(d, BDS.pre_post)
+    netta = v4.interruzione_del_turno(d, BDS.pre_post, CLUSTERS)
     assert netta == 120 - 12
     assert d.nastro_min == d.work_min + netta
 
@@ -99,13 +135,13 @@ def test_tre_ore_e_cinque_di_stacco_sono_un_semiunico():
 
 def test_lo_spezzato_vuole_tre_ore_di_interruzione_vera():
     d = _turno(_seg(360, 480), _seg(672, 840, "U2"))
-    assert v4.interruzione_del_turno(d, BDS.pre_post, "spezzato") == 180
+    assert v4.interruzione_del_turno(d, BDS.pre_post, CLUSTERS, "spezzato") == 180
     assert v4.classify_duty(d, BDS, CLUSTERS) == "spezzato"
 
 
 def test_la_coppia_del_modello_usa_la_stessa_soglia():
-    """_feasible_pair sceglie le coppie del CP-SAT: 86' di stacco (74' netti)
-    non sono un semiunico; 87' (75' netti) si'."""
+    """_feasible_pair sceglie le coppie del CP-SAT: 86' di stacco (74' fermi in
+    deposito) non sono un semiunico; 87' (75') si'."""
     rules = v4.SHIFT_RULES
     a = _seg(300, 480, idx=1)
     assert v4._feasible_pair(a, _seg(566, 760, "U2", idx=2), rules, CLUSTERS, BDS.pre_post) != "semiunico"
@@ -120,7 +156,7 @@ def test_nell_intero_composto_lo_stacco_resta_intero():
     d = _turno(_seg(360, 520), _seg(560, 760, "U2"), tipo="intero")
     d.duty_type = v4.classify_duty(d, BDS, CLUSTERS)
     assert d.duty_type == "intero"
-    assert v4.interruzione_del_turno(d, BDS.pre_post) == 40
+    assert v4.interruzione_del_turno(d, BDS.pre_post, CLUSTERS) == 40
     assert d.work_min == d.nastro_min
 
 
@@ -144,3 +180,17 @@ def test_la_verifica_dei_turni_salvati_restituisce_l_interruzione_netta():
 def _classificato(d):
     d.duty_type = v4.classify_duty(d, BDS, CLUSTERS)
     return d
+
+
+def test_fra_le_riprese_salvate_resta_solo_l_interruzione():
+    """Relazione ed editor disegnano l'interruzione dalla fine della prima
+    ripresa all'inizio della seconda: i bordi che scrive il motore devono
+    lasciare in mezzo proprio l'interruzione, col bus o con l'auto."""
+    for a, b in ((_in_linea(360, 480, fine=True), _in_linea(680, 840, "U2", inizio=True)),
+                 (_seg(360, 480), _seg(600, 840, "U2")),
+                 (_in_linea(360, 480, fine=True), _seg(640, 840))):
+        d = _classificato(_turno(a, b))
+        assert d.duty_type in ("semiunico", "spezzato"), d.duty_type
+        r1 = v4._segment_to_ripresa(a, True, False, d, CLUSTERS)
+        r2 = v4._segment_to_ripresa(b, False, True, d, CLUSTERS)
+        assert r2["startMin"] - r1["endMin"] == v4.interruzione_fra_pezzi(a, b, BDS.pre_post, CLUSTERS)

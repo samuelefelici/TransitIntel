@@ -24,16 +24,14 @@ describe("lo stacco fra due riprese", () => {
 });
 
 describe("i minuti fra le riprese (come il motore)", () => {
-  it("nei semiunici e negli spezzati l'interruzione non contiene i 12′ di pre-ripresa", () => {
-    expect(minutiFraRiprese("semiunico", 76)).toBe(64);
-    expect(minutiFraRiprese("spezzato", 185)).toBe(173);
-    expect(minutiFraRiprese("semiunico", 8)).toBe(0);
+  it("nei semiunici e negli spezzati è il tempo fra le riprese: rientro, pre-ripresa e auto sono lavoro", () => {
+    // stacco di servizio 76′, ma 10′ d'auto dopo e 5′+10′ prima: 51′ fermi in deposito
+    expect(minutiFraRiprese("semiunico", 76, 51)).toBe(51);
+    expect(minutiFraRiprese("spezzato", 200, 175)).toBe(175);
+    expect(minutiFraRiprese("semiunico", 10, -3)).toBe(0);
   });
-  it("vale il pre/post-ripresa della configurazione", () => {
-    expect(minutiFraRiprese("semiunico", 100, { preRipresa: 8, postRipresa: 3 })).toBe(89);
-  });
-  it("negli interi lo stacco resta intero: è attesa pagata", () => {
-    expect(minutiFraRiprese("intero", 37)).toBe(37);
-    expect(minutiFraRiprese("supplemento", 20)).toBe(20);
+  it("negli interi lo stacco di servizio resta intero: è attesa pagata", () => {
+    expect(minutiFraRiprese("intero", 37, 12)).toBe(37);
+    expect(minutiFraRiprese("supplemento", 20, 0)).toBe(20);
   });
 });

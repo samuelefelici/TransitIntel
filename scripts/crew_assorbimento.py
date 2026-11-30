@@ -586,12 +586,13 @@ class _Assorbitore:
 
 
 def _ricotture(ass: "_Assorbitore", scadenza: float, stop: Any, seme: int,
-               max_iterazioni: int | None) -> tuple[list[list[list[int]]], dict]:
+               max_iterazioni: int | None, ricotture: int | None = None) -> tuple[list[list[list[int]]], dict]:
     """Più ricotture da semi diversi nel tempo della fase, ognuna col suo
     tempo (così si raffredda tutta): i candidati di tutte, dal costo di
-    ricerca più basso. Con max_iterazioni (prove deterministiche) una sola."""
+    ricerca più basso. Con max_iterazioni (prove deterministiche) quante ne
+    chiede `ricotture`, una se non lo dice."""
     ora = time.monotonic()
-    n = 1 if max_iterazioni is not None else max(
+    n = (ricotture or 1) if max_iterazioni is not None else max(
         1, min(MAX_RICOTTURE, int((scadenza - ora) // SECONDI_PER_RICOTTURA)))
     giri: list[tuple[float, list, dict]] = []
     for k in range(n):
@@ -616,7 +617,7 @@ def _ricotture(ass: "_Assorbitore", scadenza: float, stop: Any, seme: int,
 
 def assorbi(duties: list, blocks: list, config: dict, clusters: list, bds: Any,
             scadenza: float, stop: Any = None, seme: int = SEME,
-            max_iterazioni: int | None = None) -> tuple[list, dict]:
+            max_iterazioni: int | None = None, ricotture: int | None = None) -> tuple[list, dict]:
     """Entry point. Ritorna (turni, resoconto). I turni sono quelli del solver
     se la fase non trova niente di meglio o se una regola peggiorerebbe."""
     import crew_scheduler_v4 as v4
@@ -628,7 +629,7 @@ def assorbi(duties: list, blocks: list, config: dict, clusters: list, bds: Any,
         return duties, info
     ass = _Assorbitore(v4, duties, blocks, config, clusters, bds)
     info["atomi"] = len(ass.atomi)
-    candidati_ids, stats = _ricotture(ass, scadenza, stop, seme, max_iterazioni)
+    candidati_ids, stats = _ricotture(ass, scadenza, stop, seme, max_iterazioni, ricotture)
     info.update(stats)
     score_prima = v4._score_solution(duties, ass.rates, bds, clusters)
     info.update(scorePrima=round(score_prima, 1))
