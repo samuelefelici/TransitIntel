@@ -29,6 +29,18 @@ COPY requirements.txt ./
 RUN python3 -m pip install --break-system-packages --target=/app/.python_packages -r requirements.txt \
  && python3 -c "import sys; sys.path.insert(0, '/app/.python_packages'); from ortools.sat.python import cp_model; print('ortools OK')"
 
+# ── 1b) Chromium per il PDF della relazione (scripts/report_pdf.py) ──
+# Solo il «headless shell» di Chromium (niente interfaccia grafica), con le
+# librerie di sistema e i font che gli servono (--with-deps, via apt), nella
+# cartella di Playwright leggibile dall'utente node. Il build lo scarica dal
+# sito di Playwright (cdn.playwright.dev). Cresce con requirements.txt: la
+# versione del browser e' quella di playwright. Senza questo passo l'API
+# risponde 503 al PDF e l'app stampa dal browser.
+ENV PLAYWRIGHT_BROWSERS_PATH=/app/.pw-browsers
+RUN PYTHONPATH=/app/.python_packages python3 -m playwright install --with-deps --only-shell chromium \
+ && chmod -R a+rX /app/.pw-browsers \
+ && rm -rf /var/lib/apt/lists/*
+
 # ── 2) Dipendenze JS nello store pnpm ──────────────────────────────
 # `pnpm fetch` scarica le dipendenze del lockfile nello store senza i sorgenti:
 # il layer si invalida SOLO quando cambiano lockfile/workspace (non ad ogni commit).
