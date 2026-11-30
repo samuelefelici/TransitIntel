@@ -76,6 +76,14 @@ describe("foglio turno a schede", () => {
     expect(html).not.toContain("window.print(); }, 300");      // autoPrint spento
     expect(html.match(/<article class="foglio-card"/g)).toHaveLength(1);
   });
+
+  it("in stampa la scheda non è alta per forza un'A4: niente pagina bianca dopo ogni turno", () => {
+    const stampa = html.slice(html.indexOf("@media print"));
+    expect(stampa).toMatch(/\.foglio-card \{[^}]*min-height: 0;[^}]*break-after: page;/);
+    // l'adattamento lascia lo spazio dei margini e delle intestazioni del browser
+    expect(html).toContain("RISERVA = 30 * MM");
+    expect(html).toContain("- RISERVA - SICUREZZA");
+  });
 });
 
 describe("lo stacco fra le due riprese sul foglio", () => {
