@@ -39,7 +39,7 @@ import { getApiBase, apiFetch } from "@/lib/api";
 import { waypointsLeggibili } from "@/lib/waypoints-leggibili";
 import {
   proiettaInOrdine, posizioniInOrdine, posizioneSulTracciato, indiceViaSulTracciato, indiceViaPiuEconomico,
-  infoTratti, riquadro, descriviProblema, type InfoTratto,
+  infoTratti, riquadro, descriviProblema, waypointDelleFermate, type InfoTratto,
 } from "@/lib/tratti-editor";
 import OperationalEditWarning from "@/components/planning-studio/OperationalEditWarning";
 import {
@@ -50,7 +50,7 @@ import {
   setPsVariantStops, setPsVariantShape, type PsVariant, type PsVariantStop,
   type PsWaypoint, type PsShape,
   routeSnap, listPsRicalchi, type PsRicalco,
-  verificaPsTracciatoInLavoro, type PsEsitoTratto,
+  verificaPsTracciatoInLavoro, type PsEsitoTratto, fermateSullAsse,
   listPsNoGoZones, createPsNoGoZone, deletePsNoGoZone, type PsNoGoZone,
   listPsCalendars, type PsCalendar,
   importPsGtfs, previewPsGtfs, type PsImportCounts, type PsGtfsPreviewRoute, type PsMergeImportCounts,
@@ -552,6 +552,13 @@ export default function PlanningStudioEditorPage() {
   const suppressClickRef = useRef(false);
   const [lineHover, setLineHover] = useState(false);
   const [snapBusy, setSnapBusy] = useState(false);
+  // Fermate sulla strada principale, in automatico: alle fermate nuove (e a
+  // quelle accanto, diventate intermedie) e nel «Ricalcola tutto» il punto
+  // d'aggancio va sulla strada che la linea fa comunque — una fermata un po'
+  // fuori asse non trascina più il percorso in una traversa o in uno spiazzo.
+  const [asseAuto, setAsseAuto] = useState(true);
+  const asseAutoRef = useRef(asseAuto);
+  asseAutoRef.current = asseAuto;
   const [saving, setSaving] = useState(false);
 
   // ── Vista percorso (selezione variante → fermate + tracciato) ──────
@@ -1827,11 +1834,26 @@ export default function PlanningStudioEditorPage() {
    * sequenza (i via manuali vengono rimossi), snap OSRM completo. Azione
    * ESPLICITA dell'operatore — la rete di sicurezza quando il disegno non
    * corrisponde più alla sequenza (es. dati storici incoerenti). */
-  function rebuildFullShape() {
+  async function rebuildFullShape() {
     const cur = editorRef.current;
     if (!cur || cur.stops.length < 2) return;
     pushEditorHistory();
-    const wpts: PsWaypoint[] = cur.stops.map(s => ({ lng: s.lon, lat: s.lat, stopId: s.stopId, mode: "snap" as const }));
+    let wpts: PsWaypoint[] = cur.stops.map(s => ({ lng: s.lon, lat: s.lat, stopId: s.stopId, mode: "snap" as const }));
+    // Le fermate fuori asse sulla strada principale prima di disegnare: è il
+    // momento in cui lo snap le trascinerebbe tutte nelle traverse.
+    if (asseAutoRef.current && cur.shapeMode !== "manual" && wpts.length >= 3) {
+      setSnapBusy(true);
+      try {
+        const r = await fermateSullAsse(wpts.map(w => [Number(w.lng), Number(w.lat)] as [number, number]), wpts.map(() => true));
+        if (editorRef.current !== cur) { setSnapBusy(false); return; } // nel frattempo è cambiato il percorso: vince quella modifica
+        wpts = wpts.map((w, i) => (r.points[i] ? { ...w, lng: r.points[i][0], lat: r.points[i][1] } : w));
+        if (r.spostate.length > 0) {
+          toast.info(`${r.spostate.length} fermat${r.spostate.length === 1 ? "a agganciata" : "e agganciate"} alla strada principale`, {
+            description: "Erano fuori asse: il percorso non entra più nelle traverse per toccarle.",
+          });
+        }
+      } catch { /* senza il router si disegna con le fermate dove sono */ }
+    }
     const next: VariantEditorState = { ...cur, waypoints: wpts, dirty: true };
     editorRef.current = next;
     setEditor(next);
@@ -1906,7 +1928,18 @@ export default function PlanningStudioEditorPage() {
     // primo), il resto del tracciato resta esattamente com'è.
     const oldIndexOf = cur.waypoints.map((_, i) => i);
     oldIndexOf.splice(wAt, 0, -1);
-    void applyLocalEdit(renum, wpts, oldIndexOf);
+    void applyLocalEdit(renum, wpts, oldIndexOf).then(() => {
+      // Poi, se l'automatico è acceso, la fermata nuova e le fermate accanto
+      // (in coda, la precedente diventa intermedia solo adesso) vanno sulla
+      // strada principale — solo se nessuno le ha spostate a mano.
+      if (!asseAutoRef.current || editorRef.current?.waypoints !== wpts) return;
+      let prima = wAt - 1; while (prima >= 0 && !wpts[prima].stopId) prima--;
+      let dopo = wAt + 1; while (dopo < wpts.length && !wpts[dopo].stopId) dopo++;
+      void fermateSullaStrada({
+        soloIndici: [prima, wAt, dopo].filter(i => i >= 0 && i < wpts.length),
+        soloNonSpostate: true, silenzioso: true, senzaStoria: true,
+      });
+    });
   }
 
   function moveStopInSequence(from: number, to: number) {
@@ -2227,11 +2260,16 @@ export default function PlanningStudioEditorPage() {
   /** Applica una modifica LOCALE (sequenza + waypoints) e ricuce il tracciato
    * con rebuildGeometryLocally; fallback al ricalcolo completo solo se non
    * c'è nulla da preservare o lo snap del tratto fallisce. */
-  async function applyLocalEdit(nextStops: PsVariantStop[], nextWpts: PsWaypoint[], oldIndexOf: number[], dirtyLegs?: Set<number>) {
+  async function applyLocalEdit(
+    nextStops: PsVariantStop[], nextWpts: PsWaypoint[], oldIndexOf: number[], dirtyLegs?: Set<number>,
+    opts?: { senzaStoria?: boolean },
+  ) {
     const cur = editorRef.current;
     if (!cur) return;
     const seq = ++snapSeqRef.current; // invalida gli snap in volo: vince questa modifica
-    pushEditorHistory();
+    // senzaStoria: il ritocco automatico che segue una modifica (le fermate
+    // portate sulla strada) si annulla con lei, in un solo Ctrl+Z.
+    if (!opts?.senzaStoria) pushEditorHistory();
     // elenco e waypoint aggiornati SUBITO; la geometria appena è pronta
     const quick: VariantEditorState = { ...cur, stops: nextStops, waypoints: nextWpts, dirty: true };
     editorRef.current = quick;
@@ -2337,6 +2375,76 @@ export default function PlanningStudioEditorPage() {
     } catch (e: any) {
       setRicalchiTratto({ tratto: k, elenco: [], errore: e?.message || "ricerca non riuscita" });
     }
+  }
+
+  /** Le fermate fuori asse sulla strada principale: il loro punto d'aggancio
+   * (il waypoint della fermata) va sulla strada che la linea fa comunque fra
+   * il punto prima e quello dopo; si rifanno solo i tratti attorno. Si
+   * considerano solo le fermate coi due tratti su strada (i tratti a mano e i
+   * ricalchi non si toccano). Ritorna quante fermate ha spostato.
+   * - soloIndici: i waypoint da considerare (default: tutte le fermate);
+   * - soloNonSpostate: salta le fermate che l'operatore ha già spostato a mano;
+   * - silenzioso: niente avvisi se non sposta nulla o se il router non risponde. */
+  async function fermateSullaStrada(o: {
+    soloIndici?: number[]; soloNonSpostate?: boolean; silenzioso?: boolean; senzaStoria?: boolean;
+  } = {}): Promise<number> {
+    const cur = editorRef.current;
+    if (!cur || cur.waypoints.length < 3 || cur.shapeMode === "manual") return 0;
+    const w = cur.waypoints;
+    const posFermata = new globalThis.Map(cur.stops.map(s => [s.stopId, [Number(s.lon), Number(s.lat)] as [number, number]]));
+    const suStrada = (i: number) => i >= 0 && i < w.length - 1
+      && w[i].legMode !== "manual" && w[i].mode !== "manual" && w[i + 1].mode !== "manual";
+    const ambito = o.soloIndici ? new Set(o.soloIndici) : null;
+    const scarto = (a: [number, number], b: [number, number]) => lineLengthM([a, b]);
+    const mask = w.map((p, i) => {
+      if (!p.stopId || !posFermata.has(p.stopId) || (ambito && !ambito.has(i))) return false;
+      if (!suStrada(i - 1) || !suStrada(i)) return false;
+      if (o.soloNonSpostate && scarto([Number(p.lng), Number(p.lat)], posFermata.get(p.stopId)!) > 0.5) return false;
+      return true;
+    });
+    if (!mask.some(Boolean)) {
+      if (!o.silenzioso) toast.info("Nessuna fermata da portare sulla strada", {
+        description: "Si agganciano solo le fermate intermedie coi due tratti su strada (non a mano libera né ricalcati).",
+      });
+      return 0;
+    }
+    const pts = w.map((p, i) => (mask[i] ? posFermata.get(p.stopId!)! : [Number(p.lng), Number(p.lat)] as [number, number]));
+    let r: Awaited<ReturnType<typeof fermateSullAsse>>;
+    if (!o.silenzioso) setSnapBusy(true);
+    try {
+      r = await fermateSullAsse(pts, mask);
+    } catch (e: any) {
+      if (!o.silenzioso) { setSnapBusy(false); toast.error("Router stradale non raggiungibile", { description: e?.message }); }
+      return 0;
+    }
+    const now = editorRef.current;
+    if (!now || now.waypoints !== w) { if (!o.silenzioso) setSnapBusy(false); return 0; } // il percorso è cambiato nel frattempo
+    const nuovi = w.map(p => ({ ...p }));
+    const oldIndexOf = w.map((_, i) => i);
+    let n = 0, maxM = 0;
+    for (const sp of r.spostate) {
+      const q = r.points[sp.indice];
+      if (!q || !mask[sp.indice] || scarto([Number(w[sp.indice].lng), Number(w[sp.indice].lat)], q) < 0.5) continue;
+      nuovi[sp.indice] = { ...w[sp.indice], lng: q[0], lat: q[1] };
+      oldIndexOf[sp.indice] = -1;
+      n++; maxM = Math.max(maxM, sp.metri);
+    }
+    const lontane = r.lontane.filter(l => mask[l.indice]).length;
+    if (n === 0) {
+      if (!o.silenzioso) {
+        setSnapBusy(false);
+        toast.info("Le fermate sono già sulla strada principale", lontane ? {
+          description: `${lontane} fermat${lontane === 1 ? "a è" : "e sono"} a più di 30 m dalla strada della linea: il bus devia davvero per servirl${lontane === 1 ? "a" : "e"}, restano com'erano.`,
+        } : undefined);
+      }
+      return 0;
+    }
+    await applyLocalEdit(now.stops, nuovi, oldIndexOf, undefined, { senzaStoria: o.senzaStoria });
+    toast.success(`${n} fermat${n === 1 ? "a portata" : "e portate"} sulla strada principale`, {
+      description: `Erano fuori asse (fino a ${maxM} m): il percorso non entra più nelle traverse per toccarle. Si sono rifatti solo i tratti attorno — Ctrl+Z annulla.`
+        + (lontane ? ` ${lontane} fermat${lontane === 1 ? "a resta" : "e restano"} dov'era${lontane === 1 ? "" : "no"}: più di 30 m dalla strada.` : ""),
+    });
+    return n;
   }
 
   /** Dove entra un punto afferrato sulla LINEA: proiezione sul tracciato, la
@@ -2744,6 +2852,32 @@ export default function PlanningStudioEditorPage() {
       .map(sl => ({ type: "Feature" as const, properties: {}, geometry: { type: "LineString" as const, coordinates: sl } }));
     return features.length ? { type: "FeatureCollection" as const, features } : null;
   }, [problemiTratti, editor?.geometry, editor?.waypoints, tratti]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Il numero d'ordine di ogni fermata sul suo waypoint (i numeri sulla mappa
+  // dell'editor: con andata e ritorno sulla stessa strada sono l'unico modo di
+  // capire quale fermata è quale).
+  const numeroDelWaypoint = useMemo(() => {
+    const m = new globalThis.Map<number, number>();
+    if (!editor) return m;
+    waypointDelleFermate(editor.waypoints, editor.stops.map(s => s.stopId)).forEach((wi, k) => { if (wi >= 0) m.set(wi, k + 1); });
+    return m;
+  }, [editor?.waypoints, editor?.stops]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Le fermate il cui punto d'aggancio non è sulla fermata (portato sulla
+  // strada, o spostato a mano): la fermata vera resta segnata, col filo al suo
+  // punto d'aggancio.
+  const ancoreGeoJSON = useMemo(() => {
+    if (!editor) return null;
+    const features: any[] = [];
+    const at = waypointDelleFermate(editor.waypoints, editor.stops.map(s => s.stopId));
+    at.forEach((wi, k) => {
+      if (wi < 0) return;
+      const w = editor.waypoints[wi], s = editor.stops[k];
+      const a: [number, number] = [Number(s.lon), Number(s.lat)], b: [number, number] = [Number(w.lng), Number(w.lat)];
+      if (![...a, ...b].every(Number.isFinite) || lineLengthM([a, b]) < 3) return;
+      features.push({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [a, b] } });
+      features.push({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: a } });
+    });
+    return features.length ? { type: "FeatureCollection" as const, features } : null;
+  }, [editor?.waypoints, editor?.stops]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ─── Import GTFS ─── */
   const isEmpty = !loading && stops.length === 0 && routes.length === 0;
@@ -3182,6 +3316,9 @@ export default function PlanningStudioEditorPage() {
                   className={`px-2 py-1 rounded inline-flex items-center gap-1 disabled:opacity-50 ${viaClic ? "bg-indigo-500 text-white" : "bg-slate-800 hover:bg-slate-700"}`}>
                   <MapPinPlus className="w-3.5 h-3.5" aria-hidden /> Punto di passaggio
                 </button>
+                <button onClick={() => void fermateSullaStrada({ soloIndici: [rangeSel[0], rangeSel[1]] })} disabled={snapBusy}
+                  title="Le due fermate del tratto, se sono fuori asse, sulla strada principale: il percorso non entra più nelle traverse per toccarle"
+                  className="px-2 py-1 rounded bg-emerald-700/80 hover:bg-emerald-700 text-white disabled:opacity-50">Fermate sulla strada</button>
                 <button onClick={() => setMostraPunti(v => !v)} aria-pressed={mostraPunti}
                   title="Mostra i punti di passaggio di tutto il percorso, non solo di questo tratto"
                   className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700">{mostraPunti ? "Nascondi" : "Mostra"} tutti i punti</button>
@@ -3815,9 +3952,33 @@ export default function PlanningStudioEditorPage() {
                 paint={{
                   "line-color": editor.routeColor,
                   "line-width": 5,
-                  "line-opacity": 0.85,
+                  // col tratto selezionato il resto si attenua: dove andata e
+                  // ritorno fanno la stessa strada si vede quale si modifica
+                  "line-opacity": trattoSel != null ? 0.35 : 0.85,
                 }}
                 layout={{ "line-join": "round", "line-cap": "round" }}
+              />
+              {/* Il verso di marcia lungo la linea */}
+              <Layer
+                id="editor-shape-arrows"
+                type="symbol"
+                layout={{
+                  "symbol-placement": "line",
+                  "symbol-spacing": 70,
+                  "text-field": "▶",
+                  "text-size": 10,
+                  "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
+                  "text-keep-upright": false,
+                  "text-rotation-alignment": "map",
+                  "text-allow-overlap": true,
+                  "text-ignore-placement": true,
+                }}
+                paint={{
+                  "text-color": "#ffffff",
+                  "text-halo-color": editor.routeColor,
+                  "text-halo-width": 1,
+                  "text-opacity": trattoSel != null ? 0.45 : 0.9,
+                }}
               />
             </Source>
           )}
@@ -3846,8 +4007,30 @@ export default function PlanningStudioEditorPage() {
               <Layer
                 id="editor-shape-sel-line"
                 type="line"
-                paint={{ "line-color": "#22d3ee", "line-width": 9, "line-opacity": 0.45 }}
+                paint={{ "line-color": "#22d3ee", "line-width": 11, "line-opacity": 0.5 }}
                 layout={{ "line-join": "round", "line-cap": "round" }}
+              />
+              <Layer
+                id="editor-shape-sel-core"
+                type="line"
+                paint={{ "line-color": editor.routeColor, "line-width": 5, "line-opacity": 1 }}
+                layout={{ "line-join": "round", "line-cap": "round" }}
+              />
+              <Layer
+                id="editor-shape-sel-arrows"
+                type="symbol"
+                layout={{
+                  "symbol-placement": "line",
+                  "symbol-spacing": 45,
+                  "text-field": "▶",
+                  "text-size": 11,
+                  "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
+                  "text-keep-upright": false,
+                  "text-rotation-alignment": "map",
+                  "text-allow-overlap": true,
+                  "text-ignore-placement": true,
+                }}
+                paint={{ "text-color": "#ffffff", "text-halo-color": editor.routeColor, "text-halo-width": 1 }}
               />
             </Source>
           )}
@@ -3884,6 +4067,28 @@ export default function PlanningStudioEditorPage() {
             </Marker>
           )}
 
+          {/* Fermate col punto d'aggancio spostato sulla strada: la fermata vera
+              (cerchio vuoto) e il filo al suo punto d'aggancio */}
+          {editor && ancoreGeoJSON && (
+            <Source id="editor-ancore" type="geojson" data={ancoreGeoJSON}>
+              <Layer
+                id="editor-ancore-filo"
+                type="line"
+                filter={["==", ["geometry-type"], "LineString"]}
+                paint={{ "line-color": "#ffffff", "line-width": 1.5, "line-dasharray": [1.5, 1.5], "line-opacity": 0.9 }}
+              />
+              <Layer
+                id="editor-ancore-fermata"
+                type="circle"
+                filter={["==", ["geometry-type"], "Point"]}
+                paint={{
+                  "circle-radius": 4, "circle-color": "rgba(0,0,0,0)",
+                  "circle-stroke-color": "#10b981", "circle-stroke-width": 2,
+                }}
+              />
+            </Source>
+          )}
+
           {/* Waypoint draggable: le fermate sempre; i via liberi solo nel tratto
               selezionato (o tutti, se richiesto dal pannello del tratto) */}
           {editor?.waypoints.map((w, idx) => (!w.stopId && !mostraPunti
@@ -3893,15 +4098,28 @@ export default function PlanningStudioEditorPage() {
               onDragEnd={(e) => moveWaypoint(idx, [e.lngLat.lng, e.lngLat.lat])}
               anchor="center"
             >
-              <div
-                onClick={(e) => { e.stopPropagation(); toggleWaypointMode(idx); }}
-                onContextMenu={(e) => { e.preventDefault(); removeWaypoint(idx); }}
-                title={`${w.stopId ? "Fermata" : "Punto di passaggio"} · ${w.mode === "manual" ? "MANUALE (tratti adiacenti forzati in linea retta)" : "snap su strada"}\nTrascina: sposta · Clic: alterna snap/manuale (forza corsie riservate) · Tasto destro: togli`}
-              >
-                <div className={`${w.stopId ? "w-4 h-4 border-2" : "w-2.5 h-2.5 border"} rounded-full border-white shadow-lg ${
-                  w.stopId ? "bg-emerald-500" : w.mode === "manual" ? "bg-amber-400" : "bg-indigo-500"
-                } cursor-grab active:cursor-grabbing`} />
-              </div>
+              {(() => {
+                const n = w.stopId ? numeroDelWaypoint.get(idx) : undefined;
+                const nome = n != null ? editor.stops[n - 1]?.stopName : undefined;
+                const estremo = !!rangeSel && (idx === rangeSel[0] || idx === rangeSel[1]);
+                return (
+                  <div
+                    onClick={(e) => { e.stopPropagation(); toggleWaypointMode(idx); }}
+                    onContextMenu={(e) => { e.preventDefault(); removeWaypoint(idx); }}
+                    title={`${n != null ? `Fermata ${n}${nome ? ` · ${nome}` : ""}` : w.stopId ? "Fermata" : "Punto di passaggio"} · ${w.mode === "manual" ? "MANUALE (tratti adiacenti forzati in linea retta)" : "snap su strada"}\nTrascina: sposta il punto dove il percorso si aggancia · Clic: alterna snap/manuale · Tasto destro: togli`}
+                  >
+                    {w.stopId ? (
+                      <div className={`min-w-[20px] h-5 px-1 rounded-full border-2 border-white shadow-lg flex items-center justify-center text-[10px] font-bold leading-none text-white tabular-nums cursor-grab active:cursor-grabbing ${
+                        estremo ? "bg-cyan-500 ring-2 ring-cyan-300/60" : w.mode === "manual" ? "bg-amber-500" : "bg-emerald-600"
+                      }`}>{n ?? ""}</div>
+                    ) : (
+                      <div className={`w-2.5 h-2.5 border rounded-full border-white shadow-lg ${
+                        w.mode === "manual" ? "bg-amber-400" : "bg-indigo-500"
+                      } cursor-grab active:cursor-grabbing`} />
+                    )}
+                  </div>
+                );
+              })()}
             </Marker>
           ))}
 
@@ -4458,6 +4676,9 @@ export default function PlanningStudioEditorPage() {
                 onSetInsertSide={setInsertSide}
                 onFlyToStop={(s) => mapRef.current?.flyTo({ center: [s.lon, s.lat], zoom: 16, duration: 600 })}
                 onToggleCurb={toggleCurb}
+                asseAuto={asseAuto}
+                onToggleAsseAuto={() => setAsseAuto(v => !v)}
+                onFermateSullaStrada={() => void fermateSullaStrada()}
                 onRebuildShape={rebuildFullShape}
                 onUndo={undoEditor}
                 canUndo={editorHistory.length > 0}
@@ -6041,7 +6262,7 @@ function VariantEditorPanel({
   editor, stopsAll, snapBusy, saving,
   onAddStop, onMoveStop, onRemoveStop, onRemoveStops, onReverse, onClear,
   insertAfterIdx, onSetInsertAfter, insertSide, onSetInsertSide,
-  onFlyToStop, onToggleCurb, onRebuildShape, onUndo, canUndo, savedAt, onChangeMode, onSave, onExit, onImportKml,
+  onFlyToStop, onToggleCurb, asseAuto, onToggleAsseAuto, onFermateSullaStrada, onRebuildShape, onUndo, canUndo, savedAt, onChangeMode, onSave, onExit, onImportKml,
   legTool, onToggleLegTool,
   tratti, trattoSel, onSelectTratto, problemiTratti, verifica, verificaDiQuestaSequenza, onControlla, onSpegniControllo,
 }: {
@@ -6062,6 +6283,11 @@ function VariantEditorPanel({
   onSetInsertSide: (side: "before" | "after") => void;
   onFlyToStop: (s: PsVariantStop) => void;
   onToggleCurb: () => void;
+  /** Fermate sulla strada principale in automatico (fermate nuove, Ricalcola tutto). */
+  asseAuto: boolean;
+  onToggleAsseAuto: () => void;
+  /** Porta adesso tutte le fermate fuori asse sulla strada principale. */
+  onFermateSullaStrada: () => void;
   onRebuildShape: () => void;
   onUndo: () => void;
   canUndo: boolean;
@@ -6226,6 +6452,25 @@ function VariantEditorPanel({
         </button>
         {/* Arrivo lato marciapiede: il percorso passa sull'asse strada dal lato
             giusto anche per fermate laterali (OSRM approaches=curb) */}
+        {/* Fermate fuori asse: il percorso si aggancia alla strada che la
+            linea fa, non alla traversa più vicina alla fermata. */}
+        <div className="mt-2 rounded border border-emerald-500/30 bg-emerald-500/5 px-2 py-1.5">
+          <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer select-none"
+            title="Una fermata un po' fuori asse (marciapiede, piazzola, lato sbagliato) faceva entrare il percorso nella traversa o nello spiazzo più vicino. Acceso: le fermate nuove e il «Ricalcola tutto» agganciano il percorso alla strada che la linea fa, se la fermata è entro 30 m. Le fermate più lontane restano dove sono.">
+            <input type="checkbox" checked={asseAuto} onChange={onToggleAsseAuto} className="accent-emerald-500" />
+            📍 Fermate sulla strada principale <span className="text-slate-500">— automatico</span>
+          </label>
+          <button onClick={onFermateSullaStrada}
+            disabled={editor.stops.length < 3 || !editor.geometry || snapBusy || editor.shapeMode === "manual"}
+            title="Porta adesso sulla strada principale tutte le fermate intermedie fuori asse (entro 30 m dalla strada della linea) e rifà solo i tratti attorno. Ctrl+Z annulla."
+            className="w-full mt-1.5 text-xs py-1 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 font-medium disabled:opacity-40">
+            Porta adesso le fermate sulla strada
+          </button>
+          <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+            Il percorso si aggancia al punto della strada più vicino alla fermata (cerchio vuoto e filo bianco sulla mappa).
+            Se il bus entra davvero in una traversa, mettici un punto di passaggio.
+          </p>
+        </div>
         <label className="flex items-center gap-2 mt-2 text-[11px] text-slate-300 cursor-pointer select-none"
           title="Il bus arriva con la fermata sul lato marciapiede (guida a destra). ATTENZIONE: se le fermate sono georeferenziate sul lato sbagliato può creare giri dell'isolato — attivalo solo se serve.">
           <input type="checkbox" checked={editor.curb} onChange={onToggleCurb} className="accent-emerald-500" />

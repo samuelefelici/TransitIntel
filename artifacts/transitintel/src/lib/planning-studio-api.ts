@@ -508,6 +508,19 @@ export async function verificaPsTracciatoInLavoro(
   );
 }
 
+/** Porta il punto d'aggancio delle fermate indicate sulla strada che la linea
+ *  fa comunque (fra il punto prima e quello dopo), così una fermata un po' fuori
+ *  asse non trascina il percorso in una traversa. Le fermate più lontane di
+ *  raggioM dalla strada restano dove sono ("lontane"). Non scrive niente. */
+export async function fermateSullAsse(
+  points: [number, number][], fermate: boolean[], raggioM?: number,
+): Promise<{ points: [number, number][]; spostate: { indice: number; metri: number }[]; lontane: { indice: number; metri: number }[] }> {
+  return apiFetch("/api/planning-studio/route-snap/asse-fermate", {
+    method: "POST",
+    body: JSON.stringify({ points, fermate, ...(raggioM ? { raggioM } : {}) }),
+  });
+}
+
 export async function routeSnap(
   points: [number, number][],
   mode: "driving" | "manual" = "driving",
