@@ -1597,7 +1597,8 @@ def test_l_interruzione_va_dal_rientro_alla_pre_ripresa():
     """Nel semiunico la banda d'interruzione è il tempo fermo in deposito:
     dalla fine della prima ripresa (10′ d'auto dopo l'ultima corsa) all'inizio
     della seconda (5′ di pre-turno e 10′ d'auto prima della prima corsa).
-    Nell'intero resta lo stacco di servizio."""
+    Nell'intero lo stacco comincia anche lui al rientro in auto e finisce
+    all'auto che riporta in linea, senza pre-ripresa: è quello del foglio."""
     a = _piece("V1", 440, 620, [("1/4", 440, 610)])
     b = _piece("V2", 700, 900, [("3", 715, 900)])
     a.update(serviceEndMin=610, transferBackMin=10)
@@ -1607,7 +1608,7 @@ def test_l_interruzione_va_dal_rientro_alla_pre_ripresa():
     semi = bande("semiunico")
     assert [(s["start"], s["end"]) for s in semi] == [(620, 700)]
     assert "interruzione 10:20→11:40 (80′)" in semi[0]["text"]
-    assert [(s["start"], s["end"]) for s in bande("intero")] == [(610, 715)]
+    assert [(s["start"], s["end"]) for s in bande("intero")] == [(620, 705)]
 
 
 
@@ -1668,3 +1669,26 @@ def test_sosta_interruzione_e_riserva_hanno_tre_colori():
     b = _piece("V1", 540, 600, [("1/4", 540, 600)])
     intero = rb.foglio_turno_guida(_duty("U5", "intero", [a, b], 160, 160, 20), d["meta"], {})
     assert 'class="stacco sosta"' in intero and 'class="interruzione"' not in intero
+
+
+
+def test_nel_diagramma_lo_stacco_dell_intero_e_quello_del_foglio():
+    """A004: rientra in auto 10:07→10:17, riparte in auto 10:34→10:44 per la
+    corsa delle 11:00. Fermo in deposito 17′: una sosta, come sul foglio, non
+    una «riserva» di 37′ da corsa a corsa sopra le due auto."""
+    a = _piece("U003", 545, 617, [("3", 585, 607)])
+    a.update(serviceEndMin=607, transferBackMin=10,
+             carPoolReturn={"departMin": 607, "arriveMin": 617, "description": "Prendi Auto 3 da Posatora al deposito"})
+    b = _piece("U012", 634, 793, [("89", 660, 695)])
+    b.update(serviceStartMin=644, transferMin=10, preTurnoMin=5,
+             carPoolOut={"departMin": 634, "arriveMin": 644, "description": "Guidi Auto 5 dal deposito a Piazza Cavour"})
+    turno = _duty("A004", "intero", [a, b], 435, 435, 37)
+    righe = rb.duty_gantt_rows([turno])[0]["segments"]
+    stacchi = [x for x in righe if x["kind"] == "break"]
+    assert [(x["start"], x["end"]) for x in stacchi] == [(617, 634)]
+    assert stacchi[0]["text"].startswith("sosta 10:17→10:34 (17′)")
+    foglio = [r for r in rb.righe_del_foglio(turno, "Ancona", []) if r["t"] in ("interruzione", "riserva")]
+    assert [(r["da"], r["a"]) for r in foglio] == [(617, 634)]
+    # e il piede del foglio dice lo stesso: sosta 0:17, non riserva 0:37
+    html = rb.foglio_turno_guida(turno, {}, {})
+    assert '<span class="k">Sosta</span><b>00:17</b>' in html and "Riserva</span>" not in html

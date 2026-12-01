@@ -114,9 +114,9 @@ type SheetRow =
   | { kind: "line"; label: string; startMin: number; from: string; to?: string; minutes: number; endMin: number }
   | { kind: "sosta"; minutes: number; startMin: number; endMin: number }
   /** lo stacco fra due riprese: «Interruzione» nei semiunici/spezzati, «Sosta» negli interi */
-  | { kind: "interruzione"; startMin: number; endMin: number; etichetta: string }
-  /** una sosta pagata oltre SOGLIA_RISERVA_MIN: banda verde come una corsa */
-  | { kind: "riserva"; startMin: number; endMin: number; where?: string }
+  | { kind: "interruzione"; startMin: number; endMin: number; etichetta: string; fra?: true }
+  /** una sosta pagata oltre SOGLIA_RISERVA_MIN: banda verde come una corsa (fra = fra due riprese) */
+  | { kind: "riserva"; startMin: number; endMin: number; where?: string; fra?: true }
   | { kind: "cambio"; startMin: number; text: string; marker?: string };
 
 interface SheetNote { marker: string; text: string }
@@ -200,8 +200,8 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
       const minuti = thisStart - prevEnd;
       if (minuti > 0) {
         rows.push(pagato && minuti > SOGLIA_RISERVA_MIN
-          ? { kind: "riserva", startMin: prevEnd, endMin: thisStart, where: luogoDopo(prev, depot) }
-          : { kind: "interruzione", startMin: prevEnd, endMin: thisStart, etichetta: etichettaStacco(shift.type, minuti) });
+          ? { kind: "riserva", startMin: prevEnd, endMin: thisStart, where: luogoDopo(prev, depot), fra: true }
+          : { kind: "interruzione", startMin: prevEnd, endMin: thisStart, etichetta: etichettaStacco(shift.type, minuti), fra: true });
       }
     }
     const handovers = pickHandovers(rip, shift.handovers ?? [], used);
@@ -474,10 +474,14 @@ function sheetHtml(shift: DriverShiftData, result: DriverShiftsResult, opts: She
   const program = (opts.scenarioName || result.scenarioName || "").trim();
   const validFrom = opts.validFrom || itDate(result.date);
   const tipo = (TYPE_LABELS[shift.type] ?? shift.type) || "";
+  // lo stacco fra le riprese come lo scrivono le righe del foglio (auto e
+  // rientri sono lavoro): negli interi lo stacco salvato va da corsa a corsa
+  const fra = rows.filter((r): r is Extract<SheetRow, { fra?: true }> => (r.kind === "interruzione" || r.kind === "riserva") && !!r.fra);
+  const staccoMin = fra.length ? fra.reduce((n, r) => n + Math.max(0, r.endMin - r.startMin), 0) : (shift.interruptionMin || 0);
   const competenze = [
     `Nastro ${durHM(shift.nastroMin)}`,
     `Lavoro ${durHM(shift.workMin)}`,
-    shift.interruptionMin ? `${etichettaStacco(shift.type, shift.interruptionMin)} ${durHM(shift.interruptionMin)}` : "",
+    staccoMin ? `${etichettaStacco(shift.type, staccoMin)} ${durHM(staccoMin)}` : "",
   ].filter(Boolean).join(" · ");
 
   return `
