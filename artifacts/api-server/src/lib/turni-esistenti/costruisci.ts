@@ -113,7 +113,7 @@ export interface Resoconto {
   pezziSenzaCorsa: number;
 }
 
-/** Un tratto di giornata in cui un conducente guida la stessa vettura. */
+/** Un pezzo di giornata in cui un conducente guida una vettura (una corsa o un fuori linea). */
 interface PezzoDiVettura {
   vehicleId: string;
   driverId: string;
@@ -363,7 +363,7 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
       turniDellaCorsa.set(id, v);
     }
   }
-  /** i tratti di guida di ogni vettura, per contare i cambi come il calcolo */
+  /** i pezzi di guida di ogni vettura, per contare i cambi come il calcolo */
   const pezziDiVettura: PezzoDiVettura[] = [];
   const driverShifts = turni.map((t) => {
     const n = (codiciGuida.get(t.codice) ?? 0) + 1;
@@ -388,7 +388,6 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
       const vehicleIds: string[] = [];
       const cambi: any[] = [];
       let precedente: string | null = null;
-      let pezzoVettura: PezzoDiVettura | null = null;
       for (const p of colMezzo) {
         const vid = vehicleId.get(p.idTurnoMacchina!) ?? p.turnoMacchina ?? p.idTurnoMacchina!;
         if (!vehicleIds.includes(vid)) vehicleIds.push(vid);
@@ -421,19 +420,14 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
         }
         const esce = p.tipo !== PEZZO.inLinea && eDeposito(p.da, daNome);
         const rientra = p.tipo !== PEZZO.inLinea && eDeposito(p.a, aNome);
-        if (!pezzoVettura || pezzoVettura.vehicleId !== vid) {
-          pezzoVettura = {
-            vehicleId: vid, driverId: "", startMin: inizio, endMin: fine, daDeposito: esce, aDeposito: rientra,
-            primaCorsa: corsaDelPezzo, ultimaCorsa: corsaDelPezzo,
-            luogoInizio: daNome, luogoFine: aNome, nodoInizio: p.da, nodoFine: p.a,
-          };
-          pezziDiVettura.push(pezzoVettura);
-        } else {
-          pezzoVettura.endMin = Math.max(pezzoVettura.endMin, fine);
-          pezzoVettura.aDeposito = rientra;
-          pezzoVettura.luogoFine = aNome; pezzoVettura.nodoFine = p.a;
-          pezzoVettura.ultimaCorsa = corsaDelPezzo;
-        }
+        // un tratto per pezzo, non uno per vettura: il conducente che lascia la
+        // vettura al collega della pausa e poi la riprende fa due cambi, e un
+        // tratto unico li coprirebbe tutti e due
+        pezziDiVettura.push({
+          vehicleId: vid, driverId: "", startMin: inizio, endMin: fine, daDeposito: esce, aDeposito: rientra,
+          primaCorsa: corsaDelPezzo, ultimaCorsa: corsaDelPezzo,
+          luogoInizio: daNome, luogoFine: aNome, nodoInizio: p.da, nodoFine: p.a,
+        });
         if (p.tipo !== PEZZO.inLinea) {
           const uscita = eDeposito(p.da, daNome), rientro = eDeposito(p.a, aNome);
           deadheads.push({
