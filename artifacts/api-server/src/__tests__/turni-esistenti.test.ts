@@ -202,6 +202,15 @@ describe("turni macchina e turni guida", () => {
     });
   });
 
+  it("i cambi contati come il calcolo: la vettura passa di conducente al capolinea", () => {
+    // il 501: T001 lo lascia in Piazza A alle 07:25, T002 lo prende alle 07:30
+    expect(esito.guida.handovers).toEqual([expect.objectContaining({
+      vehicleId: "501", outgoingDriver: "T001", incomingDriver: "T002", atTime: "07:25", takenTime: "07:30",
+      atStop: "Piazza A", kind: "inline", cutType: "inter", unattendedMin: 5,
+    })]);
+    expect(esito.guida.summary).toMatchObject({ totalCambi: 1, totalInterCambi: 1, totalIntraCambi: 0, totalDepotChanges: 0, totalCambiVettura: 1 });
+  });
+
   it("la residenza del turno macchina passa al turno guida", () => {
     const shifts = esito.veicoli.shifts.map((s) => ({ ...s, residenzaDepotId: "d1", residenzaName: "Deposito 1", residenzaColor: "#123456" }));
     const guida = structuredClone(esito.guida);
@@ -278,5 +287,69 @@ describe("validità delle corse dal file (7.39)", () => {
 
   it("una corsa senza date nel periodo non si tocca", () => {
     expect(validitaDalFile(f, new Map([["p1", ["999999"]]]), tipo, { dal: "2026-12-01", al: "2026-12-31" })).toEqual([]);
+  });
+});
+
+describe("corse divise fra due conducenti e cambi in deposito", () => {
+  /* Il 501: T010 esce dal deposito e fa la 800001 fino a metà (Nodo B alle 06:45), T011 la
+   * finisce e fa la 800002; poi la vettura rientra e T012 la riprende in deposito. */
+  const F2 = [
+    "#{", "0001 BDROP InputBDROP", "#}",
+    riga("01/12/2026", "31/12/2026", "1"),
+    "{#TIPOPEZZI", "2", riga("Inlinea", 1, "TRUE"), riga("Fuorilinea", 2, "TRUE"), "#END}",
+    "{#SUPERLIVELLI", "1",
+    "{#SUPERLIVELLO", riga("900", "01/12/2026", "900", "FALSE", "NULL", "Feriale di prova"), "3",
+    "{#TGUIDA", "T010", "1",
+    "{#GIORNATA", riga("RESIDENZA1", "DEPX", "FALSE", 0, 60, 60, "Interi", 80, "FALSE"),
+    "{#PEZZI", "2",
+    pezzo(2, "fl", "501", "DepX", 380, "NodoA", 390, 0, "n", "0", "q1", "9001", "NULLA", "NULLA"),
+    pezzo(1, "L1", "501", "NodoA", 390, "NodoB", 405, 0, "a", "0", "q2", "9001", "L1A", "800001"),
+    "#END}", riga(0, "FALSE", 0), "{#INDENNITA' AGGIUNTIVE", "0", "#END}", "#END}", "#END}",
+    "{#TGUIDA", "T011", "1",
+    "{#GIORNATA", riga("RESIDENZA1", "DEPX", "FALSE", 0, 60, 60, "Interi", 80, "FALSE"),
+    "{#PEZZI", "3",
+    pezzo(1, "L1", "501", "NodoB", 405, "NodoC", 420, 0, "a", "0", "q3", "9001", "L1A", "800001"),
+    pezzo(1, "L1", "501", "NodoC", 425, "NodoA", 455, 0, "d", "0", "q4", "9001", "L1R", "800002"),
+    pezzo(2, "fl", "501", "NodoA", 455, "DepX", 465, 0, "n", "0", "q5", "9001", "NULLA", "NULLA"),
+    "#END}", riga(0, "FALSE", 0), "{#INDENNITA' AGGIUNTIVE", "0", "#END}", "#END}", "#END}",
+    "{#TGUIDA", "T012", "1",
+    "{#GIORNATA", riga("RESIDENZA1", "DEPX", "FALSE", 0, 60, 60, "Interi", 80, "FALSE"),
+    "{#PEZZI", "2",
+    pezzo(2, "fl", "501", "DepX", 500, "NodoA", 510, 0, "n", "0", "q6", "9001", "NULLA", "NULLA"),
+    pezzo(1, "L1", "501", "NodoA", 510, "NodoC", 540, 0, "a", "0", "q7", "9001", "L1A", "800003"),
+    "#END}", riga(0, "FALSE", 0), "{#INDENNITA' AGGIUNTIVE", "0", "#END}", "#END}", "#END}",
+    "#END}", "#END}",
+    "{#CALENDARIO", "1", "01/12/2026 900 01/12/2026", "#END}",
+    "{#NODI", "4", riga("DepX", "NULLA"), "Deposito di prova", riga("NodoA", "NULLA"), "Piazza A",
+    riga("NodoB", "NULLA"), "Stazione B", riga("NodoC", "NULLA"), "Capolinea C", "#END}",
+    "{#TURNI MACCHINA", "1", riga("9001", "12m"), "#END}",
+  ].join("\r\n");
+  const blocchi = [blocco("c1", "L1", 390, 420), blocco("c2", "L1", 425, 455), blocco("c3", "L1", 510, 540)];
+  const gtfs: CorsaGtfs[] = [
+    { tripId: "c1", codice: "X_800001", linea: "L1", partenza: 390, arrivo: 420 },
+    { tripId: "c2", codice: "X_800002", linea: "L1", partenza: 425, arrivo: 455 },
+    { tripId: "c3", codice: "X_800003", linea: "L1", partenza: 510, arrivo: 540 },
+  ];
+  const f = leggiFileTurni(F2);
+  const turni = turniDelGiorno(f, "2026-12-01");
+  const esito = costruisciTurni({ file: f, data: "2026-12-01", turni, abbinamento: abbinaCorse(corseDelFile(turni), gtfs), corseDelGiorno: blocchi, serviziAttivi: 1 });
+  const [t10, t11] = esito.guida.driverShifts;
+
+  it("a ciascun conducente il suo pezzo di corsa, con l'ora e il luogo del cambio", () => {
+    expect(t10!.riprese[0]!.trips.map((x: any) => [x.tripId, x.departureMin, x.arrivalMin, x.firstStopName, x.lastStopName]))
+      .toEqual([["c1", 390, 405, "Prima", "Stazione B"]]);
+    expect(t11!.riprese[0]!.trips.map((x: any) => [x.tripId, x.departureMin, x.arrivalMin, x.firstStopName, x.lastStopName]))
+      .toEqual([["c1", 405, 420, "Stazione B", "Ultima"], ["c2", 425, 455, "Prima", "Ultima"]]);
+    expect(t11!.riprese[0]!.trips[0]).toMatchObject({ departureTime: "06:45:00", arrivalTime: "07:00:00" });
+    // nel turno macchina la corsa resta una e intera
+    expect(esito.veicoli.shifts[0]!.trips.filter((t) => t.type === "trip").map((t) => [t.tripId, t.departureMin, t.arrivalMin]))
+      .toEqual([["c1", 390, 420], ["c2", 425, 455], ["c3", 510, 540]]);
+  });
+
+  it("il cambio a metà corsa è in linea (intra); quello col rientro è in deposito e non si conta", () => {
+    expect(esito.guida.handovers.map((h) => [h.outgoingDriver, h.incomingDriver, h.kind, h.cutType, h.atTime, h.takenTime, h.atStop]))
+      .toEqual([["T010", "T011", "inline", "intra", "06:45", "06:45", "Stazione B"],
+                ["T011", "T012", "depot", "inter", "07:45", "08:20", "Deposito di prova"]]);
+    expect(esito.guida.summary).toMatchObject({ totalCambi: 1, totalInterCambi: 0, totalIntraCambi: 1, totalDepotChanges: 1 });
   });
 });
