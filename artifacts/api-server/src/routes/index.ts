@@ -76,6 +76,7 @@ import udpScenariRouter from "../lib/udp-scenari-db";
 import nomeLineaNeiTurniRouter from "../lib/nome-linea-nei-turni-db";
 import orariNeiTurniRouter from "../lib/orari-nei-turni-db";
 import vettureNeiTurniRouter from "../lib/vetture-nei-turni-db";
+import cambiNeiTurniRouter from "../lib/cambi-nei-turni-db";
 import prontoSchedulerRouter from "../lib/pronto-scheduler-db";
 import sosteMinimeRouter from "../lib/soste-minime-rotte";
 import planningStudioCalendarRouter from "../lib/planning-studio-calendar";
@@ -185,6 +186,7 @@ router.use(udpScenariRouter); // gli scenari della Fucina di un'UDP: anteprima e
 router.use(nomeLineaNeiTurniRouter); // una linea rinominata: il nome nuovo nei turni salvati (solo l'etichetta)
 router.use(orariNeiTurniRouter); // corse ritoccate in Planning Studio: gli orari di oggi nei turni salvati, senza rifarli
 router.use(vettureNeiTurniRouter); // tipo di mezzo, pezzi e corse fra vetture nei turni salvati, senza rifarli
+router.use(cambiNeiTurniRouter); // il cambio in linea fra due conducenti spostato a un'altra corsa, senza rifare il turno guida
 router.use(prontoSchedulerRouter); // pronto per lo scheduler: i controlli prima del giro, e il riallineamento dell'UDP
 router.use(sosteMinimeRouter); // la sosta minima al capolinea: della fermata, del nodo o del progetto
 router.use(planningStudioCalendarRouter); // calendario aziendale + classificazione giorni (albero validità)
