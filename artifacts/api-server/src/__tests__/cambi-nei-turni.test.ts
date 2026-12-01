@@ -75,7 +75,7 @@ function piano() {
   const sh = (driverId: string, riprese: any[], handovers: any[]) => ({ driverId, type: "intero", riprese, handovers,
     vehicleHandoverLabels: handovers.map(h => h.label), cambiCount: handovers.length });
   return {
-    summary: { totalDriverShifts: 6, totalCambi: 3, totalInterCambi: 3 },
+    summary: { totalDriverShifts: 6, totalCambi: 3, totalInterCambi: 2, totalIntraCambi: 1 },
     handovers: [c2.top, c1.top, c3.top],
     driverShifts: [
       sh("A015", [ripresa(a015, { inizio: "deposito", fine: "auto", carBack: auto("3", H(13, 55), H(14, 5), "Prendi Auto 3 da Piazza Ugo Bassi al deposito") })], [c1.out]),
@@ -140,7 +140,7 @@ describe("chi prende parte dal deposito: chi lasciava non guida più la vettura"
     expect(turno(e.valore, "A003").handovers).toEqual([]);
     expect(turno(e.valore, "A004").handovers).toEqual([]);
     expect(turno(e.valore, "A004").cambiCount).toBe(0);
-    expect(e.valore.summary.totalCambi).toBe(2);
+    expect(e.valore.summary).toMatchObject({ totalCambi: 2, totalInterCambi: 1, totalIntraCambi: 1 });
   });
 });
 
@@ -162,6 +162,9 @@ describe("il cambio a metà corsa portato al capolinea", () => {
     expect(a016.carPoolReturn).toMatchObject({ carId: "5", departMin: H(13, 55), waitMin: 2 });
     expect(a016.carPoolReturn.description).toBe("Prendi Auto 5 da Piazza Cavour al deposito (attendi 2′ l'auto in arrivo)");
     expect(turno(e.valore, "A017").handovers[0].description).toBe("In Piazza Cavour prende la vettura U003 dal turno A016");
+  });
+  it("nel riepilogo il cambio passa da «a metà corsa» a «fra due corse»", () => {
+    expect(e.valore.summary).toMatchObject({ totalCambi: 3, totalInterCambi: 3, totalIntraCambi: 0 });
   });
 });
 

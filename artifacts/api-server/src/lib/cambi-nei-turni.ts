@@ -301,9 +301,12 @@ function applicaUna(valore: any, op: OperazioneCambio, punti: PuntoConAuto[], ou
     for (const { sh, h } of salvati.viste) sh.handovers = sh.handovers.filter((x: any) => x !== h);
     for (const sh of [shDa, shA]) if (num(sh.cambiCount) && sh.cambiCount > 0) sh.cambiCount -= 1;
     const s = valore?.summary;
-    if (s && salvati.top.length + salvati.viste.length > 0) {
+    if (s && !Array.isArray(valore?.handovers) && salvati.viste.length > 0) {
+      // senza l'elenco del piano non si possono ricontare: si toglie questo
+      const intra = salvati.viste.some(({ h }) => h?.cutType === "intra");
       if (num(s.totalCambi) && s.totalCambi > 0) s.totalCambi -= 1;
-      if (num(s.totalInterCambi) && s.totalInterCambi > 0) s.totalInterCambi -= 1;
+      if (intra && num(s.totalIntraCambi) && s.totalIntraCambi > 0) s.totalIntraCambi -= 1;
+      if (!intra && num(s.totalInterCambi) && s.totalInterCambi > 0) s.totalInterCambi -= 1;
     }
     out.cambi.push(`vettura ${v}: la prende il turno ${a} dal deposito alle ${hhmm(pA.rip.serviceStartMin)}, il turno ${da} non la guida più (prima il cambio era alle ${hhmm(prima.at)})`);
   } else {
@@ -338,6 +341,16 @@ export function spostaCambi(result: unknown, ops: OperazioneCambio[], punti: Pun
   const out: EsitoCambi = { valore, turni: [], cambi: [], errori: [] };
   const toccati = new Set<string>();
   for (const op of ops) applicaUna(valore, op, punti, out, toccati);
+  // i cambi in linea del riepilogo, ricontati dall'elenco del piano: uno che
+  // sparisce si toglie, uno a metà corsa portato fra due corse cambia colonna
+  const s = valore?.summary, hs = valore?.handovers;
+  if (toccati.size && s && typeof s === "object" && Array.isArray(hs)) {
+    const inLinea = hs.filter((h: any) => h?.kind !== "depot");
+    const intra = inLinea.filter((h: any) => h?.cutType === "intra").length;
+    if (num(s.totalCambi)) s.totalCambi = inLinea.length;
+    if (num(s.totalIntraCambi)) s.totalIntraCambi = intra;
+    if (num(s.totalInterCambi)) s.totalInterCambi = inLinea.length - intra;
+  }
   // le frasi del foglio seguono i cambi
   for (const sh of (Array.isArray(valore?.driverShifts) ? valore.driverShifts : [])) {
     if (!toccati.has(String(sh.driverId)) || !Array.isArray(sh.handovers)) continue;
