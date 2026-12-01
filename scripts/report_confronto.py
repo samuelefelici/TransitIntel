@@ -58,7 +58,7 @@ def indicatori(x: dict) -> dict[str, Any]:
         "staffettaMax": car["staffettaMax"] if car["n"] else None,
         "oltre2h": car["oltre2hSenzaScendere"] if car["n"] else None,
         "senzaPausaMax": car["senzaPausaMax"] if car["n"] else None,
-        "corse": vm.get("totalTrips"), "vetture": vm.get("vehicles") or len(vs) or None,
+        "corse": vm.get("totalTrips"), "vetture": rb.programma_vetture(x)["vetture"] or None,
         "kmLinea": eco["kmLinea"] if eco and eco["kmLinea"] > 0 else None,
         "kmVuoto": round(sum(r[6] for r in dh_rows), 1) if dh_rows else vm.get("totalDeadheadKm"),
         "turni": cs.get("totalDriverShifts") or len(ds) or None,

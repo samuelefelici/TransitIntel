@@ -86,8 +86,41 @@ def shadow_eur(d: dict) -> float:
         return 0.0
 
 
+def programma_vetture(d: dict) -> dict:
+    """Le vetture del programma di OGGI: quante, km e minuti a vuoto, se il
+    programma non e' piu' quello uscito dal calcolo e, in quel caso, il costo
+    vetture rifatto con le tariffe uniche.
+
+    Le metriche del calcolo (final.vsp.metrics) restano quelle del motore anche
+    dopo un ritocco del programma (una vettura in piu', un mezzo cambiato): la
+    relazione diceva 15 vetture su un programma che ne ha 16. Il server le
+    conta dai turni macchina salvati (final.vsp.programma, lib/programma-vetture.ts);
+    senza, si contano qui dai turni macchina del dossier, ma il costo resta
+    quello del calcolo perche' le tariffe e i km dei percorsi stanno sul server."""
+    vm = g(d, "final", "vsp", "metrics", default={}) or {}
+    vs = g(d, "final", "vsp", "vehicleShifts", default=[]) or []
+    p = g(d, "final", "vsp", "programma", default=None)
+    if isinstance(p, dict) and p.get("vetture") is not None:
+        return {"vetture": int(p.get("vetture") or 0), "kmVuoto": float(p.get("kmVuoto") or 0),
+                "minVuoto": int(p.get("minVuoto") or 0), "modificato": bool(p.get("modificato")),
+                "costoTariffe": p.get("costoTariffe") if isinstance(p.get("costoTariffe"), (int, float)) else None}
+    con_km = any(isinstance(v.get("totalDeadheadKm"), (int, float)) for v in vs)
+    km = (sum(float(v.get("totalDeadheadKm") or 0) for v in vs) if con_km else float(vm.get("totalDeadheadKm") or 0))
+    mn = (sum(int(v.get("totalDeadheadMin") or 0) for v in vs) if con_km else int(vm.get("totalDeadheadMin") or 0))
+    n = len(vs) or int(vm.get("vehicles") or 0)
+    calc_n, calc_km = vm.get("vehicles"), vm.get("totalDeadheadKm")
+    mod = bool(vs) and calc_n is not None and (
+        n != int(calc_n) or (con_km and calc_km is not None and abs(km - float(calc_km)) > 0.5))
+    return {"vetture": n, "kmVuoto": km, "minVuoto": mn, "modificato": mod, "costoTariffe": None}
+
+
 def vehicle_cost_net(d: dict) -> float:
-    """Il costo vetture al netto delle penalita' inventate dal motore."""
+    """Il costo vetture al netto delle penalita' inventate dal motore. Se il
+    programma e' stato ritoccato dopo il calcolo, il costo del motore non vale
+    piu': quello con le tariffe uniche (lo stesso del Confronto Scenari)."""
+    p = programma_vetture(d)
+    if p["modificato"] and p["costoTariffe"] is not None:
+        return max(0.0, float(p["costoTariffe"]))
     vm = g(d, "final", "vsp", "metrics", default={}) or {}
     try:
         return max(0.0, float(vm.get("costEur") or 0) - shadow_eur(d))
@@ -433,7 +466,8 @@ def render_summary(d: dict) -> str:
     cs = g(d, "final", "crew", "summary", default={}) or {}
     st = crew_stats(ds)
     n_duties = cs.get("totalDriverShifts") or len(ds)
-    vehicles = vm.get("vehicles") or len(g(d, "final", "vsp", "vehicleShifts", default=[]) or [])
+    pv = programma_vetture(d)
+    vehicles = pv["vetture"]
     vcost = vehicle_cost_net(d)
     ccost = float(cs.get("totalDailyCost") or st["cost"] or 0)
     total = vcost + ccost
@@ -443,7 +477,7 @@ def render_summary(d: dict) -> str:
     km_linea = (f'{fmt_n(eco["kmLinea"], 1)} km di linea' if eco and eco["kmLinea"] > 0
                 else f'{fmt_n(vm.get("totalServiceKm") or 0, 1)} km di linea (stima)')
     tiles = [("Corse coperte", fmt_n(vm.get("totalTrips") or 0), km_linea),
-             ("Vetture", fmt_n(vehicles), f'{fmt_n(vm.get("totalDeadheadKm") or 0, 1)} km fuorilinea'),
+             ("Vetture", fmt_n(vehicles), f'{fmt_n(pv["kmVuoto"], 1)} km fuorilinea'),
              ("Turni guida", fmt_n(n_duties), " · ".join(f'{st["byType"].get(k, 0)} {DUTY_TYPE_LABEL[k].lower()}' for k in DUTY_TYPE_ORDER if st["byType"].get(k))),
              ("Violazioni normative", fmt_n(st["violations"]), f'{st["warnings"]} avvisi'),
              ("Costo giornaliero", fmt_eur(total), f'vetture {fmt_eur(vcost)} · guida {fmt_eur(ccost)}')]
@@ -1033,7 +1067,7 @@ def render_vehicles(d: dict) -> str:
     tiles = [("Vetture", fmt_n(len(vs)), " · ".join(f"{n} {t}" for t, n in by_type.most_common())),
              ("Ore di servizio", fmt_n((vm.get("totalServiceMin") or 0) / 60, 1), "corse di linea"),
              _tile_km_linea(d, vm),
-             ("km fuorilinea", fmt_n(vm.get("totalDeadheadKm") or 0, 1), f'{fmt_n(vm.get("totalDeadheadMin") or 0)} min'),
+             ("km fuorilinea", fmt_n(programma_vetture(d)["kmVuoto"], 1), f'{fmt_n(programma_vetture(d)["minVuoto"])} min'),
              ("Efficienza", f'{fmt_n(100 * (vm.get("totalServiceMin") or 0) / max(1, sum(int(v.get("shiftDuration") or (int(v.get("endMin") or 0) - int(v.get("startMin") or 0))) for v in vs)), 1)} %', "servizio / nastro vetture")]
     out.append(rc.kpi_row(tiles))
     labels, counts = vehicles_by_hour(vs)
@@ -2271,12 +2305,16 @@ def render_costs(d: dict) -> str:
     if vm:
         out.append("<h3>9.4 Costo vetture</h3>")
         _eco = economia(d)
-        rows = [("Vetture impiegate", fmt_n(vm.get("vehicles") or 0))]
+        pv = programma_vetture(d)
+        rows = [("Vetture impiegate", fmt_n(pv["vetture"]))]
         if _eco and _eco["kmLinea"] > 0:
             rows.append(("km di linea (dai percorsi)", fmt_n(_eco["kmLinea"], 1)))
         rows += [("km di linea stimati dal motore (durata × velocità media)", fmt_n(vm.get("totalServiceKm") or 0, 1)),
-                 ("km fuorilinea", fmt_n(vm.get("totalDeadheadKm") or 0, 1)),
-                ("Minuti fuorilinea", fmt_n(vm.get("totalDeadheadMin") or 0)), ("Costo vetture", fmt_eur(vcost, 2))]
+                 ("km fuorilinea", fmt_n(pv["kmVuoto"], 1)),
+                ("Minuti fuorilinea", fmt_n(pv["minVuoto"])), ("Costo vetture", fmt_eur(vcost, 2))]
+        if pv["modificato"] and pv["costoTariffe"] is not None:
+            rows.append(("Come è calcolato", "le vetture sono state ritoccate dopo il calcolo: costo con le tariffe uniche "
+                                             "(fisso del mezzo, km in linea e a vuoto, rientri), come nel Confronto Scenari"))
         _ombra = shadow_eur(d)
         if _ombra > 0.005:
             rows.append(("di cui penalità d'arco tolte dal conto",
@@ -2873,10 +2911,10 @@ def summary_of(dossier: dict) -> dict:
     vcost = vehicle_cost_net(dossier)
     ccost = float(cs.get("totalDailyCost") or st["cost"] or 0)
     return {
-        "trips": vm.get("totalTrips"), "vehicles": vm.get("vehicles"), "duties": cs.get("totalDriverShifts") or len(ds),
+        "trips": vm.get("totalTrips"), "vehicles": programma_vetture(dossier)["vetture"], "duties": cs.get("totalDriverShifts") or len(ds),
         "byType": dict(st["byType"]), "violations": st["violations"], "warnings": st["warnings"],
         "vehicleCostEur": round(vcost, 2), "crewCostEur": round(ccost, 2), "totalCostEur": round(vcost + ccost, 2),
-        "deadheadKm": vm.get("totalDeadheadKm"), "serviceKm": vm.get("totalServiceKm"),
+        "deadheadKm": round(programma_vetture(dossier)["kmVuoto"], 1), "serviceKm": vm.get("totalServiceKm"),
         **({"serviceKmPercorsi": round(_eco["kmLinea"], 1), "incassoEur": round(_eco["incasso"], 2),
             "margineEur": round(_eco["margine"], 2)} if (_eco := economia(dossier)) else {}),
         **({"carico": {"indiceMedio": round(_c["indiceMedio"], 1), "indiceMax": _c["indiceMax"],
