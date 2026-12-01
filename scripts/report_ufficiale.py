@@ -208,7 +208,8 @@ def numeri(d: dict) -> dict:
     ccost = float(cs.get("totalDailyCost") or st["cost"] or 0)
     corse = corse_di_servizio(d)
     km_linea = (eco["kmLinea"] if eco and eco["kmLinea"] > 0 else float(vm.get("totalServiceKm") or 0))
-    km_vuoto = float(vm.get("totalDeadheadKm") or 0)
+    pv = rb.programma_vetture(d)
+    km_vuoto = pv["kmVuoto"]
     nastro_v = [int(v.get("endMin") or 0) - int(v.get("startMin") or 0) for v in vs if v.get("endMin") is not None]
     servizio_v = sum(int(v.get("totalServiceMin") or 0) for v in vs) or sum(int(t["arrivalMin"]) - int(t["departureMin"]) for t in corse)
     ore = ore_del_giorno(corse)
@@ -223,7 +224,8 @@ def numeri(d: dict) -> dict:
         "costoVetture": vcost, "costoGuida": ccost, "costo": vcost + ccost,
         "nCorse": int(vm.get("totalTrips") or len(corse)), "nLinee": len({t.get("routeName") for t in corse}) or len(_g(d, "network", "lines", default=[]) or []),
         "kmLinea": km_linea, "kmVuoto": km_vuoto, "quotaVuoto": km_vuoto / (km_linea + km_vuoto) if km_linea + km_vuoto > 0 else None,
-        "vetture": int(vm.get("vehicles") or len(vs)), "nastroVetture": sum(nastro_v), "servizioVetture": servizio_v,
+        "vetture": pv["vetture"], "vettureRitoccate": pv["modificato"] and pv["costoTariffe"] is not None,
+        "nastroVetture": sum(nastro_v), "servizioVetture": servizio_v,
         "utilizzo": servizio_v / sum(nastro_v) if sum(nastro_v) else None,
         "turni": int(cs.get("totalDriverShifts") or len(ds)),
         "lavoroMedio": sum(st["work"]) / len(st["work"]) if st["work"] else 0,
@@ -1145,7 +1147,11 @@ def render_metodo(d: dict, N: dict) -> str:
         "del turno (nastro, lavoro, riprese, soste, intervallo pasto).",
         "<b>Carico di lavoro</b>: indice 0–100 dagli orari programmati (lavoro, quota di guida, guida senza scendere, pause, orari disagiati).",
         "<b>Domanda e territorio</b>: sezioni di censimento ISTAT, poli attrattori a 10 minuti a piedi dalle fermate, pendolari a livello comunale.",
-        "<b>Costi</b>: modello dei costi dello scenario; il costo vetture è al netto delle penalità interne del motore.",
+        ("<b>Costi</b>: le vetture sono state ritoccate dopo il calcolo, quindi il costo vetture è rifatto con le tariffe "
+         "uniche (fisso del mezzo, km in linea e a vuoto per tipo, rientri in deposito), come nel Confronto Scenari; "
+         "il costo guida è quello dei turni."
+         if N.get("vettureRitoccate") else
+         "<b>Costi</b>: modello dei costi dello scenario; il costo vetture è al netto delle penalità interne del motore."),
     ]
     out.append('<ul class="metodo-l">' + "".join(f"<li>{v}</li>" for v in voci) + "</ul>")
     unit = (d.get("costs") or {}).get("unit") or rb.unit_cost_table(_g(d, "final", "params", default={}) or {})

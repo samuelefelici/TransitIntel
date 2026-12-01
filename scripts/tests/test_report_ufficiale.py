@@ -323,3 +323,41 @@ def test_sui_dati_di_prova_mappa_nota_linee_e_orari_tornano():
     assert not re.findall(r"\b2[4-9]:\d\d\b", testo), "dopo mezzanotte si scrive 1:40⁺¹"
     assert not re.findall(r"(?<![\d:/])0\d:\d\d\b", testo) and "(+1)" not in testo
     assert not re.search(r"\b1 volte|comune di –| Iv ", testo)
+
+
+# ── le vetture del programma di oggi ──────────────────────────────
+
+def test_vetture_e_km_a_vuoto_dal_programma_salvato_non_dal_calcolo():
+    """Il programma ritoccato dopo il calcolo (una vettura in più): le metriche
+    del motore restano 1 vettura e 3,2 km, il server conta 2 vetture e 5 km e
+    rifà il costo vetture con le tariffe uniche. Cruscotto, sintesi e nota di
+    metodo dicono il programma di oggi."""
+    d = _dossier()
+    d["final"]["vsp"]["programma"] = {"vetture": 2, "kmVuoto": 5.0, "minVuoto": 20, "modificato": True,
+                                      "calcolo": {"vetture": 1, "kmVuoto": 3.2}, "costoTariffe": 150.0}
+    N = ru.numeri(d)
+    assert N["vetture"] == 2 and N["kmVuoto"] == 5.0
+    assert N["costoVetture"] == 150.0
+    assert "tariffe uniche" in ru.render_metodo(d, N)
+    s = rb.summary_of(d)
+    assert s["vehicles"] == 2 and s["deadheadKm"] == 5.0 and s["vehicleCostEur"] == 150.0
+
+
+def test_il_programma_del_calcolo_tiene_il_costo_del_motore():
+    d = _dossier()
+    d["final"]["vsp"]["programma"] = {"vetture": 1, "kmVuoto": 3.2, "minVuoto": 15, "modificato": False,
+                                      "calcolo": {"vetture": 1, "kmVuoto": 3.2}, "costoTariffe": 150.0}
+    N = ru.numeri(d)
+    assert N["vetture"] == 1 and N["costoVetture"] == 100.0 - 12.0, "costo del motore al netto delle penalità"
+    assert "tariffe uniche" not in ru.render_metodo(d, N)
+
+
+def test_senza_il_conto_del_server_le_vetture_si_contano_dai_turni_macchina():
+    """Un dossier di prima: niente final.vsp.programma. Le vetture sono quelle
+    dei turni macchina, il costo resta quello del calcolo (le tariffe e i km dei
+    percorsi stanno sul server)."""
+    d = _dossier()
+    d["final"]["vsp"]["vehicleShifts"] = d["final"]["vsp"]["vehicleShifts"] * 2
+    N = ru.numeri(d)
+    assert N["vetture"] == 2
+    assert N["costoVetture"] == 100.0 - 12.0

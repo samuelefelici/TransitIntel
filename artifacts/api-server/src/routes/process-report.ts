@@ -22,6 +22,7 @@ import { getVehicleScenarioAccess, requireVehicleScenarioRead, vehicleScenariosA
 import { coincidenceMapFor, resolveProjectFeedForRead } from "./service-program";
 import { hasIsochroneProvider, fetchIsochronesMulti, isochroneFromCache, pointInIsoGeometry } from "../lib/isochrones";
 import { incassoDelPiano } from "../lib/incasso";
+import { programmaVetture } from "../lib/programma-vetture";
 import { crewConfigDelDss } from "../lib/config-turni-guida";
 import { lunghezzePercorsi } from "../lib/km-programmati";
 import { rileggiReti } from "../lib/reti-lettura";
@@ -623,6 +624,15 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
     (extra.logger ?? { info: () => {} }).info(`incasso non calcolato: ${e?.message ?? e}`);
     incasso = { errore: `incasso non calcolato: ${e?.message ?? e}` };
   }
+  // LE VETTURE DI OGGI: le metriche del calcolo restano quelle del motore anche
+  // dopo un ritocco del programma; vetture, km a vuoto e (se il programma è
+  // cambiato) costo si rifanno dai turni macchina salvati.
+  let programma: any = null;
+  try {
+    programma = programmaVetture(result, shifts, (id) => kmPerCorsa.get(id) ?? null);
+  } catch (e: any) {
+    (extra.logger ?? { info: () => {} }).info(`vetture del programma non contate: ${e?.message ?? e}`);
+  }
 
   // La copertura pedonale di ogni percorso: un errore qui non deve costare la
   // relazione, e senza provider il capitolo esce senza le aree.
@@ -849,7 +859,7 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
     runs,
     final: {
       vsp: { metrics: result?.solverMetrics ?? null, summary: result?.summary ?? null, costs: result?.costs ?? null,
-             costBreakdown: result?.costBreakdown ?? null, vehicleShifts: shifts, advisories: result?.advisories ?? [] },
+             costBreakdown: result?.costBreakdown ?? null, vehicleShifts: shifts, advisories: result?.advisories ?? [], programma },
       crew: crew ? { summary: crew.summary ?? null, metrics: crew.metrics ?? null, driverShifts: crew.driverShifts ?? [], handovers: crew.handovers ?? [], clusters: crew.clusters ?? [], passaggi } : null,
       vcsp: result?.vcsp ? { rounds: result.vcsp.rounds ?? [], bestRound: result.vcsp.bestRound ?? null, selectedRound: result?.vcspSelectedRound ?? null,
                              probe: result.vcsp.probe ?? null, feedback: result.vcsp.feedback ?? null,
