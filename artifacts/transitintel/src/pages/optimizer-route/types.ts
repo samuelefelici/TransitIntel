@@ -82,6 +82,9 @@ export interface VehicleShift {
    *  tocca e «Ri-ottimizza» lo passa al solver come vincolo duro (stesse
    *  corse, stesso ordine, stessa matricola). Si salva con lo scenario. */
   locked?: boolean;
+  /** «turni-esistenti»: il turno viene dal file dei turni dell'azienda, con i
+   *  suoi fuori linea già scritti (lib/turni-esistenti/costruisci.ts). */
+  origine?: string;
 }
 
 export interface RouteStatItem {
