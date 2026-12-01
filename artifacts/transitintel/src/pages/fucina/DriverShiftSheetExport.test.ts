@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cambioInDeposito, driverShiftSheetsHtml, pickStops, vehicleLabel, type StopPassage } from "./DriverShiftSheetExport";
+import { attese, cambioInDeposito, driverShiftSheetsHtml, pickStops, vehicleLabel, type StopPassage } from "./DriverShiftSheetExport";
 import type { DriverShiftData, DriverShiftsResult, RipresaTrip } from "@/pages/fucina/turni-guida/types";
 
 const fermate = (n: number, timepoint?: (i: number) => number | null): StopPassage[] =>
@@ -122,7 +122,7 @@ describe("lo stacco fra le due riprese sul foglio", () => {
 
   it("nell'intero: sosta se corta, riserva (banda verde) oltre i 30 minuti; mai interruzione", () => {
     const sosta = foglio("intero", 25);
-    expect(sosta).toContain("<span>Sosta 16:00 – 16:25</span>");
+    expect(sosta).toContain('<div class="pausa sosta"><span>Sosta 25\' · 16:00 – 16:25</span></div>');
     expect(sosta).toContain("Sosta 00:25");
     expect(sosta).not.toMatch(/Interruzione/);
     const riserva = foglio("intero", 64);
@@ -132,7 +132,7 @@ describe("lo stacco fra le due riprese sul foglio", () => {
   });
 
   it("nei semiunici e negli spezzati resta interruzione", () => {
-    expect(foglio("semiunico", 90)).toContain("<span>Interruzione 16:00 – 17:30</span>");
+    expect(foglio("semiunico", 90)).toMatch(/<div class="card interruzione">\s*<div class="ora">16:00<\/div>\s*<div class="r-centro"><span class="r-nome">Interruzione<\/span><span class="r-dett">1h30 · non è lavoro<\/span><\/div>\s*<div class="ora">17:30<\/div>/);
     expect(foglio("spezzato", 200)).toContain("Interruzione 03:20");
   });
 });
@@ -180,8 +180,39 @@ describe("l'intero che rimonta e i passaggi in deposito", () => {
   it("nei semiunici il pre-turno della ripresa resta e lo stacco è interruzione", () => {
     const h = foglio("semiunico");
     expect(h.match(/<span class="v-et">Pre_Turno<\/span>/g)).toHaveLength(2);
-    expect(h).toContain("<span>Interruzione 06:46 – 07:18</span>");
+    expect(h).toMatch(/<div class="card interruzione">\s*<div class="ora">06:46<\/div>[^]*?Interruzione[^]*?<div class="ora">07:18<\/div>/);
     expect(h).not.toContain("card riserva");
+  });
+
+  it("un fuorilinea fra due corse divide l'attesa: la sosta è dopo, al capolinea dove porta", () => {
+    // 07:45→08:13 a Passetto, fuorilinea 08:16→08:25 verso Tavernelle, corsa alle 08:45
+    const t = turno("A008", [corsa("x", 465, 493, "12m", { lastStopName: "PASSETTO" }), corsa("y", 525, 553, "12m", { firstStopName: "TAVERNELLE" })]);
+    (t as any).riprese[0].deadheads = [{ kind: "reposition", fromStop: "PASSETTO", toStop: "TAVERNELLE", departureMin: 496, arrivalMin: 505, minutes: 9 }];
+    const h = driverShiftSheetsHtml(risultato([t]), {}, {}, { autoPrint: false });
+    expect(h).not.toContain("card riserva");
+    expect(h).toContain("Sosta 20' · 08:25 – 08:45");
+    expect(h.indexOf(">08:16<")).toBeLessThan(h.indexOf("Sosta 20'"));
+    expect(attese({ arrivalMin: 493, lastStopName: "PASSETTO" } as any, { departureMin: 525 } as any,
+      [{ departureMin: 496, arrivalMin: 505, toStop: "TAVERNELLE" }]))
+      .toEqual([{ startMin: 493, endMin: 496, where: "PASSETTO" }, { startMin: 505, endMin: 525, where: "TAVERNELLE" }]);
+  });
+
+  it("chi lascia la vettura la lascia prima della sosta, chi la prende dopo", () => {
+    const t = turno("A008", [corsa("a", 900, 960, "10m")]);
+    const prima = (t as any).riprese[0];
+    (t as any).type = "intero";
+    (t as any).riprese = [{ ...prima, endMin: 960, endTime: "16:00", transferBackMin: 0 },
+      { ...prima, startMin: 979, endMin: 1100, startTime: "", endTime: "", preTurnoMin: 0, transferMin: 0, trips: [corsa("b", 979, 1100, "10m")] }];
+    const v = String(prima.vehicleIds?.[0] ?? prima.trips[0].vehicleId);
+    (t as any).handovers = [
+      { role: "outgoing", atMin: 960, vehicleId: v, kind: "inline", otherDriver: "A006", description: `In Passetto lascia la vettura ${v} al turno A006` },
+      { role: "incoming", atMin: 979, takenMin: 979, vehicleId: v, kind: "inline", otherDriver: "A003", description: `In Passetto prende la vettura ${v} dal turno A003` },
+    ];
+    const h = driverShiftSheetsHtml(risultato([t]), {}, {}, { autoPrint: false });
+    const lascia = h.indexOf(`lascia la vettura ${v}`), sosta = h.indexOf("Sosta 19'"), prende = h.indexOf(`prende la vettura ${v}`);
+    expect(lascia).toBeGreaterThan(-1);
+    expect(lascia).toBeLessThan(sosta);
+    expect(sosta).toBeLessThan(prende);
   });
 
   it("una sosta lunga al capolinea fra due corse è riserva", () => {

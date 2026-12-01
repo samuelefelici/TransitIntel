@@ -1397,6 +1397,17 @@ details.tv table {{ margin-top: 6px; }}
 .foglio .stacco::before, .foglio .stacco::after {{ content: ""; flex: 1; border-top: 1px dashed var(--grid); }}
 .foglio .stacco.forte {{ color: #7a4b00; }}
 .foglio .stacco.forte::before, .foglio .stacco.forte::after {{ border-top: 2px solid {STATUS['warning']}; }}
+/* la sosta (pagata, breve): una riga blu, tratteggiata */
+.foglio .stacco.sosta {{ color: #0369a1; }}
+.foglio .stacco.sosta::before, .foglio .stacco.sosta::after {{ border-top: 2px dashed #38bdf8; }}
+/* l'interruzione (non è lavoro): una banda ambra, diversa dalla riserva verde */
+.foglio .interruzione {{ display: flex; align-items: center; gap: 10px; margin: 5px 0; padding: 7px 9px;
+          background: #fef3c7; border: 1px solid #d97706; border-left: 4px solid #b45309;
+          border-radius: 6px; color: #78350f; break-inside: avoid; }}
+.foglio .interruzione .big {{ font-size: 20px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }}
+.foglio .interruzione .centro {{ flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1px; }}
+.foglio .interruzione .centro b {{ font-size: 15px; letter-spacing: .14em; }}
+.foglio .interruzione .centro span {{ font-size: 11px; font-weight: 600; }}
 .foglio .richiamo {{ display: inline-block; min-width: 17px; height: 17px; line-height: 17px;
           text-align: center; background: {STATUS['critical']}; color: #fff; border-radius: 4px;
           font-size: 10px; font-weight: 800; }}

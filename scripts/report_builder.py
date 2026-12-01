@@ -2553,6 +2553,26 @@ def _confini_foglio(pc: dict) -> tuple[int, int]:
     return s, e
 
 
+def _attese_fra(prima: dict, dopo: dict, vuoti: list) -> list:
+    """I tratti fermi fra due corse dello stesso pezzo: dall'arrivo dell'una
+    alla partenza dell'altra, tolti i fuorilinea guidati in mezzo. Ogni tratto
+    sta dove si è fermi: prima del fuorilinea al capolinea d'arrivo della
+    corsa, dopo dove porta il fuorilinea. (da, a, dove) in ordine."""
+    da, fine = int(prima.get("arrivalMin") or 0), int(dopo.get("departureMin") or 0)
+    dove = str(prima.get("lastStopName") or "")
+    out = []
+    for d in sorted(vuoti, key=lambda x: int(x.get("departureMin") or 0)):
+        dep, arr = int(d.get("departureMin") or 0), int(d.get("arrivalMin") or 0)
+        if arr <= da or dep >= fine:
+            continue
+        if dep > da:
+            out.append((da, dep, dove))
+        da, dove = max(da, arr), str(d.get("toStop") or dove)
+    if fine > da:
+        out.append((da, fine, dove))
+    return out
+
+
 def _cambi_del_pezzo(pc: dict, tutti: list, usati: set) -> list:
     """I cambi di vettura che toccano questo pezzo: chi lo prende all'inizio,
     chi lo lascia alla fine, i passaggi a metà. Uno stesso cambio non può
@@ -2641,21 +2661,22 @@ def righe_del_foglio(turno: dict, deposito: str, note: list,
             if testo[:6].count(":") == 1 and "·" in testo[:10]:
                 testo = testo.split("·", 1)[1].strip()
             dett = f" {h.get('detail')}" if h.get("detail") else ""
+            # chi lascia la vettura la lascia prima di fermarsi; chi la prende,
+            # prima di partire
             righe.append({"t": "cambio", "quando": quando, "testo": testo,
                           "rich": richiamo(f"{_hhmm(quando)} · {testo}{dett}"),
-                          "ord": quando, "p": 3 if "lascia" in testo.lower() else 0})
+                          "ord": quando, "p": 0 if "lascia" in testo.lower() else 0.5})
         corse = sorted((pc.get("trips") or []), key=lambda t: int(t.get("departureMin") or 0))
         for k, t in enumerate(corse):
             if k > 0:
-                prima = corse[k - 1]
-                arr_prima = int(prima.get("arrivalMin") or 0)
-                buco = int(t.get("departureMin") or 0) - arr_prima
-                # dentro un pezzo la sosta è sempre pagata: oltre la soglia è riserva
-                if buco > SOGLIA_RISERVA_MIN:
-                    righe.append({"t": "riserva", "da": arr_prima, "a": int(t.get("departureMin") or 0),
-                                  "ord": arr_prima, "p": 1, "dove": str(prima.get("lastStopName") or "")})
-                elif buco >= sosta_min:
-                    righe.append({"t": "sosta", "min": buco, "ord": arr_prima, "p": 1})
+                # dentro un pezzo la sosta è sempre pagata: oltre la soglia è
+                # riserva. Un fuorilinea in mezzo divide l'attesa: si sta fermi
+                # prima al capolinea d'arrivo, poi a quello dove porta.
+                for da, a, dove in _attese_fra(corse[k - 1], t, vuoti):
+                    if a - da > SOGLIA_RISERVA_MIN:
+                        righe.append({"t": "riserva", "da": da, "a": a, "ord": da, "p": 1, "dove": dove})
+                    elif a - da >= sosta_min:
+                        righe.append({"t": "sosta", "min": a - da, "da": da, "a": a, "ord": da, "p": 1})
             righe.append({"t": "corsa", "corsa": t, "ord": int(t.get("departureMin") or 0), "p": 2})
         if tb > 0:
             righe.append({"t": "riga", "lbl": "Rientro", "da": e, "a": e + tb,
@@ -2712,11 +2733,20 @@ def _riga_foglio(r: dict, passaggi_per_corsa: dict, colori: dict | None = None) 
                 f'<div class="centro"><b>RISERVA</b><span>{_durata_riserva(r["a"] - r["da"])}{dove}</span></div>'
                 f'<div class="big">{_hhmm(r["a"])}</div></div>')
     if r["t"] == "sosta":
-        return f'<div class="stacco"><span>SOSTA {r["min"]}′</span></div>'
+        quando = f' · {_hhmm(r["da"])} – {_hhmm(r["a"])}' if r.get("da") is not None and r.get("a") is not None else ""
+        return f'<div class="stacco sosta"><span>SOSTA {r["min"]}′{quando}</span></div>'
     if r["t"] == "interruzione":
         nome = str(r.get("nome") or "interruzione")
-        return (f'<div class="stacco{" forte" if nome == "interruzione" else ""}"><span>{nome.upper()} {_hhmm(r["da"])} – '
-                f'{_hhmm(r["a"])} ({r["a"] - r["da"]}′)</span></div>')
+        if nome != "interruzione":
+            # fra due riprese di un intero: una sosta pagata, come al capolinea
+            return (f'<div class="stacco sosta"><span>SOSTA {r["a"] - r["da"]}′ · {_hhmm(r["da"])} – '
+                    f'{_hhmm(r["a"])}</span></div>')
+        # l'interruzione dei semiunici e degli spezzati: tempo fermo in deposito,
+        # non è lavoro. Una banda ambra, che non si confonde con la riserva verde
+        return ('<div class="interruzione">'
+                f'<div class="big">{_hhmm(r["da"])}</div>'
+                f'<div class="centro"><b>INTERRUZIONE</b><span>{_durata_riserva(r["a"] - r["da"])} · non è lavoro</span></div>'
+                f'<div class="big">{_hhmm(r["a"])}</div></div>')
     if r["t"] == "cambio":
         rich = f'<span class="richiamo">{esc(r["rich"])}</span>' if r.get("rich") else ""
         return ('<div class="riga cambio"><span class="lbl">Cambio</span>'
