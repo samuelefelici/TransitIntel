@@ -112,7 +112,7 @@ const dayTypeFromDate = (iso: string) => {
 type SheetRow =
   | { kind: "trip"; trip: RipresaTrip; marker?: string }
   | { kind: "line"; label: string; startMin: number; from: string; to?: string; minutes: number; endMin: number }
-  | { kind: "sosta"; minutes: number; startMin: number }
+  | { kind: "sosta"; minutes: number; startMin: number; endMin: number }
   /** lo stacco fra due riprese: «Interruzione» nei semiunici/spezzati, «Sosta» negli interi */
   | { kind: "interruzione"; startMin: number; endMin: number; etichetta: string }
   /** una sosta pagata oltre SOGLIA_RISERVA_MIN: banda verde come una corsa */
@@ -154,6 +154,27 @@ function pickHandovers(rip: Ripresa, all: HandoverInfo[], used: Set<HandoverInfo
     const inside = h.atMin >= start && h.atMin <= end;
     if (sameBus && (atStart || atEnd || inside)) { out.push(h); used.add(h); }
   }
+  return out;
+}
+
+/**
+ * I tratti fermi fra due corse della stessa ripresa: dall'arrivo dell'una alla
+ * partenza dell'altra, tolti i fuorilinea guidati in mezzo. Ogni tratto sta
+ * dove si è fermi: prima del fuorilinea al capolinea d'arrivo della corsa, dopo
+ * dove porta il fuorilinea. Come _attese_fra di scripts/report_builder.py.
+ */
+export function attese(prima: RipresaTrip, dopo: RipresaTrip, vuoti: { departureMin: number; arrivalMin: number; toStop?: string }[]):
+  { startMin: number; endMin: number; where: string }[] {
+  let da = prima.arrivalMin, where = prima.lastStopName || "";
+  const fine = dopo.departureMin;
+  const out: { startMin: number; endMin: number; where: string }[] = [];
+  for (const d of [...vuoti].sort((a, b) => a.departureMin - b.departureMin)) {
+    if (d.arrivalMin <= da || d.departureMin >= fine) continue;
+    if (d.departureMin > da) out.push({ startMin: da, endMin: d.departureMin, where });
+    da = Math.max(da, d.arrivalMin);
+    where = d.toStop || where;
+  }
+  if (fine > da) out.push({ startMin: da, endMin: fine, where });
   return out;
 }
 
@@ -213,12 +234,14 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
     }
     trips.forEach((t, i) => {
       if (i > 0) {
-        const prima = trips[i - 1];
-        const gap = t.departureMin - prima.arrivalMin;
-        // dentro una ripresa la sosta è sempre pagata: oltre la soglia è riserva
-        if (gap > SOGLIA_RISERVA_MIN) {
-          rows.push({ kind: "riserva", startMin: prima.arrivalMin, endMin: t.departureMin, where: prima.lastStopName || "" });
-        } else if (gap >= sostaMin) rows.push({ kind: "sosta", minutes: gap, startMin: prima.arrivalMin });
+        // dentro una ripresa la sosta è sempre pagata: oltre la soglia è
+        // riserva. Un fuorilinea in mezzo divide l'attesa: si sta fermi prima
+        // al capolinea d'arrivo, poi a quello dove porta.
+        for (const a of attese(trips[i - 1], t, dh)) {
+          const gap = a.endMin - a.startMin;
+          if (gap > SOGLIA_RISERVA_MIN) rows.push({ kind: "riserva", startMin: a.startMin, endMin: a.endMin, where: a.where });
+          else if (gap >= sostaMin) rows.push({ kind: "sosta", minutes: gap, startMin: a.startMin, endMin: a.endMin });
+        }
       }
       rows.push({ kind: "trip", trip: t });
     });
@@ -231,7 +254,8 @@ function buildRows(shift: DriverShiftData, depot: string, sostaMin: number, note
     switch (r.kind) {
       case "trip": return [r.trip.departureMin, 2];
       case "sosta": return [r.startMin, 1];
-      case "cambio": return [r.startMin, /\blascia\b/i.test(r.text) ? 3 : 0];
+      // chi lascia la vettura la lascia prima di fermarsi; chi la prende, prima di partire
+      case "cambio": return [r.startMin, /\blascia\b/i.test(r.text) ? 0 : 0.5];
       case "interruzione": return [r.startMin, 1];
       case "riserva": return [r.startMin, 1];
       default: return [r.startMin, 1];
@@ -372,6 +396,22 @@ function rigaServizio(label: string, startMin: number, from: string, to: string 
 /** «44'», o «1h04» da un'ora in su. */
 const durataRiserva = (m: number) => (m < 60 ? `${m}'` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`);
 
+/** L'interruzione dei semiunici e degli spezzati: tempo fermo in deposito, non
+ *  è lavoro. Una banda ambra, che non si confonde con la riserva verde. */
+function interruzioneHtml(r: { startMin: number; endMin: number }): string {
+  const min = Math.max(0, r.endMin - r.startMin);
+  return `
+<div class="card interruzione">
+  <div class="ora">${hhmm(r.startMin)}</div>
+  <div class="r-centro"><span class="r-nome">Interruzione</span><span class="r-dett">${esc(durataRiserva(min))} · non è lavoro</span></div>
+  <div class="ora">${hhmm(r.endMin)}</div>
+</div>`;
+}
+
+/** La sosta (pagata, breve): una riga blu tratteggiata, coi minuti e gli orari. */
+const sostaHtml = (min: number, startMin: number, endMin: number) =>
+  `<div class="pausa sosta"><span>Sosta ${min}' · ${hhmm(startMin)} – ${hhmm(endMin)}</span></div>`;
+
 /** La riserva: una banda verde come una corsa, inizio a sinistra e fine a destra. */
 function riservaHtml(r: { startMin: number; endMin: number; where?: string }): string {
   const min = Math.max(0, r.endMin - r.startMin);
@@ -392,9 +432,10 @@ function rowHtml(r: SheetRow, ripDi: Map<string, Ripresa>, stopsByTrip: Record<s
     case "line":
       return rigaServizio(r.label, r.startMin, r.from, r.to, r.minutes, r.endMin);
     case "sosta":
-      return `<div class="pausa"><span>Sosta ${r.minutes}'</span></div>`;
+      return sostaHtml(r.minutes, r.startMin, r.endMin);
     case "interruzione":
-      return `<div class="interruzione"><span>${r.etichetta} ${hhmm(r.startMin)} – ${hhmm(r.endMin)}</span></div>`;
+      // fra due riprese di un intero è una sosta pagata, come al capolinea
+      return r.etichetta === "Interruzione" ? interruzioneHtml(r) : sostaHtml(r.endMin - r.startMin, r.startMin, r.endMin);
     case "riserva":
       return riservaHtml(r);
     case "cambio":
@@ -563,6 +604,13 @@ const CSS = `
   .interruzione::before, .interruzione::after { content: ''; flex: 1; height: 2px;
     background: repeating-linear-gradient(90deg, #FCD34D 0 7px, transparent 7px 14px); }
   .interruzione span { font-size: 9pt; font-weight: 800; text-transform: uppercase; letter-spacing: 1.4px; }
+  /* la sosta (pagata, breve): una riga blu tratteggiata */
+  .pausa.sosta { color: #0369A1; }
+  .pausa.sosta::before, .pausa.sosta::after { height: 0; background: none; border-top: 2px dashed #38BDF8; }
+  /* l'interruzione (non è lavoro): una banda ambra, diversa dalla riserva verde */
+  .card.interruzione { display: flex; align-items: center; gap: 11px; background: #FEF3C7; border-color: #D97706;
+    border-left-color: #B45309; color: #78350F; }
+  .interruzione .ora { font-size: 20pt; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
   /* la riserva: una banda verde alta come una corsa */
   .card.riserva { display: flex; align-items: center; gap: 11px; background: #DCFCE7; border-color: #16A34A;
     border-left-color: #15803D; color: #14532D; }
@@ -586,7 +634,7 @@ const CSS = `
   .d-media .capo .luogo { font-size: 10.5pt; }
   .d-media .percorso { gap: 2px 9px; }
   .d-media .tappa { font-size: 8pt; }
-  .d-media .riserva .ora { font-size: 18pt; }
+  .d-media .riserva .ora, .d-media .interruzione .ora { font-size: 18pt; }
   .d-media .k-codice { font-size: 34pt; }
   .d-media .k-testata { padding-bottom: 9px; }
   .d-media .servizio { padding: 2px 11px 2px 16px; font-size: 9pt; }
@@ -597,7 +645,7 @@ const CSS = `
   .d-compatta .capo .luogo { font-size: 10pt; margin-top: 1px; }
   .d-compatta .percorso { gap: 1px 8px; }
   .d-compatta .tappa { font-size: 7.5pt; }
-  .d-compatta .riserva .ora { font-size: 16pt; }
+  .d-compatta .riserva .ora, .d-compatta .interruzione .ora { font-size: 16pt; }
   .d-compatta .r-nome { font-size: 12pt; }
   .d-compatta .k-codice { font-size: 30pt; }
   .d-compatta .k-sotto { margin-top: 4px; }

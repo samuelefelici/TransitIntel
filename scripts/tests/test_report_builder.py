@@ -2,6 +2,7 @@
 builder regge dossier vuoti, parziali e completi producendo tutte le sezioni."""
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -901,8 +902,9 @@ def test_la_sosta_e_l_interruzione_si_vedono_a_colpo_d_occhio():
     # U2 è uno spezzato: fra i due pezzi c'è un'interruzione vera
     spezzato = d["final"]["crew"]["driverShifts"][1]
     foglio = rb.foglio_turno_guida(spezzato, d["meta"], {})
-    assert "INTERRUZIONE" in foglio and 'class="stacco forte"' in foglio
-    assert "10:10 – 13:20" in foglio, "l'interruzione va con gli orari, non solo con i minuti"
+    assert "INTERRUZIONE" in foglio and 'class="interruzione"' in foglio
+    assert re.search(r'class="big">10:10<.*INTERRUZIONE.*class="big">13:20<', foglio), \
+        "l'interruzione va con gli orari, non solo con i minuti"
     # dieci minuti al capolinea non sono una sosta da segnalare, venticinque sì
     stretto = _duty("U8", "intero", [_piece("V1", 440, 610, [("1/4", 440, 520), ("1/4", 530, 610)])], 180, 170)
     assert not any(r["t"] == "sosta" for r in rb.righe_del_foglio(stretto, "Ancona", []))
@@ -1471,7 +1473,7 @@ def test_lo_stacco_fra_le_riprese_si_chiama_per_tipo_di_turno():
 
     for tipo, stacco, atteso in (("intero", 25, "SOSTA"), ("intero", 64, "RISERVA"), ("semiunico", 90, "INTERRUZIONE")):
         html = rb.foglio_turno_guida(turno(tipo, stacco), {}, {})
-        assert (f"{atteso} " in html) or (atteso == "RISERVA" and "<b>RISERVA</b>" in html), (tipo, stacco)
+        assert (f"{atteso} " in html) or (atteso in ("RISERVA", "INTERRUZIONE") and f"<b>{atteso}</b>" in html), (tipo, stacco)
         assert f'<span class="k">{atteso.capitalize()}</span>' in html
         if atteso != "INTERRUZIONE":
             assert "INTERRUZIONE" not in html and ">Interruzione<" not in html
@@ -1606,3 +1608,63 @@ def test_l_interruzione_va_dal_rientro_alla_pre_ripresa():
     assert [(s["start"], s["end"]) for s in semi] == [(620, 700)]
     assert "interruzione 10:20→11:40 (80′)" in semi[0]["text"]
     assert [(s["start"], s["end"]) for s in bande("intero")] == [(610, 715)]
+
+
+
+def test_un_fuorilinea_fra_due_corse_divide_l_attesa():
+    """07:45→08:13 a Passetto, fuorilinea 08:16→08:25 verso Tavernelle, corsa
+    alle 08:45: non è una riserva di 32′ a Passetto, è una sosta di 20′ a
+    Tavernelle dopo il fuorilinea (e 3′ a Passetto che non si scrivono)."""
+    pc = _piece("V1", 465, 553, [("1/4", 465, 493), ("1/4", 525, 553)])
+    pc["trips"][0].update(firstStopName="TAVERNELLE", lastStopName="PASSETTO")
+    pc["trips"][1].update(firstStopName="TAVERNELLE", lastStopName="PASSETTO")
+    pc["deadheads"] = [{"kind": "reposition", "fromStop": "PASSETTO", "toStop": "TAVERNELLE",
+                        "departureMin": 496, "arrivalMin": 505, "minutes": 9, "label": "Fuorilinea"}]
+    turno = _duty("U3", "intero", [pc], 88, 88)
+    righe = rb.righe_del_foglio(turno, "Ancona", [])
+    assert not any(r["t"] == "riserva" for r in righe)
+    soste = [r for r in righe if r["t"] == "sosta"]
+    assert [(r["da"], r["a"]) for r in soste] == [(505, 525)]
+    ordine = [r["t"] if r["t"] != "riga" else r["lbl"] for r in righe]
+    assert ordine == ["corsa", "Fuorilinea", "sosta", "corsa"], ordine
+    assert "SOSTA 20′ · 08:25 – 08:45" in rb.foglio_turno_guida(turno, {}, {})
+    # un'attesa lunga dopo il fuorilinea è una riserva, al capolinea giusto
+    pc["trips"][1].update(departureMin=560, arrivalMin=588)
+    r = [x for x in rb.righe_del_foglio(_duty("U3", "intero", [pc], 123, 123), "Ancona", []) if x["t"] == "riserva"]
+    assert [(x["da"], x["a"], x["dove"]) for x in r] == [(505, 560, "TAVERNELLE")]
+
+
+def test_chi_lascia_la_vettura_la_lascia_prima_della_sosta():
+    """Fra due riprese di un intero: prima «lascia la vettura» (nota A), poi la
+    sosta, poi «prende la vettura» (nota B)."""
+    a = _piece("U014", 700, 793, [("1/4", 700, 793)])
+    b = _piece("U015", 812, 851, [("1/4", 820, 851)])
+    b["serviceStartMin"] = 812          # la vettura è lì dalle 13:32: il pezzo comincia lì
+    turno = _duty("A008", "intero", [a, b], 151, 151, 19)
+    turno["handovers"] = [
+        {"role": "outgoing", "atMin": 793, "vehicleId": "U014", "kind": "inline", "otherDriver": "A006",
+         "description": "In Passetto lascia la vettura U014 al turno A006"},
+        {"role": "incoming", "atMin": 812, "takenMin": 812, "vehicleId": "U015", "kind": "inline", "otherDriver": "A003",
+         "description": "In Passetto prende la vettura U015 dal turno A003"}]
+    note: list = []
+    righe = rb.righe_del_foglio(turno, "Ancona", note)
+    ordine = [(r["t"], r.get("rich")) for r in righe if r["t"] in ("cambio", "interruzione", "sosta")]
+    assert ordine == [("cambio", "A"), ("interruzione", None), ("cambio", "B")], ordine
+    html = rb.foglio_turno_guida(turno, {}, {})
+    assert html.index("lascia la vettura U014") < html.index("SOSTA 19′") < html.index("prende la vettura U015")
+
+
+def test_sosta_interruzione_e_riserva_hanno_tre_colori():
+    """Si devono distinguere al volo: sosta (riga blu), interruzione (banda
+    ambra, non è lavoro), riserva (banda verde)."""
+    d = _dossier()
+    css = rc.CSS
+    assert ".foglio .stacco.sosta" in css and "#38bdf8" in css
+    assert ".foglio .interruzione" in css and "#fef3c7" in css
+    assert ".foglio .riserva" in css and "#dcfce7" in css
+    spezzato = rb.foglio_turno_guida(d["final"]["crew"]["driverShifts"][1], d["meta"], {})
+    assert 'class="interruzione"' in spezzato and "non è lavoro" in spezzato
+    a = _piece("V1", 440, 520, [("1/4", 440, 520)])
+    b = _piece("V1", 540, 600, [("1/4", 540, 600)])
+    intero = rb.foglio_turno_guida(_duty("U5", "intero", [a, b], 160, 160, 20), d["meta"], {})
+    assert 'class="stacco sosta"' in intero and 'class="interruzione"' not in intero
