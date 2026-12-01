@@ -199,6 +199,8 @@ describe("la classifica: un medagliere", () => {
     expect(html).toContain("🥇");
     expect(html).toContain("vecchio &lt;festivo&gt;");
     expect(html).not.toContain("vecchio <festivo>");
-    expect(html).toContain("break-before: page");
+    // ogni sezione su una pagina, colonne uguali in tutte le tabelle
+    expect((html.match(/<section class="blocco">/g) ?? []).length).toBeGreaterThan(5);
+    expect(html).toContain("table-layout: fixed");
   });
 });
