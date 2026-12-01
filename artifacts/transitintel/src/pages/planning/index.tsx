@@ -6,8 +6,10 @@
  * soluzioni dello stesso progetto (la domenica attuale contro le soluzioni 1,
  * 3 e 5). Per ogni indicatore la coppa va accanto al piano migliore e la
  * colonna «Vince» dice chi è; sotto ogni valore c'è la differenza dal primo
- * piano, che fa da riferimento. «Esporta PDF» apre lo stesso confronto in una
- * finestra da stampare (confronto-pdf.ts).
+ * piano, che fa da riferimento. Sopra le tabelle la CLASSIFICA, un medagliere
+ * (classificaDelConfronto in confronto-righe.ts). «Stampa / PDF» apre lo stesso
+ * confronto, classifica in prima pagina, in una finestra da stampare
+ * (confronto-pdf.ts).
  *
  *   • Pianificazione: rete, copertura, intermodalità, traffico (del progetto)
  *   • Turni: vetture, km, costi a tariffe uniche, turni guida per tipo, cambi,
@@ -20,14 +22,15 @@
 import { useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
-  GitCompareArrows, Loader2, AlertTriangle, Trophy, Plus, X, FileDown,
+  GitCompareArrows, Loader2, AlertTriangle, Trophy, Plus, X, FileDown, Medal,
   Bus, Users, Map as MapIcon, Activity, ArrowRightLeft, Route, Gauge, Clock, Wallet, Scale, HeartPulse,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { stampaInFinestra } from "@/lib/stampa-documento";
 import {
   LETTERE, chiVince, migliore, scelteDelProgetto, sezioniDelConfronto, verdettoDelConfronto, avvisiDelConfronto, NOTA_COSTI,
-  type Piano, type Riga, type ScenarioDelProgetto, type Sezione as SezioneDati,
+  classificaDelConfronto, regolaDellaClassifica, eur2, nf, nf1,
+  type Classifica, type Piano, type Riga, type ScenarioDelProgetto, type Sezione as SezioneDati,
 } from "./confronto-righe";
 import { confrontoHtml } from "./confronto-pdf";
 
@@ -108,6 +111,74 @@ function Sezione({ sezione, piani }: { sezione: SezioneDati; piani: Piano[] }) {
   );
 }
 
+/* ─── Classifica ─── */
+const COLORE_POSTO = ["bg-amber-400 text-amber-950", "bg-slate-300 text-slate-900", "bg-orange-300 text-orange-950"];
+
+function Medaglie({ ori, argenti, bronzi }: { ori: number; argenti: number; bronzi: number }) {
+  const una = (n: number, colore: string, nome: string) => (
+    <span className="inline-flex items-center gap-1 tabular-nums" title={`${n} ${nome}`}>
+      <Medal className={`w-4 h-4 ${colore}`} aria-hidden /> <span className="font-semibold">{n}</span>
+      <span className="sr-only">{nome}</span>
+    </span>
+  );
+  return (
+    <span className="inline-flex items-center gap-3">
+      {una(ori, "text-amber-500", "ori")}{una(argenti, "text-slate-400", "argenti")}{una(bronzi, "text-orange-600", "bronzi")}
+    </span>
+  );
+}
+
+function ClassificaDelConfronto({ classifica, piani }: { classifica: Classifica; piani: Piano[] }) {
+  const dato = (etichetta: string, valore: string) => (
+    <div className="min-w-[88px]">
+      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{etichetta}</div>
+      <div className="font-mono tabular-nums text-sm">{valore}</div>
+    </div>
+  );
+  const o = (x: number | null | undefined, f: (v: number) => string) => (x == null ? "–" : f(x));
+  return (
+    <section aria-labelledby="titolo-classifica" className="rounded-xl border border-border bg-card overflow-hidden">
+      <div className="flex items-center gap-2 px-4 py-2.5 bg-muted/40 border-b border-border">
+        <Trophy className="w-4 h-4 text-amber-500" />
+        <h2 id="titolo-classifica" className="text-sm font-semibold">Classifica</h2>
+        <span className="ml-auto text-[11px] text-muted-foreground">medagliere su {classifica.righeContate} indicatori</span>
+      </div>
+      <ol className="divide-y divide-border/60">
+        {classifica.posti.map((p) => {
+          const piano = piani[p.piano]!;
+          const m = piano.metriche;
+          const primo = p.posizione === 1;
+          return (
+            <li key={piano.chiave} className={`flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 ${primo ? "bg-amber-500/5" : ""}`}>
+              <span className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center font-bold text-base ${COLORE_POSTO[p.posizione - 1] ?? "bg-muted text-muted-foreground"}`}
+                aria-label={`${p.posizione}° posto`}>
+                {p.posizione}°
+              </span>
+              <div className="min-w-0 flex-1 basis-56">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground">{LETTERE[p.piano]}</span>
+                  <span className="font-semibold truncate" title={piano.nome}>{piano.nome}</span>
+                </div>
+                <div className="text-[11px] text-muted-foreground truncate" title={`${piano.progetto.name} · ${piano.turniMacchina.name}`}>
+                  {piano.progetto.name} · {nf(m.corse)} corse · {nf(m.vetture)} vetture · {nf(m.persone ?? m.turni)} persone
+                </div>
+              </div>
+              <Medaglie ori={p.ori} argenti={p.argenti} bronzi={p.bronzi} />
+              <div className="flex flex-wrap gap-4">
+                {dato("Costo per km", o(m.costoPerKm, eur2))}
+                {dato("Margine per km", o(m.marginePerKm, eur2))}
+                {dato("Km per persona", o(m.kmPerPersona, nf1))}
+                {dato("Carico medio", o(m.caricoMedio, nf1))}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="px-4 py-2.5 text-[11px] text-muted-foreground border-t border-border bg-muted/20">{regolaDellaClassifica(classifica)}</p>
+    </section>
+  );
+}
+
 export default function ConfrontoScenariPage() {
   const [slot, setSlot] = useState<Slot[]>([{ ps: "", scelta: "" }, { ps: "", scelta: "" }]);
 
@@ -137,11 +208,12 @@ export default function ConfrontoScenariPage() {
 
   const gruppi = useMemo(() => (piani ? sezioniDelConfronto(piani) : []), [piani]);
   const verdetto = useMemo(() => (piani ? verdettoDelConfronto(gruppi, piani.length) : null), [piani, gruppi]);
+  const classifica = useMemo(() => (piani ? classificaDelConfronto(gruppi, piani) : null), [piani, gruppi]);
   const avvisi = useMemo(() => (piani ? avvisiDelConfronto(piani) : []), [piani]);
   const [avvisoStampa, setAvvisoStampa] = useState<string | null>(null);
   const esportaPdf = () => {
-    if (!piani || !verdetto) return;
-    const ok = stampaInFinestra(confrontoHtml(piani, gruppi, verdetto), "Confronto Scenari");
+    if (!piani || !verdetto || !classifica) return;
+    const ok = stampaInFinestra(confrontoHtml(piani, gruppi, verdetto, { classifica }), "Confronto Scenari");
     setAvvisoStampa(ok ? null : "Il browser ha bloccato la finestra di stampa: consenti le finestre a comparsa per Cerbero.");
   };
 
@@ -228,28 +300,35 @@ export default function ConfrontoScenariPage() {
         </div>
       )}
 
-      {piani && verdetto && (
+      {piani && verdetto && classifica && (
         <>
           <div className={`grid grid-cols-1 gap-3 ${piani.length > 2 ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-2"}`}>
-            {piani.map((p, i) => (
-              <div key={p.chiave} className={`rounded-lg p-3 border ${verdetto.vincitore === i ? "border-emerald-500/60 bg-emerald-500/5" : "border-border bg-background"}`}>
-                <div className="flex items-center gap-2">
-                  <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${verdetto.vincitore === i ? "bg-emerald-500 text-white" : "bg-muted text-muted-foreground"}`}>{LETTERE[i]}</span>
-                  <span className="font-semibold text-sm truncate" title={p.nome}>{p.nome}</span>
-                  {verdetto.vincitore === i && <Trophy className="w-4 h-4 text-emerald-500 ml-auto shrink-0" />}
+            {piani.map((p, i) => {
+              const posto = classifica.posti.find((x) => x.piano === i);
+              const vince = classifica.vincitore === i;
+              return (
+                <div key={p.chiave} className={`rounded-lg p-3 border ${vince ? "border-emerald-500/60 bg-emerald-500/5" : "border-border bg-background"}`}>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${vince ? "bg-emerald-500 text-white" : "bg-muted text-muted-foreground"}`}>{LETTERE[i]}</span>
+                    <span className="font-semibold text-sm truncate" title={p.nome}>{p.nome}</span>
+                    {vince && <Trophy className="w-4 h-4 text-emerald-500 ml-auto shrink-0" />}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground mt-1 truncate" title={`${p.progetto.name} · ${p.turniMacchina.name}`}>
+                    {p.progetto.name} · {p.turniMacchina.name}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {posto ? `${posto.posizione}° in classifica · ` : ""}{verdetto.tot[i]} righe vinte
+                  </div>
                 </div>
-                <div className="text-[11px] text-muted-foreground mt-1 truncate" title={`${p.progetto.name} · ${p.turniMacchina.name}`}>
-                  {p.progetto.name} · {p.turniMacchina.name}
-                </div>
-                <div className="text-[11px] text-muted-foreground">{verdetto.tot[i]} indicatori a favore</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
+          <ClassificaDelConfronto classifica={classifica} piani={piani} />
           <div className="flex items-center gap-2 flex-wrap">
             <button type="button" onClick={esportaPdf}
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-border text-xs hover:bg-muted/40"
               title="Apre il confronto in una finestra: dalla stampa scegli «Salva come PDF»">
-              <FileDown className="w-3.5 h-3.5" /> Esporta PDF
+              <FileDown className="w-3.5 h-3.5" /> Stampa / PDF
             </button>
             {avvisoStampa && <span className="text-[11px] text-amber-600 dark:text-amber-400">{avvisoStampa}</span>}
           </div>

@@ -68,6 +68,10 @@ export interface Riga {
   /** up = più alto meglio, down = più basso meglio, neutral = informativo */
   dir: Dir;
   hint?: string;
+  /** un totale del giorno che cresce col servizio fatto (vetture, turni, costi):
+   *  fra piani che coprono corse diverse lo vince chi ne fa meno, quindi in
+   *  classifica non dà medaglie (classificaDelConfronto) */
+  volume?: boolean;
 }
 export interface Sezione { chiave: string; titolo: string; righe: Riga[] }
 export interface Gruppo { chiave: "turni" | "pianificazione"; titolo: string; sezioni: Sezione[] }
@@ -132,45 +136,45 @@ export function sezioniDelConfronto(piani: Piano[]): Gruppo[] {
       sezioni: [
         { chiave: "macchina", titolo: "Turni macchina", righe: [
           { label: "Corse coperte", valori: t((m) => m.corse), fmt: nf, dir: "neutral" },
-          { label: "Vetture", valori: t((m) => m.vetture), fmt: nf, dir: "down", hint: "meno mezzi = più efficiente" },
+          { label: "Vetture", volume: true, valori: t((m) => m.vetture), fmt: nf, dir: "down", hint: "meno mezzi = più efficiente" },
           { label: "Ore di servizio", valori: t((m) => m.oreServizio), fmt: nf1, dir: "neutral" },
           { label: "Km in linea", valori: t((m) => m.kmLinea || null), fmt: nf1, dir: "neutral", hint: "dai percorsi delle corse" },
-          { label: "Km a vuoto", valori: t((m) => m.kmVuoto), fmt: nf1, dir: vuotiPagati ? "neutral" : "down",
+          { label: "Km a vuoto", valori: t((m) => m.kmVuoto), fmt: nf1, dir: vuotiPagati ? "neutral" : "down", volume: true,
             hint: vuotiPagati ? "la rete li paga: sono anche incasso, guarda il margine" : "non pagati: meno è meglio" },
           ...(vuotiPagati ? [{ label: "di cui pagati", valori: t((m) => m.kmVuotoPagati), fmt: nf1, dir: "neutral" as Dir,
             hint: "col corrispettivo della rete (impostazione dell'azienda)" }] : []),
-          { label: "Costo vetture", valori: t((m) => m.costoVetture), fmt: eur, dir: "down",
+          { label: "Costo vetture", volume: true, valori: t((m) => m.costoVetture), fmt: eur, dir: "down",
             hint: "fisso del mezzo + km in linea e a vuoto + rientri, stesse tariffe per tutti" },
         ] },
         { chiave: "guida", titolo: "Turni guida", righe: [
-          { label: "Turni guida", valori: t((m) => m.turni), fmt: nf, dir: "down" },
+          { label: "Turni guida", volume: true, valori: t((m) => m.turni), fmt: nf, dir: "down" },
           { label: "di cui interi", valori: t((m) => m.interi), fmt: nf, dir: "neutral" },
-          { label: "di cui semiunici", valori: t((m) => m.semiunici), fmt: nf, dir: "down" },
-          { label: "di cui spezzati", valori: t((m) => m.spezzati), fmt: nf, dir: "down" },
-          { label: "Supplementi", valori: t((m) => m.supplementi), fmt: nf, dir: "down" },
+          { label: "di cui semiunici", volume: true, valori: t((m) => m.semiunici), fmt: nf, dir: "down" },
+          { label: "di cui spezzati", volume: true, valori: t((m) => m.spezzati), fmt: nf, dir: "down" },
+          { label: "Supplementi", volume: true, valori: t((m) => m.supplementi), fmt: nf, dir: "down" },
           { label: "Ore di lavoro", valori: t((m) => m.oreLavoro), fmt: nf1, dir: "neutral" },
           { label: "Ore di nastro", valori: t((m) => m.oreNastro), fmt: nf1, dir: "neutral" },
-          { label: "Cambi in linea", valori: t((m) => m.cambi), fmt: nf, dir: "down", hint: "meno cambi = turni più stabili" },
-          { label: "Costo guida", valori: t((m) => m.costoGuida), fmt: eur, dir: "down",
+          { label: "Cambi in linea", volume: true, valori: t((m) => m.cambi), fmt: nf, dir: "down", hint: "meno cambi = turni più stabili" },
+          { label: "Costo guida", volume: true, valori: t((m) => m.costoGuida), fmt: eur, dir: "down",
             hint: "ore di lavoro × 27 €/h, +30% oltre 7h15, supplementi" },
         ] },
         { chiave: "carico", titolo: "Carico di lavoro dei turni guida", righe: [
           { label: "Indice di carico medio (0–100)", valori: t((m) => m.caricoMedio), fmt: nf1, dir: "down",
             hint: "lavoro, guida, guida senza scendere, pause e orari: la stessa regola della relazione" },
           { label: "Indice del turno più pesante", valori: t((m) => m.caricoMax), fmt: nf, dir: "down" },
-          { label: "Turni pesanti (indice ≥ 60)", valori: t((m) => m.turniPesanti), fmt: nf, dir: "down" },
+          { label: "Turni pesanti (indice ≥ 60)", volume: true, valori: t((m) => m.turniPesanti), fmt: nf, dir: "down" },
           { label: "Turni leggeri (indice < 40)", valori: t((m) => m.turniLeggeri), fmt: nf, dir: "neutral" },
           { label: "Lavoro passato alla guida", valori: t((m) => m.quotaGuida), fmt: pct, dir: "neutral",
             hint: "più è alto, meno soste fra le corse" },
           { label: "Guida senza scendere (max)", valori: t((m) => m.guidaSenzaScendereMax), fmt: durata, dir: "down",
             hint: "corse una dietro l'altra con soste sotto i 5′" },
-          { label: "Turni oltre 2h senza scendere", valori: t((m) => m.turniOltre2hSenzaScendere), fmt: nf, dir: "down" },
+          { label: "Turni oltre 2h senza scendere", volume: true, valori: t((m) => m.turniOltre2hSenzaScendere), fmt: nf, dir: "down" },
           { label: "Senza una pausa di 15′ (max)", valori: t((m) => m.senzaPausaMax), fmt: durata, dir: "down" },
         ] },
         { chiave: "costi", titolo: "Costi, incasso e margine", righe: [
-          { label: "Costo giornaliero", valori: t((m) => m.costoTotale), fmt: eur, dir: "down", hint: "vetture + guida, stesse tariffe per tutti" },
+          { label: "Costo giornaliero", volume: true, valori: t((m) => m.costoTotale), fmt: eur, dir: "down", hint: "vetture + guida, stesse tariffe per tutti" },
           { label: "Incasso giornaliero", valori: t((m) => m.incasso), fmt: eur, dir: "neutral", hint: "corrispettivo chilometrico" },
-          { label: "Margine giornaliero", valori: t((m) => m.margine), fmt: eur, dir: "up", hint: "incasso − costo" },
+          { label: "Margine giornaliero", volume: true, valori: t((m) => m.margine), fmt: eur, dir: "up", hint: "incasso − costo" },
           { label: "Copertura del costo", valori: t((m) => m.copertura), fmt: pct, dir: "up", hint: "incasso / costo" },
           { label: "Costo dichiarato dal calcolo", valori: t((m) => m.costoDichiarato), fmt: eur, dir: "neutral",
             hint: "con le penalità di forma dell'ottimizzatore: non confrontabile" },
@@ -217,6 +221,83 @@ export function verdettoDelConfronto(gruppi: Gruppo[], n: number) {
   const tot = new Array(n).fill(0).map((_, i) => gruppi.reduce((s, g) => s + (per[g.chiave]?.[i] ?? 0), 0));
   const max = Math.max(...tot);
   return { per, tot, vincitore: tot.filter((x) => x === max).length === 1 ? tot.indexOf(max) : null };
+}
+
+/* ─── Classifica ─── */
+export interface Posto {
+  /** indice del piano (0 = A) */
+  piano: number;
+  /** 1 = primo; a pari medaglie la stessa posizione */
+  posizione: number;
+  ori: number; argenti: number; bronzi: number;
+}
+export interface Classifica {
+  /** dal primo all'ultimo */
+  posti: Posto[];
+  /** gli indicatori che hanno dato medaglie */
+  righeContate: number;
+  /** i totali lasciati fuori perché i piani non coprono le stesse corse */
+  escluse: string[];
+  corseDiverse: boolean;
+  /** il primo, se è uno solo */
+  vincitore: number | null;
+}
+
+/** Le posizioni di una riga: 1 al migliore, i pari merito alla stessa (1, 1, 3), null a chi non ha il valore. */
+export function posizioniDellaRiga(r: Riga): (number | null)[] {
+  const v = r.valori.map((x) => (x == null || !isFinite(x) ? null : x));
+  if (r.dir === "neutral" || v.filter((x) => x != null).length < 2) return v.map(() => null);
+  const meglio = (a: number, b: number) => (r.dir === "up" ? a > b : a < b);
+  return v.map((x) => (x == null ? null : 1 + v.filter((y) => y != null && meglio(y, x)).length));
+}
+
+/**
+ * Il medagliere dei piani: per ogni indicatore con un verso, oro al migliore,
+ * argento al secondo, bronzo al terzo (i pari merito prendono la stessa
+ * medaglia); la classifica va per ori, poi argenti, poi bronzi, come un
+ * medagliere. Se i piani non coprono le stesse corse i totali del giorno
+ * (righe «volume»: vetture, turni, costi…) restano fuori, perché li vincerebbe
+ * chi fa meno servizio: contano i rapporti per km, per persona e per vettura,
+ * il carico dei turni e il servizio all'utenza.
+ */
+export function classificaDelConfronto(gruppi: Gruppo[], piani: Piano[]): Classifica {
+  const n = piani.length;
+  const corseDiverse = new Set(piani.map((p) => p.metriche.corse)).size > 1;
+  const medaglie = Array.from({ length: n }, () => ({ ori: 0, argenti: 0, bronzi: 0 }));
+  const escluse: string[] = [];
+  let righeContate = 0;
+  for (const r of gruppi.flatMap((g) => g.sezioni.flatMap((s) => s.righe))) {
+    if (r.dir === "neutral") continue;
+    if (corseDiverse && r.volume) { escluse.push(r.label); continue; }
+    const pos = posizioniDellaRiga(r);
+    if (pos.every((x) => x == null)) continue;
+    righeContate += 1;
+    pos.forEach((x, i) => {
+      if (x === 1) medaglie[i]!.ori += 1;
+      else if (x === 2) medaglie[i]!.argenti += 1;
+      else if (x === 3) medaglie[i]!.bronzi += 1;
+    });
+  }
+  const chiave = (m: { ori: number; argenti: number; bronzi: number }) => [m.ori, m.argenti, m.bronzi];
+  const prima = (a: number[], b: number[]) => a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]!;
+  const ordine = medaglie.map((m, i) => ({ piano: i, ...m }))
+    .sort((a, b) => prima(chiave(b), chiave(a)) || a.piano - b.piano);
+  const posti: Posto[] = ordine.map((x) => ({
+    ...x, posizione: 1 + ordine.filter((y) => prima(chiave(y), chiave(x)) > 0).length,
+  }));
+  const primi = posti.filter((p) => p.posizione === 1);
+  return { posti, righeContate, escluse, corseDiverse, vincitore: primi.length === 1 ? primi[0]!.piano : null };
+}
+
+/** Il testo della regola della classifica, per la pagina e per il PDF. */
+export function regolaDellaClassifica(c: Classifica): string {
+  const base = `Medagliere su ${c.righeContate} indicatori: oro al migliore di ogni riga, argento al secondo, bronzo al terzo; `
+    + "a pari valore la stessa medaglia. Si ordina per ori, poi argenti, poi bronzi.";
+  return c.corseDiverse && c.escluse.length
+    ? `${base} I piani non coprono le stesse corse: i totali del giorno (${c.escluse.join(", ").toLowerCase()}) non danno `
+      + "medaglie, perché li vincerebbe chi fa meno servizio; contano i rapporti per km, per persona e per vettura, il carico "
+      + "dei turni e il servizio all'utenza. Nelle tabelle la coppa di ogni riga resta, totali compresi."
+    : base;
 }
 
 /** Gli avvisi da leggere prima dei numeri. */
