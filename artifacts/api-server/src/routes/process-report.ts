@@ -27,6 +27,9 @@ import { crewConfigDelDss } from "../lib/config-turni-guida";
 import { lunghezzePercorsi } from "../lib/km-programmati";
 import { rileggiReti } from "../lib/reti-lettura";
 import { normalizzaColore } from "../lib/colore-linea";
+import { orarioPercorsoDelPiano } from "../lib/orario-percorso-db";
+import { tipoDelGiorno, tipoPerGiornoTipo } from "../lib/percorrenze-reali";
+import { getLatestFeedId } from "./gtfs-helpers";
 
 const router: IRouter = Router();
 const UUID_RE = /^[0-9a-f-]{36}$/i;
@@ -666,7 +669,25 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
   } catch (e: any) {
     (extra.logger ?? { info: () => {} }).info(`contesto del territorio non calcolato: ${e?.message ?? e}`);
   }
-  const lines = (psRoutes.length > 0 ? psRoutes : [...perRoute.keys()].map(k => ({ id: k, short_name: perRoute.get(k)!.name, attributes: {} })))
+  // L'ORARIO-PERCORSO di ogni linea (capitolo 2): la corsa tipica del piano,
+  // programmato contro i passaggi osservati nelle giornate dello stesso tipo
+  // (lo stesso calcolo della pagina Tempi di percorrenza). Un errore qui non
+  // costa la relazione: il capitolo esce senza i diagrammi e lo dice.
+  let orarioPercorso: any = null;
+  try {
+    if (psId && !extra.perConfronto) {
+      const corseDelPiano = shifts.flatMap((s: any) => (s?.trips ?? [])
+        .filter((t: any) => t?.type === "trip").map((t: any) => String(t?.tripId ?? "")));
+      const data = sc.date ? `${String(sc.date).slice(0, 4)}-${String(sc.date).slice(4, 6)}-${String(sc.date).slice(6, 8)}` : null;
+      const tipo = dayType ? tipoPerGiornoTipo(`${dayType.code ?? ""} ${dayType.name ?? ""}`)
+        : data && /^\d{4}-\d{2}-\d{2}$/.test(data) ? tipoDelGiorno(data) : "feriale";
+      orarioPercorso = await orarioPercorsoDelPiano(String(psId), corseDelPiano, tipo, { feedId: await getLatestFeedId() });
+    }
+  } catch (e: any) {
+    (extra.logger ?? { info: () => {} }).info(`orario-percorso non calcolato: ${e?.message ?? e}`);
+    orarioPercorso = { errore: `orario-percorso non calcolato: ${e?.message ?? e}` };
+  }
+  const lines =(psRoutes.length > 0 ? psRoutes : [...perRoute.keys()].map(k => ({ id: k, short_name: perRoute.get(k)!.name, attributes: {} })))
     .map((r: any) => {
       const pr = perRoute.get(r.id) ?? [...perRoute.values()].find(e => e.name === r.short_name);
       const rs = routeStats.find((x: any) => x.routeId === r.id || x.routeName === r.short_name);
@@ -872,7 +893,7 @@ export async function buildProcessDossier(scenarioId: string, dssIdReq: string |
     costs: { unit: [], notes: [] },
     incasso,
     // Le analisi che accompagnano il piano ma non nascono dai solver.
-    analisi: { coincidenze, territorio },
+    analisi: { coincidenze, territorio, orarioPercorso },
   };
 }
 

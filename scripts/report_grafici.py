@@ -275,6 +275,148 @@ def fasce_percorrenza(righe: Sequence[dict], titolo: str, sottotitolo: str = "",
     return rc.figure(titolo, "".join(out), subtitle=sottotitolo, table=tabella, note=nota)
 
 
+# ── Orario-percorso: la corsa tipica di ogni linea, orario contro realta' ──
+SOGLIA_SCARTO_S = 120
+
+
+def durata_mss(s: float | int | None, segno: bool = False) -> str:
+    """Secondi → «3′35″»; col segno «+3′35″» / «−0′40″» (meno tipografico)."""
+    if s is None:
+        return "–"
+    s = int(round(s))
+    a = abs(s)
+    testo = f"{a // 60}′{a % 60:02d}″"
+    if not segno:
+        return ("−" if s < 0 else "") + testo
+    return ("+" if s > 0 else "−" if s < 0 else "±") + testo
+
+
+def colore_scarto(scarto_s: float | None, stati: dict) -> str:
+    """Il colore dello scarto al capolinea, come il verdetto della pagina Tempi
+    di percorrenza: oltre 2′ in piu' l'orario e' stretto (critico), oltre 2′ in
+    meno e' largo (attenzione), dentro i 2′ regge (buono)."""
+    if scarto_s is None:
+        return stati["neutro"]
+    if scarto_s > SOGLIA_SCARTO_S:
+        return stati["critico"]
+    if scarto_s < -SOGLIA_SCARTO_S:
+        return stati["attenzione"]
+    return stati["buono"]
+
+
+def _accorcia(testo: str, n: int) -> str:
+    return testo if len(testo) <= n else testo[:n - 1].rstrip() + "…"
+
+
+def _pannello_orario(v: dict, stati: dict, larghezza: int, nome_fermata=lambda x: x) -> str:
+    """Un verso: le fermate in verticale nell'ordine del percorso, i minuti dalla
+    partenza in orizzontale; tratteggio l'orario, linea piena il reale, l'area
+    fra le due e' il tempo perso o guadagnato. Punto pieno: il tratto che arriva
+    li' ha passaggi osservati; vuoto: non ne ha e vale l'orario."""
+    punti = [p for p in (v.get("punti") or []) if isinstance(p, dict)]
+    if len(punti) < 2:
+        return ""
+    osservati = any(p.get("osservato") for p in punti)
+    n = len(punti)
+    riga = max(7.5, min(11.0, 420.0 / (n - 1)))
+    fs = min(7.5, riga - 0.5)
+    # il margine tiene il nome piu' lungo: 0,7 em a carattere copre Inter
+    # anche con molte maiuscole; oltre i 24 caratteri il nome si accorcia
+    nomi = [_accorcia(nome_fermata(str(p.get("fermata") or "")), 24) for p in punti]
+    left = min(round(larghezza * 0.46), max(70, round(max(len(x) for x in nomi) * fs * 0.7) + 8))
+    right, top, bottom = 8, 6, 18
+    pw = larghezza - left - right
+    altezza = round(top + (n - 1) * riga + bottom)
+    t_max = max(60, max(max(int(p.get("progS") or 0), int(p.get("realeS") or 0)) for p in punti))
+    X = lambda t: left + pw * t / t_max  # noqa: E731
+    Y = lambda i: top + i * riga  # noqa: E731
+    scarto = v.get("scartoS") if osservati else None
+    col = colore_scarto(scarto, stati)
+    titolo = f'linea {v.get("linea")} verso {nome_fermata(str(v.get("a") or ""))}'
+    out = [f'<svg class="chart" viewBox="0 0 {larghezza} {altezza}" width="{larghezza}" height="{altezza}" '
+           f'role="img" aria-label="Orario-percorso, {esc(titolo)}">']
+    passo = 300 if t_max <= 2700 else 600
+    for t in range(0, t_max + 1, passo):
+        x = X(t)
+        out.append(f'<line x1="{x:.1f}" y1="{top - 3}" x2="{x:.1f}" y2="{Y(n - 1) + 3:.1f}" stroke="{GRID}" stroke-width="1"/>'
+                   f'<text x="{x:.1f}" y="{altezza - 5}" font-size="7.5" fill="{MUTED}" text-anchor="middle" '
+                   f'font-family=\'{FONT}\'>{t // 60}′</text>')
+    for i, nome in enumerate(nomi):
+        capo = i in (0, n - 1)
+        peso = ' font-weight="700"' if capo else ""
+        out.append(f'<line x1="{left}" y1="{Y(i):.1f}" x2="{left + pw}" y2="{Y(i):.1f}" stroke="{GRID}" stroke-width="0.5"/>'
+                   f'<text x="{left - 4}" y="{Y(i) + fs * 0.36:.1f}" font-size="{fs:.1f}" fill="{INK if capo else INK2}" '
+                   f'text-anchor="end"{peso} font-family=\'{FONT}\'>{esc(nome)}</text>')
+    prog = [(X(int(p.get("progS") or 0)), Y(i)) for i, p in enumerate(punti)]
+    reale = [(X(int(p.get("realeS") or 0)), Y(i)) for i, p in enumerate(punti)]
+    if osservati:
+        area = " L".join(f"{x:.1f},{y:.1f}" for x, y in prog + reale[::-1])
+        out.append(f'<path d="M{area} Z" fill="{col}" fill-opacity="0.13"/>')
+    out.append('<path d="' + " ".join(f"{'M' if i == 0 else 'L'}{x:.1f},{y:.1f}" for i, (x, y) in enumerate(prog))
+               + f'" fill="none" stroke="{stati["neutro"]}" stroke-width="1.2" stroke-dasharray="4 3" stroke-linejoin="round"/>')
+    if osservati:
+        out.append('<path d="' + " ".join(f"{'M' if i == 0 else 'L'}{x:.1f},{y:.1f}" for i, (x, y) in enumerate(reale))
+                   + f'" fill="none" stroke="{col}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>')
+        for i, p in enumerate(punti):
+            ps, rs = int(p.get("progS") or 0), int(p.get("realeS") or 0)
+            pieno = bool(p.get("osservato"))
+            tip = (f'{nomi[i]}: orario {durata_mss(ps)}, reale {durata_mss(rs)} dalla partenza '
+                   f'({durata_mss(rs - ps, True)})' + ("" if pieno else ", tratto senza passaggi osservati"))
+            out.append(f'<circle cx="{reale[i][0]:.1f}" cy="{reale[i][1]:.1f}" r="2" fill="{col if pieno else "#ffffff"}" '
+                       f'stroke="{col}" stroke-width="1"><title>{esc(tip)}</title></circle>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def orario_percorso(versi: Sequence[dict], titolo: str, stati: dict, sottotitolo: str = "", nota: str = "",
+                    larghezza: int = 324, nome_fermata=lambda x: x) -> str:
+    """versi: [{linea, colore, direzione, a, corse, punti: [{fermata, progS, realeS, osservato}],
+    progTotS, realeTotS, scartoS, coperturaPct}], gia' in ordine di linea.
+
+    Una fila per linea, andata e ritorno affiancati: il diagramma orario-percorso
+    della pagina Tempi di percorrenza, per la corsa tipica. stati: i colori
+    buono / attenzione / critico / neutro (l'orario) del documento."""
+    per_linea: dict[str, list[dict]] = {}
+    for v in versi:
+        if isinstance(v, dict) and len(v.get("punti") or []) >= 2:
+            per_linea.setdefault(str(v.get("linea") or "–"), []).append(v)
+    if not per_linea:
+        return ""
+    file, righe_tab = [], []
+    for linea, vv in per_linea.items():
+        celle = []
+        for v in vv:
+            osservati = any(p.get("osservato") for p in v.get("punti") or [])
+            scarto = v.get("scartoS") if osservati else None
+            col = colore_scarto(scarto, stati)
+            sf, tx = _bollino(v.get("colore"), linea)
+            bordo = bordo_bollino(sf)
+            verso = f'verso {nome_fermata(str(v.get("a") or ""))}'
+            cifra = (f'<span class="op-scarto" style="color:{col}">{durata_mss(scarto, True)} al capolinea</span>'
+                     if scarto is not None else '<span class="op-scarto">senza passaggi osservati</span>')
+            dettaglio = (f'orario {durata_mss(v.get("progTotS"))}'
+                         + (f' · reale {durata_mss(v.get("realeTotS"))}' if scarto is not None else "")
+                         + f' · {fmt_n(v.get("corse"))} corse · tratti osservati {fmt_n(v.get("coperturaPct"))}%')
+            celle.append(f'<div class="pannello op-verso"><div class="p-testa"><span class="bollino-l" style="background:{sf};color:{tx}'
+                         + (f';box-shadow:inset 0 0 0 1px {bordo}' if bordo else "") + f'">{esc(linea)}</span>'
+                         f'<span class="op-nome">{esc(_accorcia(verso, 40))}</span>{cifra}</div>'
+                         f'<div class="op-dett">{esc(dettaglio)}</div>'
+                         f'{_pannello_orario(v, stati, larghezza, nome_fermata)}</div>')
+            righe_tab.append((linea, verso, fmt_n(v.get("corse")), durata_mss(v.get("progTotS")),
+                              durata_mss(v.get("realeTotS")) if scarto is not None else "–",
+                              durata_mss(scarto, True) if scarto is not None else "–", f'{fmt_n(v.get("coperturaPct"))}%'))
+        file.append(f'<div class="intero fila-pannelli"><div class="op-fila">{"".join(celle)}</div></div>')
+    legenda = (f'<div class="op-legenda"><span><svg width="18" height="6"><line x1="0" y1="3" x2="18" y2="3" stroke="{stati["neutro"]}" '
+               f'stroke-width="1.2" stroke-dasharray="4 3"/></svg> orario</span>'
+               f'<span><svg width="18" height="6"><line x1="0" y1="3" x2="18" y2="3" stroke="{INK2}" stroke-width="1.8"/></svg> reale</span>'
+               f'<span><i class="op-p pieno"></i> tratto osservato</span><span><i class="op-p"></i> senza passaggi: vale l\'orario</span>'
+               f'<span><b style="color:{stati["critico"]}">oltre 2′ in più</b> · <b style="color:{stati["buono"]}">entro 2′</b> · '
+               f'<b style="color:{stati["attenzione"]}">oltre 2′ in meno</b></span></div>')
+    tab = rc._table(["Linea", "Verso", "Corse", "Orario", "Reale", "Scarto", "Tratti osservati"], righe_tab,
+                    caption="Orario e reale al capolinea, per linea e verso", numeric_from=2)
+    return rc.figure(titolo, legenda + "".join(file), subtitle=sottotitolo, table=tab, note=nota, classe="divisibile")
+
+
 # ── La giornata in un colpo d'occhio: corse per ora (colonne), vetture e conducenti (linee) ──
 def giornata(ore: Sequence[int], corse: Sequence[float], vetture: Sequence[float], conducenti: Sequence[float],
              titolo: str, sottotitolo: str = "", width: int = 560, height: int = 200, colori: dict | None = None) -> str:

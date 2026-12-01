@@ -817,8 +817,70 @@ def render_linee(d: dict, N: dict) -> str:
     if costanti:
         out.append(nota(f'<b>Percorrenza costante tutto il giorno</b> (meno di {VARIAZIONE_MIN}′ fra la corsa più breve e la più lunga): '
                         + " ".join(bollino(k, colori) for k in costanti) + "."))
+    out.append(orario_e_realta(d, colori))
     out.append(chiudi_capitolo())
     return "".join(out)
+
+
+GIORNATE_DEL_TIPO = {"festivo": "giornate festive", "sabato": "sabati", "feriale": "giornate feriali"}
+
+
+def _dal_al(dal, al) -> str:
+    """«2026-09-06», «2026-11-29» → «dal 6 settembre al 29 novembre 2026»."""
+    try:
+        a = _dt.date.fromisoformat(str(dal or "")[:10])
+        b = _dt.date.fromisoformat(str(al or "")[:10])
+    except ValueError:
+        return ""
+    prima = f"{a.day} {MESI[a.month - 1]}" + (f" {a.year}" if a.year != b.year else "")
+    return f"dal {prima} al {b.day} {MESI[b.month - 1]} {b.year}"
+
+
+def orario_e_realta(d: dict, colori: dict) -> str:
+    """L'orario-percorso di ogni linea (il diagramma della pagina Tempi di
+    percorrenza, per la corsa tipica del piano): l'orario contro i passaggi
+    osservati nelle giornate dello stesso tipo, fermata per fermata."""
+    op = _g(d, "analisi", "orarioPercorso", default=None)
+    if not isinstance(op, dict):
+        return ""
+    if op.get("errore"):
+        return nota(f"<i>Il confronto fra l'orario e i passaggi osservati non è stato calcolato ({esc(op['errore'])}).</i>")
+    versi = [v for v in (op.get("versi") or []) if isinstance(v, dict) and len(v.get("punti") or []) >= 2]
+    if not versi:
+        return ""
+    oss = op.get("osservazione") if isinstance(op.get("osservazione"), dict) else {}
+    giornate = f'{fmt_n(oss.get("giornate"))} {GIORNATE_DEL_TIPO.get(str(oss.get("tipoGiorno")), "giornate")}'
+    periodo = _dal_al(oss.get("dal"), oss.get("al"))
+    osservati = [v for v in versi if any(p.get("osservato") for p in v.get("punti") or [] if isinstance(p, dict))]
+    if not osservati:
+        return nota(f"<b>Orario e realtà.</b> Sui tratti delle linee del piano non ci sono passaggi osservati nelle {giornate}"
+                    f"{' ' + periodo if periodo else ''}: il confronto fra orario e realtà non si può fare.")
+    soglia = rg.SOGLIA_SCARTO_S
+    lenti = [v for v in osservati if (v.get("scartoS") or 0) > soglia]
+    veloci = [v for v in osservati if (v.get("scartoS") or 0) < -soglia]
+
+    def elenco(vv: list) -> str:
+        return " ".join(f'{bollino(v.get("linea"), colori)}<span class="op-in">verso {esc(nome_fermata(v.get("a")))} '
+                        f'{esc(rg.durata_mss(v.get("scartoS"), True))}</span>' for v in vv)
+    sintesi = (f'<b>Orario e realtà.</b> Al capolinea, sui {fmt_n(len(osservati))} versi con passaggi osservati: '
+               f'più lenti dell\'orario di oltre 2′ {fmt_n(len(lenti))}, entro i 2′ '
+               f'{fmt_n(len(osservati) - len(lenti) - len(veloci))}, più veloci di oltre 2′ {fmt_n(len(veloci))}.')
+    if lenti:
+        sintesi += f' <br><span class="op-el">Più lenti dell\'orario: {elenco(sorted(lenti, key=lambda v: -(v.get("scartoS") or 0)))}</span>'
+    if veloci:
+        sintesi += f' <br><span class="op-el">Più veloci: {elenco(sorted(veloci, key=lambda v: v.get("scartoS") or 0))}</span>'
+    stati = {"buono": BUONO, "attenzione": ATTENZIONE, "critico": CRITICO, "neutro": GENERICO}
+    # il colore della linea e' quello del documento (bollini, mappe), se il dossier non lo porta
+    versi = [{**v, "colore": v.get("colore") or colori.get(str(v.get("linea")))} for v in versi]
+    sotto = (f"La corsa tipica di ogni linea, verso per verso: in verticale le fermate nell'ordine del percorso, in orizzontale "
+             f"i minuti dalla partenza. Tratteggiato l'orario del piano; pieno il tempo mediano dei passaggi osservati nelle "
+             f"{giornate}{' ' + periodo if periodo else ''} ({fmt_n(oss.get('transiti'))} passaggi, sosta di regolazione tolta). "
+             f"La distanza fra le due linee è il tempo perso o guadagnato.")
+    return nota(sintesi) + rg.orario_percorso(
+        versi, "Orario e realtà, linea per linea", stati, sottotitolo=sotto,
+        nota="Per ogni verso è disegnato il percorso con più corse nel piano. Un tratto senza passaggi osservati vale "
+             "l'orario (punto vuoto): lo scarto al capolinea conta solo i tratti osservati.",
+        larghezza=META, nome_fermata=nome_fermata)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1356,6 +1418,18 @@ table.compatta td {{ font-size: 11px; }}
 .bollino-l {{ font-weight: 800; font-size: 11px; border-radius: 5px; padding: 1px 7px; }}
 .p-versi {{ display: flex; flex-wrap: wrap; gap: 0 8px; }}
 .verso i {{ display: inline-block; width: 7px; height: 7px; border-radius: 50%; border: 1.3px solid; margin-right: 4px; vertical-align: 0; }}
+/* orario e realta': andata e ritorno affiancati, una fila per linea */
+.op-fila {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px 16px; }}
+.op-verso .p-testa {{ flex-wrap: nowrap; }}
+.op-nome {{ color: #44403c; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.op-scarto {{ margin-left: auto; font-weight: 800; font-size: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; color: #78716c; }}
+.op-dett {{ font-size: 8.5px; color: #78716c; margin: 1px 0 3px; }}
+.op-legenda {{ display: flex; flex-wrap: wrap; align-items: center; gap: 3px 14px; font-size: 9px; color: #57534e; margin: 2px 0 8px; }}
+.op-legenda svg {{ vertical-align: middle; }}
+.op-p {{ display: inline-block; width: 6px; height: 6px; border-radius: 50%; border: 1px solid #57534e; background: #fff; margin-right: 3px; vertical-align: 0; }}
+.op-p.pieno {{ background: #57534e; }}
+.op-el .bl {{ margin-left: 6px; }}
+.op-in {{ font-size: 10.5px; color: #57534e; }}
 .metodo-l {{ font-size: 12px; padding-left: 18px; }}
 .unitari {{ columns: 2; column-gap: 22px; font-size: 10.5px; }}
 .unitari .u {{ display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; border-bottom: 1px dotted #e7e4de; break-inside: avoid; }}

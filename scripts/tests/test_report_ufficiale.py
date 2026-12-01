@@ -361,3 +361,76 @@ def test_senza_il_conto_del_server_le_vetture_si_contano_dai_turni_macchina():
     N = ru.numeri(d)
     assert N["vetture"] == 2
     assert N["costoVetture"] == 100.0 - 12.0
+
+
+def _con_orario_percorso(d, versi=None, **oss):
+    """L'orario-percorso del dossier: la linea 1/4 in andata (2′30″ oltre
+    l'orario, un tratto senza passaggi) e in ritorno (entro i 2′)."""
+    d = json.loads(json.dumps(d))
+    punti_a = [{"fermata": "CAPOLINEA NORD", "progS": 0, "realeS": 0, "osservato": True},
+               {"fermata": "Piazza <Centrale>", "progS": 300, "realeS": 390, "osservato": True},
+               {"fermata": "CAPOLINEA SUD", "progS": 600, "realeS": 750, "osservato": False}]
+    punti_r = [{"fermata": "CAPOLINEA SUD", "progS": 0, "realeS": 0, "osservato": True},
+               {"fermata": "CAPOLINEA NORD", "progS": 540, "realeS": 500, "osservato": True}]
+    base = [{"linea": "1/4", "colore": None, "direzione": 0, "a": "CAPOLINEA SUD", "corse": 3, "corseDelVerso": 3,
+             "punti": punti_a, "progTotS": 600, "realeTotS": 750, "scartoS": 150, "coperturaPct": 50},
+            {"linea": "1/4", "colore": None, "direzione": 1, "a": "CAPOLINEA NORD", "corse": 2, "corseDelVerso": 2,
+             "punti": punti_r, "progTotS": 540, "realeTotS": 500, "scartoS": -40, "coperturaPct": 100}]
+    d.setdefault("analisi", {})["orarioPercorso"] = {
+        "osservazione": {"tipoGiorno": "festivo", "giornate": 13, "dal": "2026-09-06", "al": "2026-11-29",
+                         "transiti": 816, "fonte": "SIRI", "disponibile": True, **oss},
+        "versi": base if versi is None else versi}
+    return d
+
+
+def test_orario_e_realta_per_ogni_linea_nel_capitolo_delle_percorrenze():
+    html = rb.build(_con_orario_percorso(_con_linee(_dossier())))
+    cap = html[html.index('id="linee"'):html.index('id="scambi"')]
+    assert "<strong>Orario e realtà, linea per linea</strong>" in cap
+    fig = cap[cap.index("Orario e realtà, linea per linea"):]
+    # andata e ritorno della stessa linea nella stessa fila
+    assert fig.count('<div class="op-fila">') == 1 and fig.count('class="pannello op-verso"') == 2
+    # lo scarto al capolinea col colore del suo verdetto, come la pagina Tempi di percorrenza
+    assert f'<span class="op-scarto" style="color:{ru.CRITICO}">+2′30″ al capolinea</span>' in fig
+    assert f'<span class="op-scarto" style="color:{ru.BUONO}">−0′40″ al capolinea</span>' in fig
+    assert "verso Capolinea Sud" in fig and "verso Capolinea Nord" in fig, "i nomi scritti per bene"
+    assert "orario 10′00″ · reale 12′30″ · 3 corse · tratti osservati 50%" in fig
+    # l'orario tratteggiato, il reale pieno, l'area fra le due
+    assert 'stroke-dasharray="4 3"' in fig and 'fill-opacity="0.13"' in fig
+    # il tratto senza passaggi: punto vuoto, e lo dice
+    assert 'fill="#ffffff"' in fig and "tratto senza passaggi osservati" in fig
+    # i nomi dal dossier passano da esc()
+    assert "<centrale>" not in html.lower() and "&lt;centrale&gt;" in fig.lower()
+    # le giornate osservate, per esteso
+    assert "nelle 13 giornate festive dal 6 settembre al 29 novembre 2026 (816 passaggi" in fig
+    # la sintesi prima del grafico, coi conti dei versi
+    assert "sui 2 versi con passaggi osservati: più lenti dell'orario di oltre 2′ 1, entro i 2′ 1, più veloci di oltre 2′ 0" \
+        in cap.replace("&#x27;", "'")
+    assert "Più lenti dell'orario:" in cap.replace("&#x27;", "'") and "Più veloci:" not in cap
+
+
+def test_orario_e_realta_senza_dati_o_con_errore():
+    colori = {}
+    assert ru.orario_e_realta(_dossier(), colori) == ""
+    e = ru.orario_e_realta(_con_orario_percorso(_dossier(), versi=[]), colori)
+    assert e == ""
+    err = _dossier()
+    err.setdefault("analisi", {})["orarioPercorso"] = {"errore": "orario-percorso non calcolato: <timeout>"}
+    t = ru.orario_e_realta(err, colori)
+    assert "non è stato calcolato" in t and "&lt;timeout&gt;" in t
+    # nessun tratto osservato: niente grafico vuoto, una nota
+    muti = [{"linea": "3", "a": "B", "punti": [{"fermata": "A", "progS": 0, "realeS": 0, "osservato": False},
+                                              {"fermata": "B", "progS": 300, "realeS": 300, "osservato": False}],
+             "progTotS": 300, "realeTotS": 300, "scartoS": 0, "coperturaPct": 0}]
+    t = ru.orario_e_realta(_con_orario_percorso(_dossier(), versi=muti), colori)
+    assert "non si può fare" in t and "op-fila" not in t
+
+
+def test_durate_in_minuti_e_secondi_e_colore_dello_scarto():
+    assert rg.durata_mss(215) == "3′35″" and rg.durata_mss(215, True) == "+3′35″"
+    assert rg.durata_mss(-40, True) == "−0′40″" and rg.durata_mss(0, True) == "±0′00″" and rg.durata_mss(None) == "–"
+    stati = {"buono": "b", "attenzione": "a", "critico": "c", "neutro": "n"}
+    assert [rg.colore_scarto(x, stati) for x in (121, 120, -120, -121, None)] == ["c", "b", "b", "a", "n"]
+    assert ru._dal_al("2026-09-06", "2026-11-29") == "dal 6 settembre al 29 novembre 2026"
+    assert ru._dal_al("2025-12-28", "2026-01-04") == "dal 28 dicembre 2025 al 4 gennaio 2026"
+    assert ru._dal_al("", "x") == ""
