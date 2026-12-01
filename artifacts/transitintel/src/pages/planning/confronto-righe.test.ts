@@ -6,6 +6,7 @@
 import { describe, it, expect } from "vitest";
 import {
   vincitori, chiVince, sezioniDelConfronto, verdettoDelConfronto, avvisiDelConfronto,
+  classificaDelConfronto, posizioniDellaRiga, regolaDellaClassifica,
   type Piano, type Riga, type MetrichePiano,
 } from "./confronto-righe";
 import { confrontoHtml } from "./confronto-pdf";
@@ -116,7 +117,7 @@ describe("le sezioni del confronto", () => {
 
   it("il documento per il PDF: coppa accanto al vincitore, colonna Vince, nomi scappati, avvisi e nota sui costi", () => {
     const v = verdettoDelConfronto(gruppi, piani.length);
-    const html = confrontoHtml(piani, gruppi, v, new Date("2026-11-29T18:00:00Z"));
+    const html = confrontoHtml(piani, gruppi, v, { generatoIl: new Date("2026-11-29T18:00:00Z") });
     expect(html.startsWith("<!doctype html>")).toBe(true);
     expect(html).toContain("<th class=\"chi\">Vince</th>");
     // la riga del costo per km: coppa sul valore di A e «A» nella colonna Vince
@@ -127,5 +128,77 @@ describe("le sezioni del confronto", () => {
     expect(html).toContain("A 447 · B 337");
     expect(html).toContain("stesso modo per tutti i piani");
     expect(v.tot.reduce((s, x) => s + x, 0)).toBeGreaterThan(0);
+  });
+});
+
+describe("la classifica: un medagliere", () => {
+  it("le posizioni di una riga: pari merito alla stessa, nessuna sui neutri o senza valore", () => {
+    expect(posizioniDellaRiga(r([21, 15, 16], "down"))).toEqual([3, 1, 2]);
+    expect(posizioniDellaRiga(r([21, 15, 15], "down"))).toEqual([3, 1, 1]);
+    expect(posizioniDellaRiga(r([1, 3, null], "up"))).toEqual([2, 1, null]);
+    expect(posizioniDellaRiga(r([1, 2], "neutral"))).toEqual([null, null]);
+    expect(posizioniDellaRiga(r([1, null], "up"))).toEqual([null, null]);
+  });
+
+  it("stesse corse: tutti gli indicatori contano, si ordina per ori, poi argenti, poi bronzi", () => {
+    const pp = [
+      piano("A", { costoPerKm: 3.2, marginePerKm: -0.5, vetture: 16 }),
+      piano("B", { costoPerKm: 3.5, marginePerKm: -0.9, vetture: 15 }),
+    ];
+    const g = sezioniDelConfronto(pp);
+    const c = classificaDelConfronto(g, pp);
+    expect(c.corseDiverse).toBe(false);
+    expect(c.escluse).toEqual([]);
+    // A vince costo per km e margine per km; B vince le vetture (un totale, che qui conta)
+    const ori = c.posti.find((x) => x.piano === 0)!.ori;
+    expect(ori).toBeGreaterThanOrEqual(2);
+    expect(c.posti.find((x) => x.piano === 1)!.ori).toBeGreaterThanOrEqual(1);
+    expect(c.posti[0]!.posizione).toBe(1);
+    expect(c.righeContate).toBeGreaterThan(5);
+  });
+
+  it("corse diverse: i totali del giorno non danno medaglie, i rapporti sì", () => {
+    const pp = [
+      piano("vecchio", { corse: 447, vetture: 21, costoTotale: 11000, costoPerKm: 3.1, marginePerKm: -0.4 }),
+      piano("nuovo", { corse: 337, vetture: 16, costoTotale: 8100, costoPerKm: 3.5, marginePerKm: -0.9 }),
+    ];
+    const g = sezioniDelConfronto(pp);
+    const c = classificaDelConfronto(g, pp);
+    expect(c.corseDiverse).toBe(true);
+    expect(c.escluse).toEqual(expect.arrayContaining(["Vetture", "Costo giornaliero", "Turni guida", "Margine giornaliero"]));
+    expect(c.escluse).not.toContain("Costo per km in linea");
+    // senza i totali il vecchio, che costa meno al km, non perde per le vetture in più
+    const vecchio = c.posti.find((x) => x.piano === 0)!;
+    const nuovo = c.posti.find((x) => x.piano === 1)!;
+    expect(vecchio.ori).toBeGreaterThan(0);
+    expect(vecchio.ori + vecchio.argenti).toBe(nuovo.ori + nuovo.argenti);
+    expect(regolaDellaClassifica(c)).toContain("non coprono le stesse corse");
+  });
+
+  it("pari medaglie: stessa posizione e nessun vincitore", () => {
+    const pp = [piano("A", {}), piano("B", {})];
+    const c = classificaDelConfronto(sezioniDelConfronto(pp), pp);
+    expect(c.posti.map((x) => x.posizione)).toEqual([1, 1]);
+    expect(c.vincitore).toBeNull();
+  });
+
+  it("il PDF apre con la classifica: posti, medaglie, sintesi, poi le tabelle", () => {
+    const pp = [
+      piano("vecchio <festivo>", { corse: 447, costoPerKm: 3.1, marginePerKm: -0.4 }),
+      piano("32 interi", { costoPerKm: 3.5, marginePerKm: -0.9 }),
+      piano("30 turni", { costoPerKm: 3.3, marginePerKm: -0.6 }),
+    ];
+    const g = sezioniDelConfronto(pp);
+    const c = classificaDelConfronto(g, pp);
+    const html = confrontoHtml(pp, g, verdettoDelConfronto(g, pp.length), { classifica: c });
+    const iClass = html.indexOf(">Classifica<"), iSint = html.indexOf("I piani in sintesi"), iTab = html.indexOf("Turni macchina e guida");
+    expect(iClass).toBeGreaterThan(0);
+    expect(iSint).toBeGreaterThan(iClass);
+    expect(iTab).toBeGreaterThan(iSint);
+    expect((html.match(/class="posto p/g) ?? []).length).toBe(3);
+    expect(html).toContain("🥇");
+    expect(html).toContain("vecchio &lt;festivo&gt;");
+    expect(html).not.toContain("vecchio <festivo>");
+    expect(html).toContain("break-before: page");
   });
 });
