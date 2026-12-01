@@ -113,6 +113,78 @@ export interface Resoconto {
   pezziSenzaCorsa: number;
 }
 
+/** Un pezzo di giornata in cui un conducente guida una vettura (una corsa o un fuori linea). */
+interface PezzoDiVettura {
+  vehicleId: string;
+  driverId: string;
+  startMin: number;
+  endMin: number;
+  /** il tratto comincia uscendo dal deposito / finisce rientrando */
+  daDeposito: boolean;
+  aDeposito: boolean;
+  /** la corsa con cui il tratto comincia e finisce (null se è un fuori linea) */
+  primaCorsa: string | null;
+  ultimaCorsa: string | null;
+  luogoInizio: string;
+  luogoFine: string;
+  nodoInizio: string;
+  nodoFine: string;
+}
+
+export interface PassaggioDiVettura {
+  vehicleId: string;
+  atMin: number; atTime: string;
+  atStop: string; cluster: string; clusterName: string;
+  outgoingDriver: string; incomingDriver: string;
+  takenMin: number; takenTime: string;
+  unattendedMin: number;
+  /** in linea o in deposito */
+  kind: "inline" | "depot";
+  /** a metà corsa (la stessa corsa nei due tratti) o al capolinea */
+  cutType: "inter" | "intra";
+  description: string;
+}
+
+/**
+ * I passaggi di una vettura da un conducente all'altro, nella forma dei
+ * cambi (handovers) del calcolo dei turni guida: per ogni vettura i tratti di
+ * guida in ordine; due tratti di fila con conducenti diversi sono un cambio,
+ * in deposito se la vettura ci rientra o ne riesce, altrimenti in linea.
+ */
+export function passaggiDiVettura(pezzi: readonly PezzoDiVettura[]): PassaggioDiVettura[] {
+  const perVettura = new Map<string, PezzoDiVettura[]>();
+  for (const p of pezzi) {
+    const v = perVettura.get(p.vehicleId) ?? [];
+    v.push(p);
+    perVettura.set(p.vehicleId, v);
+  }
+  const out: PassaggioDiVettura[] = [];
+  for (const [vid, ps] of perVettura) {
+    ps.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+    for (let i = 1; i < ps.length; i++) {
+      const prima = ps[i - 1]!, dopo = ps[i]!;
+      if (prima.driverId === dopo.driverId) continue;
+      const deposito = prima.aDeposito || dopo.daDeposito;
+      const intra = !deposito && !!prima.ultimaCorsa && prima.ultimaCorsa === dopo.primaCorsa;
+      const luogo = deposito ? (prima.aDeposito ? prima.luogoFine : dopo.luogoInizio) : prima.luogoFine;
+      const nodoCambio = deposito ? (prima.aDeposito ? prima.nodoFine : dopo.nodoInizio) : prima.nodoFine;
+      const atMin = prima.endMin, takenMin = Math.max(dopo.startMin, prima.endMin);
+      out.push({
+        vehicleId: vid, atMin, atTime: hhmm(atMin), atStop: luogo, cluster: nodoCambio, clusterName: luogo,
+        outgoingDriver: prima.driverId, incomingDriver: dopo.driverId,
+        takenMin, takenTime: hhmm(takenMin),
+        unattendedMin: deposito ? 0 : takenMin - atMin,
+        kind: deposito ? "depot" : "inline",
+        cutType: intra ? "intra" : "inter",
+        description: deposito
+          ? `Vettura ${vid}: il turno ${prima.driverId} la riporta in deposito alle ${hhmm(atMin)}, il turno ${dopo.driverId} la riprende alle ${hhmm(takenMin)}.`
+          : `Vettura ${vid} in ${luogo}: il turno ${prima.driverId} la lascia alle ${hhmm(atMin)}, il turno ${dopo.driverId} la prende alle ${hhmm(takenMin)}${intra ? " (a metà corsa)" : ""}.`,
+      });
+    }
+  }
+  return out.sort((a, b) => a.atMin - b.atMin || a.vehicleId.localeCompare(b.vehicleId));
+}
+
 export function costruisciTurni(ctx: ContestoCostruzione) {
   const { file, turni, abbinamento } = ctx;
   const corse = new Map(ctx.corseDelGiorno.map((c) => [c.tripId, c]));
@@ -276,6 +348,23 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
   const tm = new Map(shifts.map((s) => [s.vehicleId, s]));
   const codiciGuida = new Map<string, number>();
   let pezziSenzaCorsa = 0;
+  /* Le corse divise fra due conducenti (cambio a metà corsa): a ciascuno va
+   * il suo pezzo, con l'ora e il luogo del cambio, come le metà che lascia il
+   * calcolo dei turni guida. Con la corsa intera in tutti e due i turni la
+   * guida si contava due volte e il carico dei turni usciva più alto del vero. */
+  const turniDellaCorsa = new Map<string, Set<string>>();
+  for (const t of turni) {
+    for (const p of t.pezzi) {
+      if (p.tipo !== PEZZO.inLinea) continue;
+      const id = pezzoRiconosciuto(p, abbinamento);
+      if (!id) continue;
+      const v = turniDellaCorsa.get(id) ?? new Set<string>();
+      v.add(t.codice);
+      turniDellaCorsa.set(id, v);
+    }
+  }
+  /** i pezzi di guida di ogni vettura, per contare i cambi come il calcolo */
+  const pezziDiVettura: PezzoDiVettura[] = [];
   const driverShifts = turni.map((t) => {
     const n = (codiciGuida.get(t.codice) ?? 0) + 1;
     codiciGuida.set(t.codice, n);
@@ -306,19 +395,40 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
           cambi.push({ cluster: p.da, clusterName: nodo(p.da), fromVehicle: precedente, toVehicle: vid, atMin: p.partenza, atTime: hhmm(p.partenza) });
         }
         precedente = vid;
+        const daNome = nodo(p.da), aNome = nodo(p.a);
+        let inizio = p.partenza, fine = p.arrivo;
+        let corsaDelPezzo: string | null = null;
         if (p.tipo === PEZZO.inLinea) {
           const tripId = pezzoRiconosciuto(p, abbinamento);
           const tb = tripId ? corse.get(tripId) : undefined;
           if (!tb) { pezziSenzaCorsa++; continue; }
+          const divisa = (turniDellaCorsa.get(tb.tripId)?.size ?? 0) > 1;
+          // il pezzo dentro la corsa: dall'ora del cambio, o fino all'ora del cambio
+          const dep = divisa ? Math.max(tb.departureMin, Math.min(p.partenza, tb.arrivalMin)) : tb.departureMin;
+          const arr = divisa ? Math.min(tb.arrivalMin, Math.max(p.arrivo, dep)) : tb.arrivalMin;
+          inizio = dep; fine = arr; corsaDelPezzo = tb.tripId;
           trips.push({
             tripId: tb.tripId, routeId: tb.routeId, routeName: tb.routeName, variantCode: tb.variantCode ?? null,
-            headsign: tb.headsign, departureTime: tb.departureTime, arrivalTime: tb.arrivalTime,
-            departureMin: tb.departureMin, arrivalMin: tb.arrivalMin,
-            firstStopName: tb.firstStopName, lastStopName: tb.lastStopName,
+            headsign: tb.headsign,
+            departureTime: dep === tb.departureMin ? tb.departureTime : `${hhmm(dep)}:00`,
+            arrivalTime: arr === tb.arrivalMin ? tb.arrivalTime : `${hhmm(arr)}:00`,
+            departureMin: dep, arrivalMin: arr,
+            firstStopName: dep === tb.departureMin ? tb.firstStopName : daNome,
+            lastStopName: arr === tb.arrivalMin ? tb.lastStopName : aNome,
             vehicleId: vid, vehicleType: tm.get(vid)?.vehicleType ?? tipoDelMezzo(file.mezzi.get(p.idTurnoMacchina!)),
           });
-        } else {
-          const daNome = nodo(p.da), aNome = nodo(p.a);
+        }
+        const esce = p.tipo !== PEZZO.inLinea && eDeposito(p.da, daNome);
+        const rientra = p.tipo !== PEZZO.inLinea && eDeposito(p.a, aNome);
+        // un tratto per pezzo, non uno per vettura: il conducente che lascia la
+        // vettura al collega della pausa e poi la riprende fa due cambi, e un
+        // tratto unico li coprirebbe tutti e due
+        pezziDiVettura.push({
+          vehicleId: vid, driverId: "", startMin: inizio, endMin: fine, daDeposito: esce, aDeposito: rientra,
+          primaCorsa: corsaDelPezzo, ultimaCorsa: corsaDelPezzo,
+          luogoInizio: daNome, luogoFine: aNome, nodoInizio: p.da, nodoFine: p.a,
+        });
+        if (p.tipo !== PEZZO.inLinea) {
           const uscita = eDeposito(p.da, daNome), rientro = eDeposito(p.a, aNome);
           deadheads.push({
             kind: uscita ? "pullout" : rientro ? "pullin" : "reposition",
@@ -357,6 +467,7 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
         trips,
       };
     });
+    for (const pv of pezziDiVettura) if (!pv.driverId) pv.driverId = driverId;
     const nastroStartMin = riprese.length ? riprese[0]!.startMin : 0;
     const nastroEndMin = riprese.length ? riprese[riprese.length - 1]!.endMin : 0;
     let interruptionMin = 0;
@@ -390,6 +501,9 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
     };
   });
 
+  const handovers = passaggiDiVettura(pezziDiVettura);
+  const inLinea = handovers.filter((h) => h.kind !== "depot");
+
   const byTypeGuida: Record<string, number> = { intero: 0, semiunico: 0, spezzato: 0, supplemento: 0, invalido: 0 };
   for (const d of driverShifts) byTypeGuida[d.type] = (byTypeGuida[d.type] ?? 0) + 1;
   const principali = byTypeGuida.intero! + byTypeGuida.semiunico! + byTypeGuida.spezzato!;
@@ -406,7 +520,17 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
     avgNastroMin: driverShifts.length ? Math.round(nastro / driverShifts.length) : 0,
     semiunicoPct: principali ? +((byTypeGuida.semiunico! / principali) * 100).toFixed(1) : 0,
     spezzatoPct: principali ? +((byTypeGuida.spezzato! / principali) * 100).toFixed(1) : 0,
-    totalCambi: driverShifts.reduce((s, d) => s + d.cambiCount, 0),
+    /* i cambi come li conta il calcolo dei turni guida: le volte che una
+     * vettura passa da un conducente a un altro in linea (a metà corsa =
+     * intra, al capolinea = inter); quelli in deposito a parte. Prima era la
+     * somma dei cambi di vettura di ogni conducente, un'altra grandezza: nel
+     * confronto con i piani calcolati i due numeri non si leggevano insieme. */
+    totalCambi: inLinea.length,
+    totalInterCambi: inLinea.filter((h) => h.cutType === "inter").length,
+    totalIntraCambi: inLinea.filter((h) => h.cutType === "intra").length,
+    totalDepotChanges: handovers.length - inLinea.length,
+    /** i cambi di vettura dei conducenti (quanti ne fa ciascuno, sommati) */
+    totalCambiVettura: driverShifts.reduce((s, d) => s + d.cambiCount, 0),
     companyCarsUsed: 0,
   };
 
@@ -424,7 +548,7 @@ export function costruisciTurni(ctx: ContestoCostruzione) {
 
   return {
     veicoli: { shifts, unassigned, routeStats, hourlyDist, summary, costs, score, advisories },
-    guida: { driverShifts, summary: sommarioGuida, unassignedBlocks: 0, unassignedTrips: [], clusters: [], companyCars: null },
+    guida: { driverShifts, handovers, summary: sommarioGuida, unassignedBlocks: 0, unassignedTrips: [], clusters: [], companyCars: null },
     resoconto,
   };
 }
