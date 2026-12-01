@@ -73,12 +73,13 @@ function sintesi(piani: Piano[]): string {
     ["Incasso giornaliero", (p) => p.metriche.incasso, eur],
     ["Margine giornaliero", (p) => p.metriche.margine, eur],
   ];
-  const testa = `<tr><th></th>${piani.map((p, i) => `<th class="num">${LETTERE[i]}<span class="h">${esc(p.nome)}</span></th>`).join("")}</tr>`;
+  const testa = `<colgroup><col class="c-sint">${piani.map(() => "<col>").join("")}</colgroup>`
+    + `<thead><tr><th></th>${piani.map((p, i) => `<th class="num">${LETTERE[i]}<span class="h">${esc(p.nome)}</span></th>`).join("")}</tr></thead>`;
   const righe = voci.map(([etichetta, f, fmt]) => `<tr><td>${etichetta}</td>${piani.map((p) => {
     const v = f(p);
     return `<td class="num">${v == null ? "–" : esc(fmt(v))}</td>`;
   }).join("")}</tr>`).join("");
-  return `<table class="sintesi">${testa}${righe}</table>`;
+  return `<table class="sintesi fissa">${testa}<tbody>${righe}</tbody></table>`;
 }
 
 export function confrontoHtml(
@@ -88,12 +89,15 @@ export function confrontoHtml(
 ): string {
   const classifica = opzioni.classifica ?? classificaDelConfronto(gruppi, piani);
   const quando = (opzioni.generatoIl ?? new Date()).toLocaleString("it-IT", { dateStyle: "long", timeStyle: "short" });
-  const testa = `<tr><th>Indicatore</th>${piani.map((p, i) => `<th class="num" title="${esc(p.nome)}">${LETTERE[i]}</th>`).join("")}<th class="chi">Vince</th></tr>`;
+  // colonne fisse: le stesse larghezze in ogni tabella, i valori di un piano uno sotto l'altro
+  const colonne = `<colgroup><col class="c-ind">${piani.map(() => `<col class="c-piano">`).join("")}<col class="c-chi"></colgroup>`;
+  const testa = `<thead><tr><th>Indicatore</th>${piani.map((p, i) => `<th class="num" title="${esc(p.nome)}">${LETTERE[i]}</th>`).join("")}<th class="chi">Vince</th></tr></thead>`;
   const avvisi = avvisiDelConfronto(piani).map((a) => `<p class="avviso">${esc(a)}</p>`).join("");
   const corpo = gruppi.map((g, k) => {
     const v = verdetto.per[g.chiave] ?? [];
-    return `<h2${k === 0 ? ' class="salto"' : ""}>${esc(g.titolo)}<span class="conta">righe vinte · ${piani.map((_, i) => `${LETTERE[i]} ${v[i] ?? 0}`).join(" · ")}</span></h2>`
-      + g.sezioni.map((s) => `<h3>${esc(s.titolo)}</h3><table>${testa}${s.righe.map(riga).join("")}</table>`).join("")
+    // ogni sezione (titolo + tabella) resta su una pagina: niente intestazioni rimaste in fondo da sole
+    return `<h2>${esc(g.titolo)}<span class="conta">righe vinte · ${piani.map((_, i) => `${LETTERE[i]} ${v[i] ?? 0}`).join(" · ")}</span></h2>`
+      + g.sezioni.map((s) => `<section class="blocco"><h3>${esc(s.titolo)}</h3><table class="fissa">${colonne}${testa}<tbody>${s.righe.map(riga).join("")}</tbody></table></section>`).join("")
       + (g.chiave === "turni" ? `<p class="nota">${esc(NOTA_COSTI)}</p>` : "");
   }).join("");
   const primo = classifica.vincitore != null ? piani[classifica.vincitore] : null;
@@ -129,6 +133,12 @@ h3 { font-size: 14px; margin: 18px 0 6px; color: #444; }
 .posto .dato b { font-variant-numeric: tabular-nums; font-size: 13.5px; }
 .regola { color: #555; font-size: 11.5px; margin: 4px 0 0; }
 table { width: 100%; border-collapse: collapse; margin: 4px 0 10px; font-size: 12.5px; break-inside: auto; }
+table.fissa { table-layout: fixed; }
+col.c-ind { width: 40%; }
+col.c-chi { width: 76px; }
+col.c-sint { width: 30%; }
+td { overflow-wrap: anywhere; }
+.blocco { break-inside: avoid; page-break-inside: avoid; }
 tr { break-inside: avoid; page-break-inside: avoid; }
 th, td { padding: 5px 8px; border-bottom: 1px solid var(--linea); text-align: left; vertical-align: top; }
 th { background: #f3f2ee; color: #555; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
@@ -147,7 +157,6 @@ td.chi, th.chi { text-align: center; white-space: nowrap; width: 72px; }
   @page { size: A4 portrait; margin: 14mm 12mm 16mm; }
   .pagina { padding: 0; max-width: none; }
   h2, h3 { break-after: avoid; }
-  .salto { break-before: page; }
 }
 </style></head><body><div class="pagina">
 <div class="testata"><div><div class="marchio">Cerbero · Planning</div><h1>Confronto Scenari</h1></div>
@@ -156,9 +165,9 @@ ${primo ? `<p class="esito">Primo in classifica: <b>${LETTERE[classifica.vincito
 <h2 class="primo">Classifica<span class="conta">medagliere su ${classifica.righeContate} indicatori</span></h2>
 ${podio(piani, classifica)}
 <p class="regola">${esc(regolaDellaClassifica(classifica))}</p>
-<h2>I piani in sintesi<span class="conta">il piano A fa da riferimento per le differenze</span></h2>
+<section class="blocco"><h2>I piani in sintesi<span class="conta">il piano A fa da riferimento per le differenze</span></h2>
 ${sintesi(piani)}
-${avvisi}
+${avvisi}</section>
 ${corpo}
 <p class="nota">${COPPA} accanto al valore del piano che vince la riga e, nell'ultima colonna, chi vince; «A = B» se sono pari, «—» se l'indicatore è solo informativo. La pianificazione di ogni piano viene dalle corse che i suoi turni coprono.</p>
 <p class="piede">Documento generato da Cerbero · Confronto Scenari · ${esc(quando)}</p>
