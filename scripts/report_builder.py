@@ -305,15 +305,17 @@ def duty_gantt_rows(driver_shifts: list[dict]) -> list[dict]:
                 segs.append({"start": int(c.get("departMin") or 0), "end": int(c.get("arriveMin") or 0), "kind": "car", "text": c.get("description") or "auto aziendale"})
             if i + 1 < len(pieces):
                 nxt = pieces[i + 1]
-                # stacco di SERVIZIO (come interruptionMin del motore), non di nastro
-                s, e = piece_service_bounds(p)[1], piece_service_bounds(nxt)[0]
-                # Nei semiunici e negli spezzati l'interruzione è il tempo fermo
-                # in deposito: dalla fine della prima ripresa (rientro in auto
-                # compreso) all'inizio della seconda (pre-ripresa e auto
-                # comprese), come il motore. Negli interi resta lo stacco di servizio.
-                if (genere_stacco(d.get("type"), e - s) == "interruzione"
-                        and isinstance(p.get("endMin"), (int, float)) and isinstance(nxt.get("startMin"), (int, float))):
-                    s, e = int(p["endMin"]), int(nxt["startMin"])
+                # Lo stacco fra le riprese è il tempo fermo, come sul foglio turno
+                # (righe_del_foglio): dalla fine della prima ripresa col rientro
+                # in auto all'inizio della seconda con l'auto, e col pre-ripresa
+                # nei semiunici e negli spezzati (negli interi chi rimonta è già
+                # al lavoro). Le auto sono lavoro e hanno la loro barra: lo stacco
+                # misurato da corsa a corsa le copriva e una sosta di 17′ diventava
+                # una «riserva» di 37′.
+                pagato = genere_stacco(d.get("type"), 0) != "interruzione"
+                s = _confini_foglio(p)[1] + int(p.get("transferBackMin") or 0)
+                e = (_confini_foglio(nxt)[0] - int(nxt.get("transferMin") or 0)
+                     - (0 if pagato else int(nxt.get("preTurnoMin") or 0)))
                 if e > s:
                     segs.append({"start": s, "end": e, "kind": "break", "text": f"{genere_stacco(d.get('type'), e - s)} {hm(s)}→{hm(e)} ({e - s}′)"})
         segs = [s for s in segs if s["end"] > s["start"]]
@@ -2632,10 +2634,10 @@ def righe_del_foglio(turno: dict, deposito: str, note: list,
             inizio = s - tr - pt
             if inizio > fine_prec and pagato and inizio - fine_prec > SOGLIA_RISERVA_MIN:
                 righe.append({"t": "riserva", "da": fine_prec, "a": inizio, "ord": fine_prec, "p": 1,
-                              "dove": _luogo_dopo(prec, deposito)})
+                              "dove": _luogo_dopo(prec, deposito), "fra": True})
             elif inizio > fine_prec:
                 righe.append({"t": "interruzione", "da": fine_prec, "a": inizio, "ord": fine_prec, "p": 1,
-                              "nome": genere_stacco(turno.get("type"), inizio - fine_prec)})
+                              "nome": genere_stacco(turno.get("type"), inizio - fine_prec), "fra": True})
         vuoti = sorted((pc.get("deadheads") or []), key=lambda d: int(d.get("departureMin") or 0))
         uscita = next((d for d in vuoti if d.get("kind") in ("pullout", "depot_out")), None)
         in_auto = tr > 0
@@ -2780,7 +2782,10 @@ def foglio_turno_guida(turno: dict, m: dict, passaggi_per_corsa: dict,
     tipo = TIPO_TURNO.get(str(turno.get("type") or ""), str(turno.get("type") or "")).upper()
     programma = str(m.get("scenarioName") or "")
     vigore = _data_it(m.get("serviceDate"))
-    interruzione = int(turno.get("interruptionMin") or 0)
+    # lo stacco fra le riprese come lo scrivono le righe (auto e rientri sono
+    # lavoro): negli interi lo stacco salvato va da corsa a corsa
+    fra = [r for r in righe if r.get("fra")]
+    interruzione = sum(max(0, r["a"] - r["da"]) for r in fra) if fra else int(turno.get("interruptionMin") or 0)
     corpo = "".join(_riga_foglio(r, passaggi_per_corsa, colori) for r in righe)
     note_html = ("".join(f'<div class="nota"><span class="richiamo">{esc(r)}</span>{esc(t)}</div>'
                          for r, t in note)

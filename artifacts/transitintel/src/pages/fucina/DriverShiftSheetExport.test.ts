@@ -215,6 +215,20 @@ describe("l'intero che rimonta e i passaggi in deposito", () => {
     expect(sosta).toBeLessThan(prende);
   });
 
+  it("nel piede lo stacco dell'intero è quello delle righe, auto escluse", () => {
+    // rientra in auto 10:07→10:17, riparte in auto 10:34→10:44: 17′ fermi, non 37′
+    const t = turno("A004", [corsa("a", 585, 607, "12m")]);
+    const prima = (t as any).riprese[0];
+    (t as any).type = "intero";
+    (t as any).interruptionMin = 37;
+    (t as any).riprese = [{ ...prima, endMin: 617, serviceEndMin: 607, transferBackMin: 10 },
+      { ...prima, startMin: 629, endMin: 793, serviceStartMin: 644, preTurnoMin: 5, transferMin: 10, trips: [corsa("b", 660, 695, "12m")] }];
+    const h = driverShiftSheetsHtml(risultato([t]), {}, {}, { autoPrint: false });
+    expect(h).toContain("Sosta 17' · 10:17 – 10:34");
+    expect(h).toContain("Sosta 00:17");
+    expect(h).not.toContain("Riserva 00:37");
+  });
+
   it("una sosta lunga al capolinea fra due corse è riserva", () => {
     const t = turno("A050", [corsa("x", 900, 960, "10m", { lastStopName: "Capolinea Nord" }), corsa("y", 1000, 1060, "10m")]);
     const h = driverShiftSheetsHtml(risultato([t]), {}, {}, { autoPrint: false });
