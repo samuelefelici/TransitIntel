@@ -7,6 +7,9 @@
  *   POST /planning-studio/projects/:id/validity-units/:unitId/riallinea
  *        { aggiungiLinee: [routeId…] }       — l'UDP prende le corse che
  *        circolano nei suoi giorni sulle sue linee PIÙ quelle indicate
+ *   GET  /planning-studio/projects/:id/validity-units/:unitId/fuorilinea-mancanti
+ *        ?depositi=<id>,<id>                 — i capolinea scoperti, con le fermate
+ *   POST …/fuorilinea-mancanti { depositi, stopIds? } — ne crea uscita e rientro
  *
  * prontoPerScheduler() la usa anche il giro (agent-optimize): con un errore
  * il giro non parte. Lì i dati reali non si leggono (sono solo avvisi, e il
@@ -30,9 +33,10 @@ import { sostaEffettiva } from "./soste-minime";
 import {
   margineDaSegnalare, MARGINE_SCARSO_MIN,
   controlloUdp, controlloTipiMezzo, controlloDepositi, controlloArchi, controlloMargini,
-  controlloMarginiReali, controlloDatiReali, esito,
+  controlloMarginiReali, controlloDatiReali, esito, capolineaSenzaArco, fuorilineaDaCreare,
   type Anomalia, type Arco, type Capolinea, type Controllo, type Deposito, type Esito,
 } from "./pronto-scheduler";
+import { routeOrEstimate } from "../routes/deadhead-arcs";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const uuids = (ids: Iterable<string>) => `{${[...ids].filter(x => UUID_RE.test(x)).join(",")}}`;
@@ -68,6 +72,134 @@ async function corseAttive(psProjectId: string, date: string[]): Promise<Set<str
     for (const id of (await computeActiveDatesByTrip({ projectId: psProjectId, from: d, to: d })).keys()) attive.add(String(id));
   }
   return attive;
+}
+
+/** I depositi con coordinate del progetto (e quelli comuni a tutti i progetti). */
+async function depositiDelProgetto(psProjectId: string): Promise<Deposito[]> {
+  let depRows: any[];
+  try {
+    depRows = rows(await db.execute(sql`
+      SELECT id::text, name, lat, lon FROM depots
+       WHERE lat IS NOT NULL AND lon IS NOT NULL AND (ps_project_id IS NULL OR ps_project_id = ${psProjectId}::uuid)
+       ORDER BY name`));
+  } catch {
+    depRows = rows(await db.execute(sql`SELECT id::text, name, lat, lon FROM depots WHERE lat IS NOT NULL AND lon IS NOT NULL ORDER BY name`));
+  }
+  return depRows.map(d => ({ id: String(d.id), nome: String(d.name ?? ""), lat: Number(d.lat), lon: Number(d.lon) }));
+}
+
+/** I capolinea (prima e ultima fermata) delle corse indicate. */
+async function capolineaDelleCorse(corse: Iterable<string>): Promise<Capolinea[]> {
+  const capRows = rows(await db.execute(sql`
+    WITH estremi AS (
+      (SELECT DISTINCT ON (trip_id) trip_id, stop_id FROM ps_stop_times
+        WHERE trip_id = ANY(${uuids(corse)}::uuid[]) ORDER BY trip_id, stop_seq ASC)
+      UNION
+      (SELECT DISTINCT ON (trip_id) trip_id, stop_id FROM ps_stop_times
+        WHERE trip_id = ANY(${uuids(corse)}::uuid[]) ORDER BY trip_id, stop_seq DESC)
+    )
+    SELECT DISTINCT s.id::text AS stop_id, s.name, s.lat, s.lon, s.cluster_id::text AS cluster_id
+      FROM estremi e JOIN ps_stops s ON s.id = e.stop_id`));
+  return capRows.map(c => ({
+    stopId: String(c.stop_id), nome: String(c.name ?? c.stop_id), clusterId: c.cluster_id ? String(c.cluster_id) : null,
+    lat: c.lat == null ? null : Number(c.lat), lon: c.lon == null ? null : Number(c.lon),
+  }));
+}
+
+/** Gli archi fuorilinea che valgono per il progetto: i suoi e quelli comuni. */
+async function archiDelProgetto(psProjectId: string): Promise<Arco[]> {
+  return rows(await db.execute(sql`
+    SELECT from_key, from_type, from_lat, from_lon, to_key, to_type, to_lat, to_lon FROM deadhead_arcs
+     WHERE ps_project_id IS NULL OR ps_project_id = ${psProjectId}::uuid`)).map(a => ({
+    fromKey: String(a.from_key), fromType: String(a.from_type), fromLat: Number(a.from_lat), fromLon: Number(a.from_lon),
+    toKey: String(a.to_key), toType: String(a.to_type), toLat: Number(a.to_lat), toLon: Number(a.to_lon),
+  }));
+}
+
+export interface FuorilineaMancanti {
+  udp: { id: string; nome: string };
+  depositi: { id: string; nome: string }[];
+  capolinea: number;
+  scoperti: { stopId: string; nome: string; lat: number | null; lon: number | null }[];
+}
+
+/**
+ * I capolinea delle corse che circolano nei giorni dell'UDP senza un fuorilinea
+ * con i depositi scelti: lo stesso calcolo del controllo «Ogni capolinea ha il
+ * suo fuorilinea», ma con le fermate (id e coordinate) invece dei soli nomi.
+ */
+export async function fuorilineaMancanti(psProjectId: string, unitId: string, depotIds: string[]): Promise<
+  { ok: true; m: FuorilineaMancanti; depositi: Deposito[]; scoperti: Capolinea[] } | { ok: false; stato: number; errore: string }
+> {
+  const u = await leggiUdp(psProjectId, unitId);
+  if (!u) return { ok: false, stato: 404, errore: "UDP non trovata in questo progetto" };
+  if (!u.date.length) return { ok: false, stato: 400, errore: "L'UDP non ha date rappresentative: ricalcolala" };
+  const delProgetto = await depositiDelProgetto(psProjectId);
+  const depositi = delProgetto.filter(d => depotIds.includes(d.id));
+  if (depositi.length !== new Set(depotIds).size) return { ok: false, stato: 400, errore: "depositi: non tutti sono depositi del progetto con coordinate" };
+  const capolinea = await capolineaDelleCorse(await corseAttive(psProjectId, u.date));
+  const scoperti = capolineaSenzaArco(capolinea, depositi, await archiDelProgetto(psProjectId))
+    .sort((a, b) => a.nome.localeCompare(b.nome, "it"));
+  return {
+    ok: true, depositi, scoperti,
+    m: {
+      udp: { id: u.id, nome: u.nome },
+      depositi: depositi.map(d => ({ id: d.id, nome: d.nome })),
+      capolinea: capolinea.length,
+      scoperti: scoperti.map(c => ({ stopId: c.stopId, nome: c.nome, lat: c.lat, lon: c.lon })),
+    },
+  };
+}
+
+/** Al massimo tanti fuorilinea in una chiamata: ognuno è una richiesta al router stradale. */
+const MAX_FUORILINEA_PER_CHIAMATA = 200;
+
+export interface FuorilineaCreati {
+  creati: { capolinea: string; deposito: string; verso: "uscita" | "rientro"; km: number; minuti: number; fonte: string }[];
+  giaPresenti: number;
+  saltati: string[];
+  scopertiDopo: number;
+}
+
+/**
+ * Crea i fuorilinea dei capolinea scoperti (tutti, o quelli di stopIds) con i
+ * depositi scelti: uscita e rientro, percorso su strada (o stima in linea
+ * d'aria se il router non risponde, dichiarata in «fonte»), validi solo per il
+ * progetto. Un arco che c'è già nello stesso progetto non si tocca.
+ */
+export async function creaFuorilineaMancanti(psProjectId: string, unitId: string, depotIds: string[], stopIds: string[] | null): Promise<
+  { ok: true; r: FuorilineaCreati } | { ok: false; stato: number; errore: string }
+> {
+  const prima = await fuorilineaMancanti(psProjectId, unitId, depotIds);
+  if (!prima.ok) return prima;
+  const scelti = stopIds ? prima.scoperti.filter(c => stopIds.includes(c.stopId)) : prima.scoperti;
+  if (stopIds && scelti.length !== new Set(stopIds).size) {
+    return { ok: false, stato: 409, errore: "alcune fermate non sono (più) capolinea scoperti: rileggi l'elenco" };
+  }
+  const { daCreare, saltati } = fuorilineaDaCreare(scelti, prima.depositi);
+  if (daCreare.length > MAX_FUORILINEA_PER_CHIAMATA) {
+    return { ok: false, stato: 400, errore: `troppi fuorilinea in una volta (${daCreare.length}): scegli meno capolinea o depositi` };
+  }
+  const creati: FuorilineaCreati["creati"] = [];
+  let giaPresenti = 0;
+  for (const f of daCreare) {
+    const r = await routeOrEstimate([[f.da.lat, f.da.lon], [f.a.lat, f.a.lon]]);
+    const ins = rows(await db.execute(sql`
+      INSERT INTO deadhead_arcs (from_key, from_type, from_name, from_lat, from_lon,
+                                 to_key, to_type, to_name, to_lat, to_lon,
+                                 geometry, road_km, travel_min, via_points, source, note, ps_project_id, updated_at)
+      VALUES (${f.da.key}, ${f.da.type}, ${f.da.name}, ${f.da.lat}, ${f.da.lon},
+              ${f.a.key}, ${f.a.type}, ${f.a.name}, ${f.a.lat}, ${f.a.lon},
+              ${JSON.stringify(r.geometry)}::jsonb, ${r.km}, ${r.min}, NULL, 'manual',
+              ${r.source === "osrm" ? "capolinea scoperto dell'UDP: percorso su strada" : "capolinea scoperto dell'UDP: STIMA in linea d'aria, da controllare"},
+              ${psProjectId}::uuid, now())
+      ON CONFLICT DO NOTHING
+      RETURNING id`));
+    if (!ins.length) { giaPresenti++; continue; }
+    creati.push({ capolinea: f.capolinea, deposito: f.deposito, verso: f.verso, km: r.km, minuti: r.min, fonte: r.source });
+  }
+  const dopo = await fuorilineaMancanti(psProjectId, unitId, depotIds);
+  return { ok: true, r: { creati, giaPresenti, saltati, scopertiDopo: dopo.ok ? dopo.scoperti.length : -1 } };
 }
 
 export interface Pronto extends Esito {
@@ -125,42 +257,13 @@ export async function prontoPerScheduler(
   controlli.push(controlloTipiMezzo(linee.map(r => ({ routeId: r, etichetta: etichetta.get(r) ?? r, tipo: tipo.get(r) ?? null }))));
 
   /* 3. i depositi del progetto e quelli scelti */
-  let depRows: any[];
-  try {
-    depRows = rows(await db.execute(sql`
-      SELECT id::text, name, lat, lon FROM depots
-       WHERE lat IS NOT NULL AND lon IS NOT NULL AND (ps_project_id IS NULL OR ps_project_id = ${psProjectId}::uuid)
-       ORDER BY name`));
-  } catch {
-    depRows = rows(await db.execute(sql`SELECT id::text, name, lat, lon FROM depots WHERE lat IS NOT NULL AND lon IS NOT NULL ORDER BY name`));
-  }
-  const delProgetto: Deposito[] = depRows.map(d => ({ id: String(d.id), nome: String(d.name ?? ""), lat: Number(d.lat), lon: Number(d.lon) }));
+  const delProgetto = await depositiDelProgetto(psProjectId);
   const scelti = opt.depotIds && opt.depotIds.length ? [...new Set(opt.depotIds.map(String))] : null;
   controlli.push(controlloDepositi(scelti, delProgetto));
   const depGiro = scelti ? delProgetto.filter(d => scelti.includes(d.id)) : delProgetto;
 
   /* 4. i capolinea delle corse che circolano e gli archi fuorilinea */
-  const capRows = rows(await db.execute(sql`
-    WITH estremi AS (
-      (SELECT DISTINCT ON (trip_id) trip_id, stop_id FROM ps_stop_times
-        WHERE trip_id = ANY(${uuids(attive)}::uuid[]) ORDER BY trip_id, stop_seq ASC)
-      UNION
-      (SELECT DISTINCT ON (trip_id) trip_id, stop_id FROM ps_stop_times
-        WHERE trip_id = ANY(${uuids(attive)}::uuid[]) ORDER BY trip_id, stop_seq DESC)
-    )
-    SELECT DISTINCT s.id::text AS stop_id, s.name, s.lat, s.lon, s.cluster_id::text AS cluster_id
-      FROM estremi e JOIN ps_stops s ON s.id = e.stop_id`));
-  const capolinea: Capolinea[] = capRows.map(c => ({
-    stopId: String(c.stop_id), nome: String(c.name ?? c.stop_id), clusterId: c.cluster_id ? String(c.cluster_id) : null,
-    lat: c.lat == null ? null : Number(c.lat), lon: c.lon == null ? null : Number(c.lon),
-  }));
-  const archi: Arco[] = rows(await db.execute(sql`
-    SELECT from_key, from_type, from_lat, from_lon, to_key, to_type, to_lat, to_lon FROM deadhead_arcs
-     WHERE ps_project_id IS NULL OR ps_project_id = ${psProjectId}::uuid`)).map(a => ({
-    fromKey: String(a.from_key), fromType: String(a.from_type), fromLat: Number(a.from_lat), fromLon: Number(a.from_lon),
-    toKey: String(a.to_key), toType: String(a.to_type), toLat: Number(a.to_lat), toLon: Number(a.to_lon),
-  }));
-  controlli.push(controlloArchi(capolinea, depGiro, archi));
+  controlli.push(controlloArchi(await capolineaDelleCorse(attive), depGiro, await archiDelProgetto(psProjectId)));
 
   /* 5. andata e ritorno ai capolinea, sulle corse dell'UDP: la soglia
    *    dell'audit è la sosta minima più alta dichiarata, poi ogni capolinea
@@ -334,6 +437,56 @@ router.post("/planning-studio/projects/:id/validity-units/:unitId/riallinea", as
   } catch (e: any) {
     req.log?.error?.(e, "riallineamento UDP");
     res.status(500).json({ error: "riallineamento non riuscito: l'UDP non è cambiata" });
+  }
+});
+
+router.get("/planning-studio/projects/:id/validity-units/:unitId/fuorilinea-mancanti", async (req: Request, res: Response): Promise<void> => {
+  const userId = getUserId(req);
+  if (!userId) { res.status(401).json({ error: "auth required" }); return; }
+  const { id, unitId } = req.params as { id: string; unitId: string };
+  if (!UUID_RE.test(id) || !UUID_RE.test(unitId)) { res.status(400).json({ error: "id non valido" }); return; }
+  const dep = leggiDepositi(req.query.depositi);
+  if (!dep.ok) { res.status(400).json({ error: dep.errore }); return; }
+  if (!dep.ids) { res.status(400).json({ error: "indica i depositi (depositi=<id>,<id>)" }); return; }
+  if (!(await progettoPs(id, userId, false))) { res.status(404).json({ error: "progetto non trovato" }); return; }
+  try {
+    const out = await fuorilineaMancanti(id, unitId, dep.ids);
+    if (!out.ok) { res.status(out.stato).json({ error: out.errore }); return; }
+    res.json(out.m);
+  } catch (e: any) {
+    req.log?.error?.(e, "fuorilinea mancanti");
+    res.status(500).json({ error: "lettura non riuscita" });
+  }
+});
+
+router.post("/planning-studio/projects/:id/validity-units/:unitId/fuorilinea-mancanti", async (req: Request, res: Response): Promise<void> => {
+  const userId = getUserId(req);
+  if (!userId) { res.status(401).json({ error: "auth required" }); return; }
+  const { id, unitId } = req.params as { id: string; unitId: string };
+  if (!UUID_RE.test(id) || !UUID_RE.test(unitId)) { res.status(400).json({ error: "id non valido" }); return; }
+  const dep = leggiDepositi((req.body ?? {}).depositi);
+  if (!dep.ok) { res.status(400).json({ error: dep.errore }); return; }
+  if (!dep.ids) { res.status(400).json({ error: "indica i depositi: i fuorilinea si creano solo con quelli scelti" }); return; }
+  const rawStop = (req.body ?? {}).stopIds;
+  if (rawStop !== undefined && (!Array.isArray(rawStop) || rawStop.length > 100 || rawStop.some((x: unknown) => !UUID_RE.test(String(x))))) {
+    res.status(400).json({ error: "stopIds: un elenco di id di fermata (al massimo 100)" }); return;
+  }
+  if (!(await progettoPs(id, userId, true))) { res.status(403).json({ error: "serve il permesso di scrittura sul progetto" }); return; }
+  try {
+    const out = await creaFuorilineaMancanti(id, unitId, dep.ids, rawStop === undefined ? null : rawStop.map(String));
+    if (!out.ok) { res.status(out.stato).json({ error: out.errore }); return; }
+    if (out.r.creati.length) {
+      try {
+        await db.execute(sql`
+          INSERT INTO ps_project_activity_log (project_id, user_id, action, target_type, target_id, payload)
+          VALUES (${id}::uuid, ${userId}::uuid, 'deadhead.arcs.create', 'validity_unit', ${unitId}::uuid,
+                  ${JSON.stringify(withVia({ creati: out.r.creati.length, depositi: dep.ids }))}::jsonb)`);
+      } catch (e: any) { req.log?.warn?.(e, "registro dei fuorilinea non scritto"); }
+    }
+    res.json({ ok: true, ...out.r });
+  } catch (e: any) {
+    req.log?.error?.(e, "fuorilinea mancanti");
+    res.status(500).json({ error: "creazione non riuscita" });
   }
 });
 

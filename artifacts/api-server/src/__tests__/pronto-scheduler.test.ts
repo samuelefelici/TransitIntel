@@ -10,7 +10,7 @@ import { describe, it, expect } from "vitest";
 import {
   controlloUdp, controlloTipiMezzo, controlloDepositi, controlloArchi, capolineaSenzaArco,
   controlloMargini, controlloMarginiReali, controlloDatiReali, esito, messaggioRifiuto, conteggi, chiaveCoord,
-  margineDaSegnalare, margineMin,
+  margineDaSegnalare, margineMin, fuorilineaDaCreare,
   type Arco, type Capolinea, type Deposito,
 } from "../lib/pronto-scheduler";
 
@@ -87,6 +87,20 @@ describe("i fuorilinea dei capolinea", () => {
   it("senza depositi non si controlla, ed è un errore", () => {
     expect(controlloArchi([cap("s1")], [], []).livello).toBe("errore");
     expect(chiaveCoord(43.123456, 13.1)).toBe("43.12346,13.10000");
+  });
+
+  it("i fuorilinea da creare: uscita e rientro con ogni deposito, sulla fermata; senza coordinate si salta", () => {
+    const { daCreare, saltati } = fuorilineaDaCreare(
+      [cap("s4", null, 43.7, 13.6), { stopId: "s6", nome: "senza posto", clusterId: null, lat: null, lon: null }], [ancona, jesi]);
+    expect(saltati).toEqual(["senza posto"]);
+    expect(daCreare.map(f => `${f.da.key}>${f.a.key}`)).toEqual([
+      "depot:d1>stop:s4", "stop:s4>depot:d1", "depot:d2>stop:s4", "stop:s4>depot:d2",
+    ]);
+    expect(daCreare[0]).toMatchObject({ verso: "uscita", deposito: "Ancona", capolinea: "cap s4", a: { type: "terminus", lat: 43.7, lon: 13.6 } });
+    expect(daCreare[1]).toMatchObject({ verso: "rientro", da: { type: "terminus" }, a: { type: "depot", lat: ancona.lat } });
+    // creati quelli di Ancona, il capolinea non è più scoperto per Ancona
+    const archi = daCreare.filter(f => f.deposito === "Ancona").map(f => arco([f.da.key, f.da.type, f.da.lat, f.da.lon], [f.a.key, f.a.type, f.a.lat, f.a.lon]));
+    expect(capolineaSenzaArco([cap("s4", null, 43.7, 13.6)], [ancona], archi)).toHaveLength(0);
   });
 });
 
