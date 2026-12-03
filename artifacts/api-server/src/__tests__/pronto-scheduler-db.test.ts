@@ -6,11 +6,21 @@
  * riparte alle 08:20, senza sosta, e una corsa delle 09:00 che l'UDP non ha
  * ancora; la linea B, senza tipo di mezzo, circola quel giorno ma non è
  * nell'UDP. Il deposito ha gli archi solo coi capolinea della A.
+ *
+ * I fuorilinea dei capolinea scoperti si creano senza router stradale vero:
+ * routeOrEstimate è fintato (niente rete nei test).
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { prontoPerScheduler, riallineaUdp, leggiDepositi } from "../lib/pronto-scheduler-db";
+
+vi.mock("../routes/deadhead-arcs", () => ({
+  routeOrEstimate: vi.fn(async (pts: [number, number][]) => ({
+    geometry: { type: "LineString", coordinates: pts.map(([lat, lon]) => [lon, lat]) }, km: 4.2, min: 9.5, source: "osrm",
+  })),
+}));
+
+import { prontoPerScheduler, riallineaUdp, leggiDepositi, fuorilineaMancanti, creaFuorilineaMancanti } from "../lib/pronto-scheduler-db";
 
 const u = (n: number) => `e7a00000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const OWNER = u(1), P = u(2), DT = u(3), UDP = u(4), DEP = u(5);
@@ -135,5 +145,32 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("pronto per lo scheduler, sul da
     expect(leggiDepositi(`${DEP},${DEP}`)).toEqual({ ok: true, ids: [DEP, DEP] });
     expect(leggiDepositi("x; drop")).toMatchObject({ ok: false });
     expect(leggiDepositi(undefined)).toEqual({ ok: true, ids: null });
+  });
+
+  it("i capolinea scoperti della B, coi loro posti; poi uscita e rientro creati e il controllo torna a posto", async () => {
+    const m = await fuorilineaMancanti(P, UDP, [DEP]);
+    if (!m.ok) throw new Error(m.errore);
+    expect(m.m.scoperti.map(c => c.nome)).toEqual(["Collina", "Mare"]);
+    expect(m.m.scoperti[0]).toMatchObject({ stopId: S3, lat: 43.6, lon: 13.48 });
+    // una fermata che non è un capolinea scoperto: niente
+    expect(await creaFuorilineaMancanti(P, UDP, [DEP], [S1])).toMatchObject({ ok: false, stato: 409 });
+    // un deposito che non è del progetto: niente
+    expect(await fuorilineaMancanti(P, UDP, [u(888)])).toMatchObject({ ok: false, stato: 400 });
+
+    const c = await creaFuorilineaMancanti(P, UDP, [DEP], [S3]);
+    if (!c.ok) throw new Error(c.errore);
+    expect(c.r.creati.map(x => x.verso)).toEqual(["uscita", "rientro"]);
+    expect(c.r.creati[0]).toMatchObject({ capolinea: "Collina", deposito: "Deposito di prova", km: 4.2, minuti: 9.5, fonte: "osrm" });
+    expect(c.r.scopertiDopo).toBe(1);
+    const archi = (await db.execute(sql`SELECT from_key, to_key, road_km, travel_min, source FROM deadhead_arcs
+      WHERE ps_project_id = ${P}::uuid AND (from_key = ${`stop:${S3}`} OR to_key = ${`stop:${S3}`}) ORDER BY from_key`)).rows as any[];
+    expect(archi.map(a => `${a.from_key}>${a.to_key}`)).toEqual([`depot:${DEP}>stop:${S3}`, `stop:${S3}>depot:${DEP}`]);
+    expect(archi[0]).toMatchObject({ source: "manual" });
+
+    // tutti gli altri: resta a posto anche il controllo
+    const tutti = await creaFuorilineaMancanti(P, UDP, [DEP], null);
+    if (!tutti.ok) throw new Error(tutti.errore);
+    expect(tutti.r).toMatchObject({ scopertiDopo: 0, giaPresenti: 0 });
+    expect(controllo((await prontoPerScheduler(P, UDP, { depotIds: [DEP], datiReali: false }))!, "archi_fuorilinea").livello).toBe("ok");
   });
 });

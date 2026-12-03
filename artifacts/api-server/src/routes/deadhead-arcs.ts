@@ -70,8 +70,9 @@ async function osrmRoute(points: [number, number][]): Promise<{ geometry: any; k
   }
 }
 
-/** Route con fallback haversine (linea retta, stima source='stima'). */
-async function routeOrEstimate(points: [number, number][]): Promise<{ geometry: any; km: number; min: number; source: string }> {
+/** Route con fallback haversine (linea retta, stima source='stima'). Lo usa anche
+ *  la creazione dei fuorilinea dei capolinea scoperti (lib/pronto-scheduler-db). */
+export async function routeOrEstimate(points: [number, number][]): Promise<{ geometry: any; km: number; min: number; source: string }> {
   const real = await osrmRoute(points);
   if (real) return { ...real, source: "osrm" };
   let km = 0;

@@ -199,6 +199,37 @@ export function capolineaSenzaArco(capolinea: Capolinea[], depositi: Deposito[],
     || (eDeposito(a.toKey, a.toType, a.toLat, a.toLon) && eCapolinea(c, a.fromKey, a.fromType, a.fromLat, a.fromLon))));
 }
 
+/** Un fuorilinea da creare per un capolinea scoperto: deposito → capolinea o il ritorno. */
+export interface FuorilineaDaCreare {
+  da: { key: string; type: "depot" | "terminus"; name: string; lat: number; lon: number };
+  a: { key: string; type: "depot" | "terminus"; name: string; lat: number; lon: number };
+  capolinea: string;
+  deposito: string;
+  verso: "uscita" | "rientro";
+}
+
+/**
+ * I fuorilinea che mancano ai capolinea scoperti: per ognuno, con ognuno dei
+ * depositi scelti, l'uscita (deposito → capolinea) e il rientro (capolinea →
+ * deposito). Il capo del capolinea è la sua fermata (stop:<id>), come lo
+ * riconosce capolineaSenzaArco. Un capolinea senza coordinate non si collega:
+ * resta nell'elenco dei saltati, col nome.
+ */
+export function fuorilineaDaCreare(scoperti: Capolinea[], depositi: Deposito[]): { daCreare: FuorilineaDaCreare[]; saltati: string[] } {
+  const daCreare: FuorilineaDaCreare[] = [];
+  const saltati: string[] = [];
+  for (const c of scoperti) {
+    if (c.lat == null || c.lon == null) { saltati.push(c.nome); continue; }
+    const cap = { key: `stop:${c.stopId}`, type: "terminus" as const, name: c.nome, lat: c.lat, lon: c.lon };
+    for (const d of depositi) {
+      const dep = { key: `depot:${d.id}`, type: "depot" as const, name: d.nome, lat: d.lat, lon: d.lon };
+      daCreare.push({ da: dep, a: cap, capolinea: c.nome, deposito: d.nome, verso: "uscita" });
+      daCreare.push({ da: cap, a: dep, capolinea: c.nome, deposito: d.nome, verso: "rientro" });
+    }
+  }
+  return { daCreare, saltati };
+}
+
 export function controlloArchi(capolinea: Capolinea[], depositi: Deposito[], archi: Arco[]): Controllo {
   const titolo = "Ogni capolinea ha il suo fuorilinea";
   if (!depositi.length) {
