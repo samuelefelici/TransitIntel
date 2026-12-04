@@ -1574,6 +1574,7 @@ exports[`turni macchina e VCSP, sul database > il giro VCSP di Argos fino allo s
   "rounds": 2,
   "routes": 2,
   "status": "running",
+  "tettoVetture": 3,
   "vehicleSource": "esplicite",
 }
 `;
@@ -2399,6 +2400,7 @@ exports[`turni macchina e VCSP, sul database > il giro VCSP di Argos fino allo s
     "routes": 2,
     "seedFromBest": true,
     "serviceType": "urbano",
+    "tettoVetture": 3,
     "timeLimit": 60,
     "vehicleSource": "esplicite",
   },
