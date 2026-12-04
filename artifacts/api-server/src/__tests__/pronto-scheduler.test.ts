@@ -8,7 +8,7 @@
  */
 import { describe, it, expect } from "vitest";
 import {
-  controlloUdp, controlloTipiMezzo, controlloDepositi, controlloArchi, capolineaSenzaArco,
+  controlloUdp, controlloTipiMezzo, mezziUsatiDalGiro, controlloDepositi, controlloArchi, capolineaSenzaArco,
   controlloMargini, controlloMarginiReali, controlloDatiReali, esito, messaggioRifiuto, conteggi, chiaveCoord,
   margineDaSegnalare, margineMin, fuorilineaDaCreare,
   type Arco, type Capolinea, type Deposito,
@@ -46,6 +46,26 @@ describe("i tipi di mezzo e i depositi", () => {
     const c = controlloTipiMezzo([{ routeId: "L1", etichetta: "81", tipo: null }, { routeId: "L2", etichetta: "22/24", tipo: null }, { routeId: "L3", etichetta: "3", tipo: "12m" }]);
     expect(c).toMatchObject({ livello: "errore", numero: 2, campioni: ["22/24", "81"] });
     expect(controlloTipiMezzo([{ routeId: "L3", etichetta: "3", tipo: "12m" }]).livello).toBe("ok");
+  });
+
+  it("ammessi che il giro legge diversamente: avviso, non errore", () => {
+    // il giro legge il tipo come tetto e, con piu' ammessi, un gradino sotto
+    expect(mezziUsatiDalGiro("10m", ["10m", "12m"])).toEqual(["10m", "pollicino"]);
+    expect(mezziUsatiDalGiro("12m", ["12m"])).toEqual(["12m"]);
+    expect(mezziUsatiDalGiro("pollicino", ["pollicino", "10m"])).toEqual(["pollicino"]);
+    const c = controlloTipiMezzo([
+      { routeId: "L1", etichetta: "30", tipo: "10m", ammesse: ["10m", "12m"] },
+      { routeId: "L2", etichetta: "1/4", tipo: "autosnodato", ammesse: ["autosnodato", "12m"] },
+      { routeId: "L3", etichetta: "C.S.", tipo: "10m", ammesse: ["pollicino", "10m"] },
+      { routeId: "L4", etichetta: "ADX", tipo: "autosnodato", ammesse: ["autosnodato"] },
+    ]);
+    expect(c).toMatchObject({ livello: "avviso", numero: 1 });
+    expect(c.campioni).toEqual(["30: dichiarati 10m, 12m → il giro usa 10m, pollicino"]);
+    // una linea senza tipo resta l'errore che ferma il giro
+    expect(controlloTipiMezzo([
+      { routeId: "L1", etichetta: "30", tipo: "10m", ammesse: ["10m", "12m"] },
+      { routeId: "L5", etichetta: "81", tipo: null },
+    ]).livello).toBe("errore");
   });
 
   it("depositi: nessuno del progetto è un errore, nessuno indicato un avviso, uno sconosciuto un errore", () => {

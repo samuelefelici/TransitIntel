@@ -222,6 +222,7 @@ export async function prontoPerScheduler(
   const lineaDi = new Map<string, string>();
   const etichetta = new Map<string, string>();
   const tipo = new Map<string, string | null>();
+  const ammesseDi = new Map<string, string[]>();
   for (const r of rows(await db.execute(sql`
     SELECT t.id::text AS trip, r.id::text AS route, COALESCE(NULLIF(r.short_name, ''), r.long_name, r.id::text) AS nome,
            r.attributes->'vehicleTypes' AS vt
@@ -232,6 +233,7 @@ export async function prontoPerScheduler(
     const vt = r.vt;
     const am = vt && Array.isArray(vt.ammesse) ? vt.ammesse.map(String) : [];
     tipo.set(String(r.route), am.length ? String(vt.preferita ?? am[0]) : null);
+    ammesseDi.set(String(r.route), am);
   }
 
   /* 1. l'UDP: le corse delle altre UDP con date in comune non sono «fuori» */
@@ -254,7 +256,9 @@ export async function prontoPerScheduler(
 
   /* 2. i tipi di mezzo delle linee che il giro userà */
   const linee = [...new Set([...tutte].map(id => lineaDi.get(id)).filter((x): x is string => !!x))];
-  controlli.push(controlloTipiMezzo(linee.map(r => ({ routeId: r, etichetta: etichetta.get(r) ?? r, tipo: tipo.get(r) ?? null }))));
+  controlli.push(controlloTipiMezzo(linee.map(r => ({
+    routeId: r, etichetta: etichetta.get(r) ?? r, tipo: tipo.get(r) ?? null, ammesse: ammesseDi.get(r) ?? [],
+  }))));
 
   /* 3. i depositi del progetto e quelli scelti */
   const delProgetto = await depositiDelProgetto(psProjectId);
