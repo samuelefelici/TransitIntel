@@ -1554,6 +1554,95 @@ def _nogood_vars(seq: dict[tuple[int, int], Any], forbidden: set[tuple[int, int]
     return [seq[k] for k in forbidden if k in seq and k not in esclusi]
 
 
+def mezzi_della_corsa(t: Trip, con_filobus: bool = True) -> list[str]:
+    """I tipi di mezzo che possono fare la corsa: il suo, se e' inchiodata;
+    altrimenti il dichiarato e un gradino sotto. Lo stesso criterio di
+    `trips_vehicle_compatible` e di `chain_servable_by_single_vehicle`.
+
+    `con_filobus=False` toglie il filobus dalle corse NON inchiodate: a pari
+    taglia del 12m, per loro serve solo in una catena con una corsa inchiodata
+    al filobus, e se nell'orario non ce n'e' nessuna e' un doppione del 12m
+    che raddoppia le variabili del modello senza cambiare niente."""
+    req = VEHICLE_SIZE.get(t.required_vehicle, 3)
+    return [vt for vt in VEHICLE_TYPES
+            if (t.forced and vt == t.required_vehicle)
+            or (not t.forced and can_vehicle_serve(VEHICLE_SIZE[vt], req)
+                and (con_filobus or vt != "filobus"))]
+
+
+def _sagoma_nel_modello(model: Any, trips: list[Trip], arcs: list[Arc],
+                        seq: dict[tuple[int, int], Any], locked: LockedPlan | None,
+                        tag: str, hint_chains: list[list[int]] | None = None) -> int:
+    """La sagoma DENTRO il modello ad archi.
+
+    Un arco dice solo che le sue due corse hanno un mezzo in comune, e la
+    compatibilita' non e' transitiva: autosnodato → 12m → 10m e' valida coppia
+    per coppia, ma nessun mezzo fa tutta la catena. Quelle catene si tagliavano
+    dopo il solve (`enforce_sagoma_chains`) e ogni taglio era una vettura che
+    il modello non aveva contato: il tetto di flotta saltava senza avviso.
+
+    Qui ogni corsa sceglie il tipo del mezzo che la fa (una booleana per tipo
+    possibile, esattamente una accesa) e ogni arco acceso porta un tipo che le
+    sue due corse ammettono entrambe: in ogni corsa entra al piu' un arco di
+    quel tipo e ne esce al piu' uno, e solo se la corsa ha quel tipo. E' il
+    flusso per tipo di mezzo: una catena del modello ha un mezzo solo per
+    costruzione e il numero di vetture del modello e' quello del piano. La
+    forma a flusso tiene stretto il rilassamento lineare: la versione con
+    l'uguaglianza condizionata sugli archi era giusta ma lenta (su 480 corse
+    in 60 s restava a 32 vetture contro 26).
+
+    Gli agganci del lucchetto restano fuori: li ha decisi l'operatore e non si
+    spezzano. Ritorna gli archi che hanno avuto bisogno di una scelta di tipo.
+    """
+    con_filobus = any(t.forced and t.required_vehicle == "filobus" for t in trips)
+    possibili = [mezzi_della_corsa(t, con_filobus) for t in trips]
+    bloccati = locked.arcs if locked else frozenset()
+    # la corsa e' di un tipo solo: una booleana per tipo possibile
+    tipo: list[dict[str, Any]] = []
+    for i, tipi in enumerate(possibili):
+        vs = {vt: model.new_bool_var(f"{tag}_t{i}_{vt}") for vt in tipi}
+        if vs:
+            model.add_exactly_one(vs.values())
+        tipo.append(vs)
+    entra: dict[tuple[int, str], list[Any]] = defaultdict(list)
+    esce: dict[tuple[int, str], list[Any]] = defaultdict(list)
+    scelte = 0
+    for a in arcs:
+        key = (a.i, a.j)
+        if key in bloccati:
+            continue
+        comuni = [vt for vt in possibili[a.i] if vt in tipo[a.j]]
+        if len(comuni) == 1:
+            # un tipo solo possibile: l'arco stesso e' «di quel tipo»
+            per_tipo = {comuni[0]: seq[key]}
+        else:
+            per_tipo = {vt: model.new_bool_var(f"{tag}_a{a.i}_{a.j}_{vt}") for vt in comuni}
+            # comuni vuoto non capita (l'arco non esisterebbe): l'arco resta spento
+            model.add(seq[key] == sum(per_tipo.values()))
+            scelte += 1
+        for vt, x in per_tipo.items():
+            esce[(a.i, vt)].append(x)
+            entra[(a.j, vt)].append(x)
+    for (i, vt), xs in esce.items():
+        model.add(sum(xs) <= tipo[i][vt])
+    for (j, vt), xs in entra.items():
+        model.add(sum(xs) <= tipo[j][vt])
+    # partenza a caldo: alle catene che un mezzo solo puo' fare si suggerisce
+    # quel mezzo; le altre (scale ereditate) restano senza suggerimento
+    for c in hint_chains or []:
+        comuni_c = set(possibili[c[0]]) if c else set()
+        for i in c:
+            comuni_c &= set(possibili[i])
+        if not comuni_c:
+            continue
+        scelto = assign_vehicle_type(c, trips)
+        vt = scelto if scelto in comuni_c else sorted(comuni_c, key=lambda x: -VEHICLE_SIZE[x])[0]
+        for i in c:
+            for altro, var in tipo[i].items():
+                model.add_hint(var, 1 if altro == vt else 0)
+    return scelte
+
+
 def _scorpora(chains: list[list[int]], locked: LockedPlan | None
               ) -> tuple[list[list[int]], list[list[int]]]:
     """(catene libere, catene bloccate). Le euristiche che rimaneggiano le
@@ -1818,6 +1907,7 @@ def solve_vsp_cost_based(
     num_vehicles = model.new_int_var(0, n, "nv")
     model.add(num_vehicles == sum(first))
     _pin_locked(model, seq, first, last, locked)
+    _sagoma_nel_modello(model, trips, arcs, seq, locked, "c", warmstart_chains)
 
     # FIX-3: NO-GOOD CUTS - forza diversità strutturale rispetto a soluzioni già viste
     nogood_count = 0
@@ -2061,6 +2151,7 @@ def solve_vsp_lexicographic(
     nv1 = model1.new_int_var(0, n, "nv1")
     model1.add(nv1 == sum(first1))
     _pin_locked(model1, seq1, first1, last1, locked)
+    _sagoma_nel_modello(model1, trips, arcs, seq1, locked, "l1", warmstart_chains)
 
     if forbidden_arc_sets:
         for forbidden in forbidden_arc_sets:
@@ -2119,6 +2210,7 @@ def solve_vsp_lexicographic(
     nv2 = model2.new_int_var(0, n, "nv2")
     model2.add(nv2 == sum(first2))
     _pin_locked(model2, seq2, first2, last2, locked)
+    _sagoma_nel_modello(model2, trips, arcs, seq2, locked, "l2", phase1_chains)
     # ★ vincolo lessicografico ★
     # Se la fase 1 è OPTIMAL, best_nv È il minimo → blocca `==`. Se invece è solo
     # FEASIBLE (timeout), best_nv NON è dimostrato minimo: con `==` la fase 2
@@ -2252,6 +2344,9 @@ def solve_vsp_feasibility_with_bound(
     model.add(nv == sum(first))
     model.add(nv <= max_vehicles)         # ★ HARD BOUND ★
     _pin_locked(model, seq, first, last, locked)
+    # la sagoma nel modello: senza, il bound valeva su catene che poi si
+    # spezzavano, e il piano finale usciva sopra il tetto
+    _sagoma_nel_modello(model, trips, arcs, seq, locked, "b", warmstart_chains)
 
     # Objective: minimize nv (con peso DOMINANTE) + costo variabile tie-breaker.
     # In questo modo se anche nv-1 è feasible, il solver ce lo dirà gratis.
@@ -3899,6 +3994,10 @@ def optimize_vsp_multi_scenario(
         diverse_ws = [greedy_chains]
     if seed_chains:
         diverse_ws = [seed_chains] + diverse_ws
+    # Semi coerenti con la sagoma: il modello ora la impone, e un seme con una
+    # catena a scala sarebbe un suggerimento impossibile da seguire (il solver
+    # perde tempo a ripararlo invece di partire da una soluzione valida).
+    diverse_ws = [enforce_sagoma_chains(ws, trips, locked=locked)[0] for ws in diverse_ws]
 
     # FIX-3: accumula set di archi delle soluzioni già esplorate per no-good cuts
     forbidden_arc_sets: list[set[tuple[int, int]]] = []
@@ -4578,6 +4677,21 @@ def run(data: dict) -> dict:
     if tardy_splits:
         sagoma_splits += tardy_splits
         log(f"  [VSP-SAGOMA] altre {tardy_splits} catene spezzate in chiusura")
+    # Il tetto di flotta si riverifica sul piano FINALE: un taglio dopo il
+    # solve vincolato (sagoma, normativa) aggiunge vetture, e senza questo
+    # controllo il piano usciva sopra il tetto senza dirlo.
+    if (fleet_cap is not None and fleet_infeasibility is None
+            and len(improved_chains) > fleet_cap):
+        fleet_infeasibility = {
+            "required": len(improved_chains),
+            "available": fleet_cap,
+            "deficit": len(improved_chains) - fleet_cap,
+            "status": "SUPERATO_DOPO_I_TAGLI",
+            "note": ("Il piano finale supera la flotta indicata: servono "
+                     f"{len(improved_chains)} veicoli, disponibili {fleet_cap}, "
+                     f"dopo {sagoma_splits} catene spezzate per la sagoma."),
+        }
+        log(f"  [VSP-FLEET] piano finale oltre il tetto: {len(improved_chains)} > {fleet_cap}")
     # Il lucchetto, verifica finale: per costruzione ogni fase lo rispetta
     # (vincolo nel CP-SAT, scorporo nelle euristiche). Se qui manca qualcosa
     # e' un difetto del programma e va detto, non coperto con un turno che

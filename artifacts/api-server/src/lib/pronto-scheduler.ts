@@ -125,16 +125,58 @@ export function controlloUdp(d: DatiUdp): Controllo {
 
 /* ──────────────────────────── i mezzi ──────────────────────────── */
 
-export function controlloTipiMezzo(linee: { routeId: string; etichetta: string; tipo: string | null }[]): Controllo {
+/* Taglie della scala dei mezzi, come in optimizer_common.py. */
+const TAGLIA: Record<string, number> = { autosnodato: 4, filobus: 3, "12m": 3, "10m": 2, pollicino: 1 };
+const DI_TAGLIA: Record<number, string> = { 4: "autosnodato", 3: "12m", 2: "10m", 1: "pollicino" };
+
+/**
+ * I mezzi che il giro usa davvero su una linea: legge il tipo (il mezzo
+ * giusto, che e' anche il tetto di sagoma) e, se gli ammessi sono piu' d'uno,
+ * concede UN gradino sotto. Quali siano gli ammessi non lo guarda: un 12m fra
+ * gli ammessi di una linea da 10m non circola mai, e il pollicino circola
+ * anche se non c'e'.
+ */
+export function mezziUsatiDalGiro(tipo: string, ammesse: string[]): string[] {
+  if (ammesse.length <= 1) return [tipo];
+  const t = TAGLIA[tipo] ?? 3;
+  return t > 1 ? [tipo, DI_TAGLIA[t - 1]] : [tipo];
+}
+
+function taglie(tipi: string[]): string {
+  return [...new Set(tipi.map(t => TAGLIA[t] ?? 3))].sort().join(",");
+}
+
+export function controlloTipiMezzo(
+  linee: { routeId: string; etichetta: string; tipo: string | null; ammesse?: string[] }[],
+): Controllo {
   const titolo = "Ogni linea ha il tipo di mezzo";
+  const ordina = (a: string, b: string) => a.localeCompare(b, "it", { numeric: true });
   const senza = linee.filter(l => !l.tipo);
-  if (!senza.length) return ok("tipi_mezzo", titolo, `${linee.length} linee, tutte col tipo di mezzo dichiarato.`);
-  return {
-    chiave: "tipi_mezzo", livello: "errore", titolo, numero: senza.length,
-    dettaglio: `${senza.length} linee senza tipo di mezzo dichiarato: il giro le rifiuta, o le mette su un tipo di comodo che non è il loro.`,
-    campioni: senza.map(l => l.etichetta).sort((a, b) => a.localeCompare(b, "it", { numeric: true })).slice(0, CAMPIONI),
-    rimedio: "Dichiara il tipo di mezzo della linea (Ispettore → linea → Tipologia di vettura).",
-  };
+  if (senza.length) {
+    return {
+      chiave: "tipi_mezzo", livello: "errore", titolo, numero: senza.length,
+      dettaglio: `${senza.length} linee senza tipo di mezzo dichiarato: il giro le rifiuta, o le mette su un tipo di comodo che non è il loro.`,
+      campioni: senza.map(l => l.etichetta).sort(ordina).slice(0, CAMPIONI),
+      rimedio: "Dichiara il tipo di mezzo della linea (Ispettore → linea → Tipologia di vettura).",
+    };
+  }
+  // Dichiarazioni che il giro legge diversamente da come sono scritte: non
+  // fermano il giro, ma il piano usera' mezzi che l'operatore non ha scelto.
+  const discordi = linee
+    .filter(l => l.tipo && Array.isArray(l.ammesse) && l.ammesse.length > 0)
+    .map(l => ({ l, usati: mezziUsatiDalGiro(l.tipo as string, l.ammesse as string[]) }))
+    .filter(({ l, usati }) => taglie(l.ammesse as string[]) !== taglie(usati));
+  if (discordi.length) {
+    return {
+      chiave: "tipi_mezzo", livello: "avviso", titolo, numero: discordi.length,
+      dettaglio: `${discordi.length} linee dichiarano mezzi ammessi diversi da quelli che il giro usa: il giro legge solo il tipo (il mezzo più grande che passa) e, con più di un ammesso, un gradino sotto.`,
+      campioni: discordi
+        .map(({ l, usati }) => `${l.etichetta}: dichiarati ${(l.ammesse as string[]).join(", ")} → il giro usa ${usati.join(", ")}`)
+        .sort(ordina).slice(0, CAMPIONI),
+      rimedio: "Allinea la dichiarazione: tipo = il mezzo più grande che passa sulla linea; ammessi = quello e, se va bene, un gradino sotto (Ispettore → linea → Tipologia di vettura).",
+    };
+  }
+  return ok("tipi_mezzo", titolo, `${linee.length} linee, tutte col tipo di mezzo dichiarato.`);
 }
 
 /* ─────────────────────────── i depositi ─────────────────────────── */

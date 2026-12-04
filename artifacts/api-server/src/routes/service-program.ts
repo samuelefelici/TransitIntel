@@ -1646,6 +1646,12 @@ router.post("/service-program/agent-optimize", async (req, res) => {
       const ids = Array.isArray(b.depotIds) && b.depotIds.length > 0 ? new Set(b.depotIds.map(String)) : null;
       depotsSel = pts.filter(p => !ids || ids.has(p.id)).map(p => ({ id: p.id }));
     }
+    // Il tetto di vetture chiesto (somma dei cap dei depositi, se tutti ne
+    // hanno uno): sta nei parametri del giro, cosi' chi legge l'esito vede
+    // il tetto accanto alle vetture usate e all'eventuale flotta insufficiente.
+    const tettoVetture = depotsSel && depotsSel.length > 0
+      && depotsSel.every((d: any) => Number.isFinite(Number(d?.maxVehicles)) && Number(d.maxVehicles) > 0)
+      ? depotsSel.reduce((tot: number, d: any) => tot + Number(d.maxVehicles), 0) : null;
 
     const intensity = ["fast", "normal", "deep", "extreme"].includes(b.intensity) ? b.intensity : "normal";
     const timeLimit = Number.isFinite(Number(b.timeLimit)) && Number(b.timeLimit) > 0
@@ -1729,6 +1735,7 @@ router.post("/service-program/agent-optimize", async (req, res) => {
       params: {
         date: rawDate, mode, intensity, timeLimit, serviceType,
         routes: routes.length, vehicleSource, feedSource, depots: depotsSel?.length ?? 0,
+        tettoVetture,
         ...(udpRefresh ? { udpRefresh } : {}),
         // quali profili delle regole ha usato il giro (due giri con profili diversi non si confrontano)
         profiliRegole: profiliUsati,
@@ -1831,6 +1838,7 @@ router.post("/service-program/agent-optimize", async (req, res) => {
       vehicleSource,
       feedSource,
       depots: depotsSel?.length ?? 0,
+      tettoVetture,
       ...(udpRefresh ? { udpRefresh } : {}),
       ...(mode === "vcsp" ? { rounds: runBody.vcsp.rounds, probes: runBody.vcsp.probes } : {}),
       hint: "Interroga GET /service-program/agent-optimize/{jobId} per progresso e risultato (attendi ~60-90s tra un controllo e l'altro)",
