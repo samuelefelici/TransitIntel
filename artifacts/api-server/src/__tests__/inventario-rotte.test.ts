@@ -28,6 +28,7 @@ import cronRouter from "../routes/cron";
 import { argosWatchCronRouter } from "../routes/argos-watch";
 import { weatherCronRouter } from "../routes/weather";
 import caronteRouter from "../routes/caronte";
+import connettoreBigliettazioneRouter from "../routes/connettore-bigliettazione";
 import gtfsRtRouter from "../routes/gtfs-rt";
 import networkShareRouter from "../routes/network-share";
 import datiApertiRouter from "../routes/dati-aperti";
@@ -92,15 +93,15 @@ describe("inventario delle rotte", () => {
     const attesi = [
       /* aspettaAzienda non è un router: lascia passare quando l'azienda è stata letta una volta (tappa 6.5) */
       healthRouter, aspettaAzienda, authRouter, accountRouter, contestoCron, cronRouter, argosWatchCronRouter, weatherCronRouter,
-      caronteRouter, gtfsRtRouter, datiApertiRouter, networkShareRouter, timetableMapShareRouter,
+      caronteRouter, connettoreBigliettazioneRouter, gtfsRtRouter, datiApertiRouter, networkShareRouter, timetableMapShareRouter,
     ];
     const prima = pila.slice(0, posAuth).map((s) => s.handle);
     expect(prima).toHaveLength(attesi.length);
     for (const r of attesi) expect(prima).toContain(r);
   });
 
-  it("prima del login le rotte sono un elenco chiuso (Caronte e GTFS-RT a parte: hanno la loro chiave sul router)", () => {
-    const conChiave = [caronteRouter, gtfsRtRouter];
+  it("prima del login le rotte sono un elenco chiuso (Caronte, il connettore della bigliettazione e GTFS-RT a parte: hanno la loro chiave sul router)", () => {
+    const conChiave = [caronteRouter, connettoreBigliettazioneRouter, gtfsRtRouter];
     const elenco = pila.slice(0, posAuth).filter((s) => !conChiave.includes(s.handle))
       .flatMap((s) => rotte(s.handle)).map((r) => `${r.metodo} ${r.percorso}`).sort();
     expect(elenco).toEqual(PRIMA_DEL_LOGIN);

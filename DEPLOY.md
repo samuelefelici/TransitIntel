@@ -2361,6 +2361,87 @@ nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
 
+### Il connettore della bigliettazione: la polimetrica senza file (tappa 7.43, migrazione 0070)
+
+Con la 7.42 i due file della polimetrica li prepara uno script, ma vanno
+comunque scaricati e caricati a mano. Ora c'è un **connettore**: un
+programmino per Windows che gira su un computer dell'azienda che vede il
+database della bigliettazione e, quando in Cerbero si preme **«Aggiorna
+dalla bigliettazione»**, legge la polimetrica e la manda da solo.
+
+**Dove**: pagina Polimetriche, un import, «Confronto con la bigliettazione»,
+riquadro «Connettore della bigliettazione» (sopra i due file a mano, che
+restano). «Crea il connettore» scarica `connettore-bigliettazione.ps1` con
+dentro l'indirizzo di Cerbero e la chiave; poi il riquadro dice se è
+collegato, da quale computer, com'è andato l'ultimo aggiornamento, e ha
+«Aggiorna dalla bigliettazione», «Scarica di nuovo» e «Scollega».
+
+**Come si installa**: sul computer da cui si entra nel database con SQL Server
+Management Studio, tasto destro sul file › «Esegui con PowerShell». Chiede il
+server, il database e il tipo di accesso, prova a leggere (come lo script
+della 7.42: se la struttura non è quella attesa scrive `struttura.txt` sul
+Desktop), si fa vedere da Cerbero e poi si installa: un'attività pianificata
+di Windows lo fa partire nascosto a ogni accesso di quell'utente. Impostazioni
+e diario in `%LOCALAPPDATA%\Cerbero\Connettore bigliettazione`. Si toglie con
+`-Disinstalla` (e «Scollega» in Cerbero). Perché un aggiornamento parta il
+computer deve essere acceso con l'utente entrato in Windows; se non lo è,
+la richiesta aspetta e parte appena il connettore si fa sentire.
+
+**Come funziona**: ogni 15 secondi il connettore chiede a Cerbero se c'è da
+fare (`GET /api/connettore-bigliettazione/prossimo`: 204 niente, 200 con
+l'id dell'aggiornamento). Se c'è, fa le stesse due letture dello script della
+7.42 (un test controlla che siano identiche) e manda i due CSV compressi
+(`POST /api/connettore-bigliettazione/risultato`), oppure il motivo per cui
+non è riuscito. Cerbero li passa dagli stessi controlli dell'import a mano e
+li carica a nome di chi ha premuto il pulsante; se qualcosa non va resta la
+polimetrica di prima e il riquadro mostra l'errore. Un aggiornamento preso e
+mai finito si riprende dopo 10 minuti.
+
+**Sicurezza**:
+- Cerbero non manda mai comandi al database: il connettore sa fare solo
+  quelle due letture, scritte nel file (`ApplicationIntent=ReadOnly`, nessuna
+  scrittura nel testo: c'è un test). Solo rete e tariffe, nessun dato di
+  persone.
+- La chiave la genera Cerbero (32 byte casuali); nel database resta solo la
+  sua impronta SHA-256 e non si vede mai, nemmeno nel pannello: va solo nel
+  file scaricato. «Scarica di nuovo» crea una chiave nuova e spegne la
+  vecchia; «Scollega» spegne tutto.
+- Al primo avvio la chiave esce dal file scaricato e, con la password di SQL
+  Server se serve, si salva protetta da Windows (DPAPI): solo quell'utente, su
+  quel computer, la rilegge. Nel file non c'è nessuna password.
+- La chiave viaggia solo in https e mai dietro un redirect. Le rotte del
+  connettore stanno prima del login, con la loro chiave (come Caronte) e al
+  massimo 30 richieste al minuto per indirizzo. Il corpo del risultato lo
+  legge solo la sua rotta, dopo la chiave: fino a 30 MB per file, come
+  l'import a mano (64 MB scompattati in tutto). Tutte le altre richieste
+  restano a 4 MB (`middlewares/corpo-json.ts`).
+- Le scritture del connettore entrano nel registro delle modifiche come
+  `connettore-bigliettazione`, a nome di chi ha chiesto l'aggiornamento.
+
+Provato da capo a fondo con Cerbero, un SQL Server 2022 e PowerShell 7, su
+tabelle e dati inventati: installazione, aggiornamento, struttura diversa,
+chiave revocata. Su Windows va provato la prima volta col computer vero
+(PowerShell 5.1 e l'attività pianificata).
+
+- Migrazione **0070**: tabella `connettore_bigliettazione` (una riga sola:
+  impronta della chiave, l'aggiornamento chiesto, l'ultimo esito, l'ultimo
+  contatto), di `cerbero_owner`, nel registro delle modifiche (della chiave
+  solo il nome della colonna; l'ultimo contatto escluso, cambia ogni minuto).
+  Si aggiunge e basta.
+- Rotte nuove, nell'area Tariffe (leggere: chi vede le tariffe; il resto: chi
+  le scrive): `GET /api/fares/polimetriche/connettore`, `POST …/connettore/chiave`,
+  `POST …/connettore/richiesta`, `DELETE /api/fares/polimetriche/connettore`.
+
+**Dopo il deploy**: niente da fare su Coolify. Nessuna variabile, nessuna
+Watch Path nuova. Chi segue le tariffe crea il connettore dal pannello e lo
+installa sul computer giusto; scegliere quale computer e quale utente di
+Windows (meglio uno che entra nel database in sola lettura) spetta
+all'azienda.
+
+**Rollback**: immagine precedente. La tabella resta e non dà fastidio; il
+connettore installato viene rifiutato e riprova ogni pochi minuti, senza
+fare niente, finché non lo si toglie con `-Disinstalla`.
+
 ### La polimetrica della bigliettazione: lo script che prepara i due file (tappa 7.42)
 
 Il confronto con la bigliettazione (6.34) vuole due CSV, ma le query per

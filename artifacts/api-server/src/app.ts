@@ -6,6 +6,7 @@ import router from "./routes";
 import { logger, getRequestId } from "./lib/logger";
 import { errorHandler } from "./middlewares/error-handler";
 import { globalLimiter } from "./middlewares/rate-limit";
+import { corpoJson } from "./middlewares/corpo-json";
 import { agentAttribution } from "./lib/agent-context";
 import { contestoRichiesta } from "./lib/contesto-http";
 import { comprimiRisposte } from "./middlewares/comprimi";
@@ -95,10 +96,9 @@ app.use(cors({
   credentials: true,
 }));
 app.use(cookieParser());
-// Limite di default contenuto (era 100mb → memory-DoS anche sulle route
-// pubbliche pre-auth). 4mb copre i payload JSON bulk legittimi (generazione
-// corse, import stops manuale); i file veri passano da multer, non da qui.
-app.use(express.json({ limit: "4mb" }));
+// Il corpo JSON: 4 MB al massimo, tranne i file del connettore della
+// bigliettazione che legge la sua rotta dopo la chiave (middlewares/corpo-json.ts).
+app.use(corpoJson());
 app.use(express.urlencoded({ extended: true, limit: "4mb" }));
 
 // Rate limiting — bucket per utente autenticato (3000/min) o per IP (600/min)
