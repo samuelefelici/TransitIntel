@@ -479,7 +479,11 @@ DO $$
 DECLARE st jsonb := registro.stato();
 BEGIN
   ASSERT (st ->> 'attivo')::boolean AND st ->> 'base_giuridica' = 'prova' AND (st ->> 'anonimizza_dopo_mesi')::int = 12
-         AND jsonb_array_length(st -> 'tabelle') = 80, format('stato: %s', st);
+         AND jsonb_array_length(st -> 'tabelle') = 81, format('stato: %s', st);
+  ASSERT (SELECT count(*) FROM registro.sorvegliate
+           WHERE tabella = 'public.connettore_bigliettazione' AND con_valori
+             AND solo_nome @> ARRAY['chiave_hash'] AND escluse @> ARRAY['visto_il', 'visto_computer', 'visto_versione']) = 1,
+    'connettore della bigliettazione (migrazione 0071): la chiave solo come nome, l''ultimo contatto fuori dal registro';
   ASSERT (SELECT count(*) FROM registro.sorvegliate
            WHERE tabella IN ('public.ncc_conducenti', 'public.ncc_servizi') AND NOT con_valori
              AND NOT valori_di && ARRAY['nome', 'cognome', 'nome_proprio', 'chiave', 'destinazione', 'nota', 'inizio', 'fine']) = 2,

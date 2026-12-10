@@ -150,6 +150,55 @@ describe("lo script per Windows che prepara i due file (tappa 7.42)", () => {
   });
 });
 
+describe("il connettore della bigliettazione per Windows (tappa 7.43)", () => {
+  const cartella = join(__dirname, "../../../transitintel/public/strumenti");
+  const script = readFileSync(join(cartella, "connettore-bigliettazione.ps1"));
+  const testo = script.toString("utf8");
+  const estrazione = readFileSync(join(cartella, "estrai-polimetrica.ps1")).toString("utf8");
+  const colonne = (m: RegExpMatchArray | null) => (m ? m[1]!.split(",").map((c) => c.trim().replace(/^'|'$/g, "")) : null);
+  /* il blocco delle tabelle e le due letture: uguali a quelli dello script che prepara i file a mano */
+  const tabelle = (t: string) => t.match(/\$TABELLE = \[ordered\]@\{[^}]*\}/)?.[0];
+  const lettura = (t: string, cosa: "punti" | "polimetrica") =>
+    (cosa === "punti" ? t.match(/\$punti = Leggi \$conn @"\r?\n([\s\S]*?)\r?\n"@/) : t.match(/\$polimetrica = Leggi \$conn @"\r?\n([\s\S]*?)\r?\n"@/))?.[1];
+
+  it("manda le colonne che Cerbero legge, nello stesso ordine", () => {
+    expect(colonne(testo.match(/\$INTESTAZIONE_PUNTI = @\(([^)]*)\)/))).toEqual([...COLONNE_PUNTI]);
+    expect(colonne(testo.match(/\$INTESTAZIONE_RIGHE = @\(([^)]*)\)/))).toEqual([...COLONNE_RIGHE]);
+  });
+
+  it("legge le stesse tabelle, con le stesse due interrogazioni, dello script che prepara i file a mano", () => {
+    expect(tabelle(testo)).toBeDefined();
+    expect(tabelle(testo)).toBe(tabelle(estrazione));
+    for (const cosa of ["punti", "polimetrica"] as const) {
+      expect(lettura(testo, cosa), cosa).toMatch(/^SELECT /);
+      expect(lettura(testo, cosa), cosa).toBe(lettura(estrazione, cosa));
+    }
+  });
+
+  it("comincia col BOM: senza, Windows PowerShell legge male le lettere accentate", () => {
+    expect([...script.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+  });
+
+  it("fa solo letture, e lo dice al server", () => {
+    expect(testo).not.toMatch(/\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|MERGE|EXEC|CREATE|GRANT)\b/);
+    expect(testo).toMatch(/\$b\['ApplicationIntent'\] = 'ReadOnly'/);
+  });
+
+  it("indirizzo e chiave li scrive Cerbero allo scaricamento; nessuna parola d'accesso nel file", () => {
+    expect(testo.split("'__INDIRIZZO_DI_CERBERO__'").length).toBe(2);
+    expect(testo.split("'__CHIAVE_DEL_CONNETTORE__'").length).toBe(2);
+    expect(testo).not.toMatch(/Password\s*=|Pwd\s*=|User ID\s*=|https?:\/\/[a-z0-9]/i);
+    expect(testo).not.toMatch(/cb_[A-Za-z0-9_-]{43}/);
+    /* la password e la chiave si salvano solo protette da Windows (DPAPI: senza -Key) */
+    expect(testo).not.toMatch(/(ConvertFrom|ConvertTo)-SecureString[^\n]*-Key/);
+  });
+
+  it("la chiave va solo all'indirizzo di Cerbero, cifrata", () => {
+    expect(testo).toMatch(/\$req\.AllowAutoRedirect = \$false/);
+    expect(testo).toMatch(/if \(\$indirizzo -notmatch '\^https:\/\/'/);
+  });
+});
+
 describe("i confronti", () => {
   it("un codice vale senza gli zeri davanti e senza badare alle maiuscole", () => {
     expect(["051", "51", " bs024 ", "000", "A01"].map(normaCodice)).toEqual(["51", "51", "BS024", "0", "A01"]);
