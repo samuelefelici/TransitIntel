@@ -2,9 +2,11 @@
  * La polimetrica della bigliettazione (tappa 6.34): la lettura dei due CSV e
  * la proposta di abbinamento delle linee. Senza database.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import {
-  abbinaPunti, candidateDellaLinea, fermateNelVerso, leggiCsvPunti, leggiCsvRighe, normaCodice, paroleDelNome, percorsiCandidati, puntiRitrovati,
+  abbinaPunti, candidateDellaLinea, COLONNE_PUNTI, COLONNE_RIGHE, fermateNelVerso, leggiCsvPunti, leggiCsvRighe, normaCodice, paroleDelNome, percorsiCandidati, puntiRitrovati,
   type FermataPercorso, type LineaAzienda,
 } from "../lib/polimetrica-ufficiale";
 
@@ -38,6 +40,16 @@ describe("il file dei punti tariffari", () => {
     const r = leggiCsvPunti("\uFEFFKM;Linea;Percorso;Direzione;Ordine;Codice;Altro\r\n12,35;a1;0;1;1;051;x\r\n");
     expect(r.errori).toEqual([]);
     expect(r.righe).toEqual([{ linea: "A1", percorso: "0", direzione: "1", ordine: 1, codice: "051", nome: null, nodo: null, km: 12.35 }]);
+  });
+
+  it("con la tabulazione e la parola NULL, come li scrive un export fatto a mano dal database", () => {
+    const r = leggiCsvPunti("linea\tpercorso\tdirezione\tordine\tcodice\tnome\tnodo\tkm\nB2\t1\tA\t1\t40\tPiana, centro\tNULL\t0.000\nB2\t1\tA\t2\t41\tnull\t40\t2.500\nB2\t1\tA\t3\t42\tColle\tNULL\tNULL\n");
+    expect(r.errori).toEqual([]);
+    expect(r.saltate).toBe(1);
+    expect(r.righe).toEqual([
+      { linea: "B2", percorso: "1", direzione: "A", ordine: 1, codice: "40", nome: "Piana, centro", nodo: null, km: 0 },
+      { linea: "B2", percorso: "1", direzione: "A", ordine: 2, codice: "41", nome: null, nodo: "40", km: 2.5 },
+    ]);
   });
 
   it("un punto senza km resta fuori e si conta; non è un errore", () => {
@@ -87,6 +99,12 @@ describe("il file della polimetrica", () => {
     expect(r.righe.map((x) => [x.km, x.tariffario, x.fascia, x.forzata])).toEqual([[null, null, null, false], [4, null, 0, true], [4, null, 2, true], [4, null, 2, false]]);
   });
 
+  it("NULL vale vuoto: percorso e direzione per tutti, niente tariffario, non forzata", () => {
+    const r = leggiCsvRighe("linea;percorso;direzione;da;a;km;tariffario;fascia;forzata\nX;NULL;NULL;1;2;8,5;NULL;2;NULL\n");
+    expect(r.errori).toEqual([]);
+    expect(r.righe).toEqual([{ linea: "X", percorso: "", direzione: "", da: "1", a: "2", km: 8.5, tariffario: null, fascia: 2, forzata: false }]);
+  });
+
   it("percorso e direzione vuoti: la riga vale per tutti, e si legge", () => {
     const r = leggiCsvRighe("linea,percorso,direzione,da,a,km,fascia,forzata\nX,,,1,2,8,2,true\nX,0,1,1,2,7.5,2,false\nX,,,1,2,9,2,true\n");
     expect(r.righe).toEqual([]);
@@ -105,6 +123,30 @@ describe("il file della polimetrica", () => {
       "riga 5: la coppia 1 → 4 della linea X (percorso 0, direzione 1) c'è già alla riga 4",
     ]);
     expect(leggiCsvRighe("linea,percorso,direzione,da,a,km,fascia\n").errori).toEqual(["il file non ha nessuna riga di polimetrica"]);
+  });
+});
+
+describe("lo script per Windows che prepara i due file (tappa 7.42)", () => {
+  const script = readFileSync(join(__dirname, "../../../transitintel/public/strumenti/estrai-polimetrica.ps1"));
+  const testo = script.toString("utf8");
+  const colonne = (m: RegExpMatchArray | null) => (m ? m[1]!.split(",").map((c) => c.trim().replace(/^'|'$/g, "")) : null);
+
+  it("scrive le colonne che Cerbero legge, nello stesso ordine", () => {
+    expect(colonne(testo.match(/Scrivi \$filePunti @\(([^)]*)\)/))).toEqual([...COLONNE_PUNTI]);
+    expect(colonne(testo.match(/Scrivi \$fileRighe @\(([^)]*)\)/))).toEqual([...COLONNE_RIGHE]);
+  });
+
+  it("comincia col BOM: senza, Windows PowerShell legge male le lettere accentate", () => {
+    expect([...script.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+  });
+
+  it("fa solo letture, e lo dice al server", () => {
+    expect(testo).not.toMatch(/\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|MERGE|EXEC|CREATE|GRANT)\b/);
+    expect(testo).toMatch(/\$b\['ApplicationIntent'\] = 'ReadOnly'/);
+  });
+
+  it("non contiene indirizzi né parole d'accesso: server, database e utente li chiede", () => {
+    expect(testo).not.toMatch(/Password\s*=|Pwd\s*=|User ID\s*=|https?:\/\//i);
   });
 });
 

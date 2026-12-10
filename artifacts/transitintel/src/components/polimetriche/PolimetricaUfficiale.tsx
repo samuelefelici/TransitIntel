@@ -11,7 +11,7 @@
  * I conti in lib/polimetrica-ufficiale.ts.
  */
 import React from "react";
-import { Check, ChevronDown, FileText, GitCompareArrows, ListChecks, Loader2, Search, Trash2, Upload, Wand2 } from "lucide-react";
+import { Check, ChevronDown, Download, FileText, GitCompareArrows, ListChecks, Loader2, Search, Trash2, Upload, Wand2 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useAzienda } from "@/hooks/use-azienda";
 import { useToast } from "@/hooks/use-toast";
@@ -28,6 +28,9 @@ import {
 const ESCLUSA = "esclusa";
 const DI_LINEA = "linea:";
 const FILTRI: Filtro[] = ["tutte", "da_abbinare", "abbinata", "esclusa"];
+
+/* lo script per Windows che prepara i due file dal database della bigliettazione (tappa 7.42) */
+const SCRIPT = `${import.meta.env.BASE_URL}strumenti/estrai-polimetrica.ps1`;
 
 const COLONNE = [
   ["Punti tariffari", "linea, percorso, direzione, ordine, codice, nome, nodo, km",
@@ -163,11 +166,23 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
             {stato.caricamento ? "Sostituisci" : "Carica"}
           </button>
         </div>
-        <details className="text-[11px] text-emerald-300/70">
+        <details className="text-[11px] text-emerald-300/70" open={!stato.caricamento}>
           <summary className="cursor-pointer select-none flex items-center gap-1 w-fit hover:text-emerald-200">
-            <ChevronDown className="w-3 h-3" /> Come sono fatti i due file
+            <ChevronDown className="w-3 h-3" /> Come si preparano i due file
           </summary>
           <div className="mt-2 space-y-2 max-w-3xl">
+            <div className="rounded-lg border border-emerald-800/40 bg-emerald-950/40 p-2.5 space-y-1.5">
+              <p className="text-emerald-100 font-medium">Dal database della bigliettazione{sistema ? ` (${sistema})` : ""}, con lo script per Windows</p>
+              <ol className="list-decimal pl-4 space-y-1">
+                <li>
+                  Scarica <a href={SCRIPT} download className="text-emerald-200 underline underline-offset-2 hover:text-emerald-100 inline-flex items-center gap-1">
+                    <Download className="w-3 h-3" />estrai-polimetrica.ps1</a> sul computer da cui entri nel database con SQL Server Management Studio.
+                </li>
+                <li>Tasto destro sul file › «Esegui con PowerShell». Chiede il nome del server e del database, quelli che vedi in Management Studio, e come entri (utente di Windows, oppure utente e password di SQL Server). Fa solo letture.</li>
+                <li>Sul Desktop trovi la cartella «Polimetrica per Cerbero» con <span className="font-mono">punti.csv</span> e <span className="font-mono">polimetrica.csv</span>: caricali qui sopra.</li>
+              </ol>
+              <p>Se le tabelle del database sono diverse da quelle attese, lo script si ferma e scrive <span className="font-mono">struttura.txt</span> con i soli nomi delle colonne, nessun dato: mandalo a chi segue Cerbero.</p>
+            </div>
             {COLONNE.map(([nome, colonne, nota]) => (
               <div key={nome}>
                 <p className="text-emerald-100 font-medium">{nome}</p>
@@ -175,7 +190,7 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
                 <p>{nota}</p>
               </div>
             ))}
-            <p>Con l'intestazione; le colonne in qualunque ordine, quelle in più si ignorano. Separatore virgola o punto e virgola. Solo rete e tariffe: nessun dato di persone.</p>
+            <p>Con l'intestazione; le colonne in qualunque ordine, quelle in più si ignorano. Separatore virgola, punto e virgola o tabulazione; NULL vale vuoto. Solo rete e tariffe: nessun dato di persone.</p>
           </div>
         </details>
       </section>
