@@ -51,6 +51,8 @@ export interface ServizioNcc {
   verificato: boolean;
   /** il viaggio di più giorni di cui è una giornata; null = servizio singolo */
   viaggioId: string | null;
+  /** l'incarico del calendario di cui è il consuntivo; null = scritto a mano o importato */
+  incaricoId: string | null;
 }
 
 /** Un viaggio di più giorni: un servizio per giorno, dalla partenza al rientro compresi. */
@@ -330,7 +332,7 @@ export function bozzaDi(s: ServizioNcc): BozzaServizio {
 }
 
 /** Quello che l'API riceve (DatiServizio), o il primo errore da mostrare. */
-export type DatiServizio = Omit<ServizioNcc, "id" | "conducente" | "origine" | "origineRif" | "costoFoglio" | "verificato" | "viaggioId">;
+export type DatiServizio = Omit<ServizioNcc, "id" | "conducente" | "origine" | "origineRif" | "costoFoglio" | "verificato" | "viaggioId" | "incaricoId">;
 
 /** Quello che l'API riceve per un viaggio di più giorni (DatiViaggio). */
 export interface DatiViaggio {
@@ -593,8 +595,24 @@ export function ruoliNccUtente(u: { role?: string; ncc?: readonly string[] } | n
   return ruoliNccDi({ admin: u?.role === "admin", ncc: u?.ncc ?? [] });
 }
 
-export type StatoPrenotazione = "da_assegnare" | "assegnata" | "annullata";
-export const NOMI_STATI: Record<StatoPrenotazione, string> = { da_assegnare: "Da assegnare", assegnata: "Assegnata", annullata: "Annullata" };
+/** consuntivata: ogni incarico ha il suo consuntivo */
+export type StatoPrenotazione = "da_assegnare" | "assegnata" | "consuntivata" | "annullata";
+export const NOMI_STATI: Record<StatoPrenotazione, string> = {
+  da_assegnare: "Da assegnare", assegnata: "Assegnata", consuntivata: "Consuntivata", annullata: "Annullata",
+};
+
+/** Il consuntivo di un incarico: un servizio (un giorno) o un viaggio di più giorni. */
+export interface ConsuntivoIncarico { dal: string; al: string; giorni: number; viaggio: boolean }
+
+/** Prezzo, costo dei conducenti e margine di una prenotazione: l'API li manda solo ad Accounting. */
+export interface EconomiaPrenotazione {
+  costo: number;
+  /** null se manca il prezzo, un consuntivo o una tariffa */
+  margine: number | null;
+  consuntivati: number;
+  incarichi: number;
+  senzaTariffa: number;
+}
 
 export interface IncaricoNcc {
   id: string;
@@ -605,6 +623,8 @@ export interface IncaricoNcc {
   assegnatoIl: string;
   /** gli altri servizi dello stesso conducente nello stesso tempo, già scritti dall'API */
   sovrapposizioni: string[];
+  /** il consuntivo scritto da Accounting; null = da fare */
+  consuntivo: ConsuntivoIncarico | null;
 }
 
 export interface DocumentoNcc { id: string; nome: string; byte: number; incaricoId: string | null; caricatoIl: string }
@@ -628,9 +648,11 @@ export interface PrenotazioneNcc {
   aggiornatoIl: string;
   incarichi: IncaricoNcc[];
   documenti: DocumentoNcc[];
+  /** solo per Accounting */
+  economia?: EconomiaPrenotazione;
 }
 
-export interface CalendarioNcc { prenotazioni: PrenotazioneNcc[]; vedePrezzi: boolean }
+export interface CalendarioNcc { prenotazioni: PrenotazioneNcc[]; vedePrezzi: boolean; vedeCosti?: boolean }
 export interface NomeConducente { id: string; nome: string; attivo: boolean }
 export interface VetturaNcc { numero: string; targa: string | null; modello: string | null; stato: string }
 
@@ -764,4 +786,72 @@ export function datiDaBozzaPrenotazione(b: BozzaPrenotazione): { ok: true; dati:
 /** Una vettura dell'Officina come si sceglie: «512 · modello · targa». */
 export function vetturaLeggibile(v: VetturaNcc): string {
   return [v.numero, v.modello, v.targa].filter(Boolean).join(" · ");
+}
+
+/* ── Il consuntivo dagli incarichi e il margine (NCC 6/6) ─────────────────── */
+
+const giornoDopo = (d: string): string => new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+const giornoMese = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+
+/**
+ * Il servizio venduto sta in un giorno? Anche oltre la mezzanotte, se finisce
+ * il giorno dopo prima dell'ora di inizio (meno di 24 ore): allora il
+ * consuntivo è un servizio. Più lungo, è un viaggio di più giorni.
+ */
+export function inUnGiorno(p: Pick<PrenotazioneNcc, "dal" | "oraInizio" | "al" | "oraFine">): boolean {
+  return p.dal === p.al || (p.al === giornoDopo(p.dal) && p.oraFine < p.oraInizio);
+}
+
+/**
+ * Il consuntivo di un incarico come parte nel modulo: giorni, orari e
+ * destinazione venduti, il conducente dell'incarico. Un servizio di più giorni
+ * diventa un viaggio di giornate convenzionali (senza orari). I tempi di
+ * guida e le spese li scrive Accounting coi dati effettivi.
+ */
+export function bozzaDaIncarico(p: Pick<PrenotazioneNcc, "dal" | "oraInizio" | "al" | "oraFine" | "destinazione">,
+  i: Pick<IncaricoNcc, "conducenteId">): BozzaServizio {
+  const unGiorno = inUnGiorno(p);
+  return {
+    ...bozzaNuova(p.dal.slice(0, 7), new Date(0), i.conducenteId),
+    data: p.dal, fino: unGiorno ? "" : p.al, destinazione: p.destinazione,
+    inizio: unGiorno ? hhmm(p.oraInizio) : "", fine: unGiorno ? hhmm(p.oraFine) : "",
+  };
+}
+
+/** «il 12/05», o «dal 30/05 al 02/06 · 4 giornate». */
+export function consuntivoLeggibile(c: ConsuntivoIncarico): string {
+  if (c.dal === c.al && !c.viaggio) return `il ${giornoMese(c.dal)}`;
+  return `dal ${giornoMese(c.dal)} al ${giornoMese(c.al)} · ${c.giorni} giornate`;
+}
+
+/** Finito prima di oggi e con un incarico ancora senza consuntivo. */
+export function daConsuntivare(p: Pick<PrenotazioneNcc, "stato" | "al">, oggi: string): boolean {
+  return p.stato === "assegnata" && p.al < oggi;
+}
+
+/** Perché una prenotazione non ha (ancora) il margine. null = ce l'ha. */
+export function senzaMargine(p: Pick<PrenotazioneNcc, "prezzo" | "economia" | "stato">): string | null {
+  const e = p.economia;
+  if (!e || e.margine !== null) return null;
+  if (p.stato === "annullata") return "annullato";
+  if (!e.incarichi) return "nessun incarico";
+  if (e.consuntivati < e.incarichi) return e.incarichi - e.consuntivati === 1 ? "manca un consuntivo" : `mancano ${e.incarichi - e.consuntivati} consuntivi`;
+  if (e.senzaTariffa) return "tariffe mancanti";
+  if (p.prezzo === null) return "prezzo da definire";
+  return "";
+}
+
+/** I totali dei servizi che hanno il margine (consuntivo completo, prezzo, tariffe). */
+export function totaliEconomia(elenco: readonly Pick<PrenotazioneNcc, "prezzo" | "economia">[]):
+  { servizi: number; prezzo: number; costo: number; margine: number } {
+  const t = { servizi: 0, prezzo: 0, costo: 0, margine: 0 };
+  for (const p of elenco) {
+    if (!p.economia || p.economia.margine === null || p.prezzo === null) continue;
+    t.servizi++;
+    t.prezzo += p.prezzo;
+    t.costo += p.economia.costo;
+    t.margine += p.economia.margine;
+  }
+  const r = (x: number) => Math.round(x * 100) / 100;
+  return { servizi: t.servizi, prezzo: r(t.prezzo), costo: r(t.costo), margine: r(t.margine) };
 }

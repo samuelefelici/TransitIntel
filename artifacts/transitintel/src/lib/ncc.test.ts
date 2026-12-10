@@ -5,6 +5,7 @@ import {
   bozzaTariffe, tariffeDaBozza, eViaggio, giorniTra, giornoDelViaggio, leggiPercentualePartTime, partTimeLeggibile, viaggioDaBozza,
   bozzaDiPrenotazione, bozzaPrenotazioneNuova, byteLeggibili, datiDaBozzaPrenotazione, meseVicino, orarioNelGiorno, orarioPrenotazione,
   prenotazioniDelGiorno, ruoliNccUtente, settimaneDelMese, vetturaLeggibile,
+  bozzaDaIncarico, consuntivoLeggibile, daConsuntivare, inUnGiorno, senzaMargine, totaliEconomia,
   type MeseNcc, type ParametriNcc, type PrenotazioneNcc, type ServizioNcc,
 } from "./ncc";
 
@@ -12,7 +13,7 @@ const servizio: ServizioNcc = {
   id: "s1", data: "2026-11-02", conducenteId: "c1", conducente: "Rossi Mario", destinazione: "Roma",
   inizio: 7 * 60, fine: 13 * 60, preTurno: 15, guida: 300, altreMansioni: 0, postTurno: 5, pasti: 1, pastoRicevuta: 18.5,
   speseConRicevuta: 0, speseSenzaRicevuta: 0, giornataViaggio: false, aziendaFatturatrice: null, nota: "",
-  origine: "manuale", origineRif: null, costoFoglio: null, verificato: false, viaggioId: null,
+  origine: "manuale", origineRif: null, costoFoglio: null, verificato: false, viaggioId: null, incaricoId: null,
 };
 
 describe("orari e durate", () => {
@@ -66,7 +67,7 @@ describe("il modulo del servizio", () => {
     const r = datiDaBozza(bozzaDi(servizio));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    const { id: _i, conducente: _c, origine: _o, origineRif: _r, costoFoglio: _f, verificato: _v, viaggioId: _g, ...atteso } = servizio;
+    const { id: _i, conducente: _c, origine: _o, origineRif: _r, costoFoglio: _f, verificato: _v, viaggioId: _g, incaricoId: _n, ...atteso } = servizio;
     expect(r.dati).toEqual(atteso);
   });
   it("un servizio nuovo parte da oggi se il mese è questo, altrimenti dal primo", () => {
@@ -329,5 +330,72 @@ describe("il calendario delle prenotazioni", () => {
   it("la vettura dell'Officina come si sceglie", () => {
     expect(vetturaLeggibile({ numero: "512", modello: "Bus 12 m", targa: "AB123CD", stato: "attivo" })).toBe("512 · Bus 12 m · AB123CD");
     expect(vetturaLeggibile({ numero: "7", modello: null, targa: null, stato: "attivo" })).toBe("7");
+  });
+});
+
+describe("il consuntivo dagli incarichi e il margine", () => {
+  const p = (x: Partial<PrenotazioneNcc>): PrenotazioneNcc => ({
+    id: "a", dal: "2027-03-10", oraInizio: 480, al: "2027-03-10", oraFine: 1080, cliente: null, destinazione: "Lago", descrizione: null,
+    note: null, prezzo: 1000, conducentiConsigliati: [], annullataIl: null, stato: "assegnata", creatoIl: "", aggiornatoIl: "",
+    incarichi: [], documenti: [], ...x,
+  });
+  const economia = (x: Partial<NonNullable<PrenotazioneNcc["economia"]>>) =>
+    ({ costo: 0, margine: null, consuntivati: 0, incarichi: 1, senzaTariffa: 0, ...x });
+
+  it("in un giorno: lo stesso giorno, o la notte fino al mattino dopo", () => {
+    expect(inUnGiorno(p({}))).toBe(true);
+    expect(inUnGiorno(p({ oraInizio: 1320, al: "2027-03-11", oraFine: 120 }))).toBe(true);
+    /* fino al giorno dopo ma oltre l'ora d'inizio: sono due giornate */
+    expect(inUnGiorno(p({ oraInizio: 600, al: "2027-03-11", oraFine: 700 }))).toBe(false);
+    expect(inUnGiorno(p({ al: "2027-03-12", oraFine: 120 }))).toBe(false);
+    /* a cavallo del mese e dell'anno */
+    expect(inUnGiorno(p({ dal: "2027-12-31", oraInizio: 1380, al: "2028-01-01", oraFine: 60 }))).toBe(true);
+  });
+
+  it("il modulo del consuntivo: giorni, orari e destinazione venduti, il conducente dell'incarico", () => {
+    const uno = bozzaDaIncarico(p({}), { conducenteId: "c7" });
+    expect(uno).toMatchObject({ data: "2027-03-10", fino: "", conducenteId: "c7", destinazione: "Lago", inizio: "08:00", fine: "18:00",
+      giornataViaggio: false, guida: "", preTurno: "0:15", postTurno: "0:05" });
+    const notte = bozzaDaIncarico(p({ oraInizio: 1320, al: "2027-03-11", oraFine: 120 }), { conducenteId: "c7" });
+    expect(notte).toMatchObject({ data: "2027-03-10", fino: "", inizio: "22:00", fine: "02:00" });
+    /* più giorni: un viaggio di giornate convenzionali, senza orari */
+    const viaggio = bozzaDaIncarico(p({ dal: "2027-05-30", al: "2027-06-02", oraFine: 600 }), { conducenteId: "c7" });
+    expect(viaggio).toMatchObject({ data: "2027-05-30", fino: "2027-06-02", inizio: "", fine: "" });
+  });
+
+  it("il consuntivo come si legge", () => {
+    expect(consuntivoLeggibile({ dal: "2027-03-10", al: "2027-03-10", giorni: 1, viaggio: false })).toBe("il 10/03");
+    expect(consuntivoLeggibile({ dal: "2027-05-30", al: "2027-06-02", giorni: 4, viaggio: true })).toBe("dal 30/05 al 02/06 · 4 giornate");
+  });
+
+  it("da consuntivare: assegnato e finito prima di oggi", () => {
+    expect(daConsuntivare(p({}), "2027-03-11")).toBe(true);
+    expect(daConsuntivare(p({}), "2027-03-10")).toBe(false);
+    expect(daConsuntivare(p({ stato: "consuntivata" }), "2027-04-01")).toBe(false);
+    expect(daConsuntivare(p({ stato: "da_assegnare" }), "2027-04-01")).toBe(false);
+    expect(daConsuntivare(p({ stato: "annullata" }), "2027-04-01")).toBe(false);
+  });
+
+  it("perché manca il margine", () => {
+    expect(senzaMargine(p({}))).toBeNull();
+    expect(senzaMargine(p({ economia: economia({ consuntivati: 1, costo: 300, margine: 700 }) }))).toBeNull();
+    expect(senzaMargine(p({ economia: economia({ incarichi: 0 }) }))).toBe("nessun incarico");
+    expect(senzaMargine(p({ economia: economia({}) }))).toBe("manca un consuntivo");
+    expect(senzaMargine(p({ economia: economia({ incarichi: 3, consuntivati: 1 }) }))).toBe("mancano 2 consuntivi");
+    expect(senzaMargine(p({ economia: economia({ consuntivati: 1, senzaTariffa: 1 }) }))).toBe("tariffe mancanti");
+    expect(senzaMargine(p({ prezzo: null, economia: economia({ consuntivati: 1 }) }))).toBe("prezzo da definire");
+    expect(senzaMargine(p({ stato: "annullata", economia: economia({ incarichi: 0 }) }))).toBe("annullato");
+  });
+
+  it("i totali contano solo i servizi col margine, arrotondati al centesimo", () => {
+    const elenco = [
+      p({ prezzo: 1000.1, economia: economia({ consuntivati: 1, costo: 300.05, margine: 700.05 }) }),
+      p({ prezzo: 500.2, economia: economia({ consuntivati: 1, costo: 600.15, margine: -99.95 }) }),
+      p({ prezzo: 800, economia: economia({}) }),
+      p({ prezzo: null, economia: economia({ consuntivati: 1, costo: 100 }) }),
+      p({}),
+    ];
+    expect(totaliEconomia(elenco)).toEqual({ servizi: 2, prezzo: 1500.3, costo: 900.2, margine: 600.1 });
+    expect(totaliEconomia([])).toEqual({ servizi: 0, prezzo: 0, costo: 0, margine: 0 });
   });
 });

@@ -4,7 +4,8 @@
  * servizio con tariffe e contratto dell'archivio, le località, la verifica,
  * il mese chiuso, l'import dello storico in due passi e i viaggi di più
  * giorni. Con la 0072: i ruoli NCC (Sales, Operations, Accounting), il
- * calendario delle prenotazioni, gli incarichi e i documenti PDF.
+ * calendario delle prenotazioni, gli incarichi e i documenti PDF. Con la
+ * 0073: il consuntivo che nasce dall'incarico e il margine.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import request from "supertest";
@@ -56,10 +57,11 @@ const storico = () => scriviXlsx([
 describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
   const pulisci = async () => {
     await db.execute(sql`DELETE FROM ncc_documenti`);
+    await db.execute(sql`DELETE FROM ncc_mesi`);
+    /* i servizi prima degli incarichi: un consuntivo tiene il suo incarico (0073) */
+    await db.execute(sql`DELETE FROM ncc_servizi`);
     await db.execute(sql`DELETE FROM ncc_incarichi`);
     await db.execute(sql`DELETE FROM ncc_prenotazioni`);
-    await db.execute(sql`DELETE FROM ncc_mesi`);
-    await db.execute(sql`DELETE FROM ncc_servizi`);
     await db.execute(sql`DELETE FROM ncc_conducenti`);
     await db.execute(sql`DELETE FROM ncc_residenze`);
     await db.execute(sql`DELETE FROM ncc_localita`);
@@ -594,6 +596,153 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
 
     it("dal connettore di Argos il calendario non si legge", async () => {
       expect((await argos.get("/api/ncc/prenotazioni?dal=2027-03-01&al=2027-03-31")).status).toBe(403);
+    });
+  });
+
+  describe("il consuntivo dagli incarichi (Accounting) e il margine", () => {
+    let verdi = "";
+    const maggio = (chi: typeof admin) => chi.get("/api/ncc/prenotazioni?dal=2027-05-01&al=2027-06-30");
+    /** il costo di questi servizi come lo mostra il loro mese */
+    const costoNelMese = async (ids: string[]) => {
+      let t = 0;
+      for (const m of ["2027-05", "2027-06"]) {
+        for (const r of (await ufficio.get(`/api/ncc/servizi?mese=${m}`)).body.righe) if (ids.includes(r.servizio.id)) t += r.costo.euro.totale;
+      }
+      return Math.round(t * 100) / 100;
+    };
+    const SERVIZIO = { data: "2027-05-12", conducenteId: "", destinazione: "Osimo", inizio: 8 * 60, fine: 14 * 60, preTurno: 15, guida: 300, postTurno: 5 };
+
+    beforeAll(async () => {
+      verdi = (await ufficio.get("/api/ncc/conducenti")).body.conducenti.find((c: any) => c.nome === "Verdi Anna").id;
+      SERVIZIO.conducenteId = rossi;
+      expect([rossi, verdi].every(Boolean)).toBe(true);
+    });
+
+    it("un servizio di un giorno: Accounting ne scrive il consuntivo, col conducente dell'incarico, una volta sola", async () => {
+      const p = await vendite.post("/api/ncc/prenotazioni").send({ dal: "2027-05-12", oraInizio: 8 * 60, al: "2027-05-12", oraFine: 14 * 60, destinazione: "Osimo", prezzo: 300 });
+      const idP = p.body.prenotazione.id;
+      const inc = (await operativo.post(`/api/ncc/prenotazioni/${idP}/incarichi`).send({ conducenteId: rossi, vettura: "700" })).body.prenotazione.incarichi[0].id;
+      const dalCalendario = async (chi: typeof admin) => (await maggio(chi)).body.prenotazioni.find((x: any) => x.id === idP);
+
+      const prima = await dalCalendario(ufficio);
+      expect(prima).toMatchObject({ stato: "assegnata", economia: { costo: 0, margine: null, consuntivati: 0, incarichi: 1, senzaTariffa: 0 } });
+      expect(prima.incarichi[0].consuntivo).toBeNull();
+      /* costo dei conducenti e margine: solo Accounting */
+      expect((await maggio(ufficio)).body.vedeCosti).toBe(true);
+      for (const chi of [vendite, operativo]) {
+        expect((await maggio(chi)).body.vedeCosti).toBe(false);
+        expect(await dalCalendario(chi)).not.toHaveProperty("economia");
+      }
+
+      expect((await operativo.post("/api/ncc/servizi").send({ ...SERVIZIO, incaricoId: inc })).status).toBe(403);
+      const altro = await ufficio.post("/api/ncc/servizi").send({ ...SERVIZIO, conducenteId: verdi, incaricoId: inc });
+      expect([altro.status, altro.body.error]).toEqual([409, expect.stringContaining("quello dell'incarico")]);
+      expect((await ufficio.post("/api/ncc/servizi").send({ ...SERVIZIO, incaricoId: u(90) })).status).toBe(404);
+      expect((await ufficio.post("/api/ncc/servizi").send({ ...SERVIZIO, incaricoId: "x" })).status).toBe(400);
+
+      const c = await ufficio.post("/api/ncc/servizi").send({ ...SERVIZIO, incaricoId: inc });
+      expect(c.status, JSON.stringify(c.body)).toBe(201);
+      expect(c.body.servizio).toMatchObject({ incaricoId: inc, conducenteId: rossi, viaggioId: null });
+      const idS = c.body.servizio.id;
+      const doppio = await ufficio.post("/api/ncc/servizi").send({ ...SERVIZIO, data: "2027-05-13", incaricoId: inc });
+      expect([doppio.status, doppio.body.error]).toEqual([409, "L'incarico ha già il suo consuntivo: si corregge nel mese"]);
+
+      /* il margine: il prezzo meno il costo del consuntivo, lo stesso del mese */
+      const costo = await costoNelMese([idS]);
+      expect(costo).toBeGreaterThan(0);
+      const dopo = await dalCalendario(ufficio);
+      expect(dopo).toMatchObject({ stato: "consuntivata", economia: { costo, margine: Math.round((300 - costo) * 100) / 100, consuntivati: 1, incarichi: 1 } });
+      expect(dopo.incarichi[0].consuntivo).toEqual({ dal: "2027-05-12", al: "2027-05-12", giorni: 1, viaggio: false });
+      /* il consuntivo lo vede anche Operations, senza i costi */
+      expect((await dalCalendario(operativo)).incarichi[0].consuntivo).toEqual({ dal: "2027-05-12", al: "2027-05-12", giorni: 1, viaggio: false });
+
+      /* l'incarico col consuntivo: la vettura si corregge, il conducente no, e non si toglie */
+      expect((await operativo.put(`/api/ncc/incarichi/${inc}`).send({ conducenteId: rossi, vettura: "701" })).status).toBe(200);
+      const cambio = await operativo.put(`/api/ncc/incarichi/${inc}`).send({ conducenteId: verdi, vettura: "701" });
+      expect([cambio.status, cambio.body.error]).toEqual([409, expect.stringContaining("il conducente non si cambia")]);
+      const via = await operativo.delete(`/api/ncc/incarichi/${inc}`);
+      expect([via.status, via.body.error]).toEqual([409, expect.stringContaining("ha già il consuntivo")]);
+      /* la prenotazione col consuntivo non si annulla; il prezzo sì, e il margine segue */
+      const base = { dal: "2027-05-12", oraInizio: 8 * 60, al: "2027-05-12", oraFine: 14 * 60, destinazione: "Osimo", prezzo: 300 };
+      const ann = await vendite.put(`/api/ncc/prenotazioni/${idP}`).send({ ...base, annullata: true });
+      expect([ann.status, ann.body.error]).toEqual([409, expect.stringContaining("ha già il consuntivo")]);
+      expect((await vendite.put(`/api/ncc/prenotazioni/${idP}`).send({ ...base, prezzo: 350 })).status).toBe(200);
+      expect((await dalCalendario(ufficio)).economia.margine).toBe(Math.round((350 - costo) * 100) / 100);
+
+      /* il servizio resta dell'incarico: niente cambio di conducente né di incarico; il resto si corregge */
+      const corretto = { ...SERVIZIO, guida: 320, nota: "rientro tardi" };
+      const cc = await ufficio.put(`/api/ncc/servizi/${idS}`).send({ ...corretto, conducenteId: verdi });
+      expect([cc.status, cc.body.error]).toEqual([409, expect.stringContaining("quello dell'incarico")]);
+      expect((await ufficio.put(`/api/ncc/servizi/${idS}`).send({ ...corretto, incaricoId: null })).status).toBe(409);
+      const ok = await ufficio.put(`/api/ncc/servizi/${idS}`).send(corretto);
+      expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+      expect(ok.body.servizio).toMatchObject({ incaricoId: inc, guida: 320 });
+      /* un servizio scritto a mano non diventa il consuntivo di un incarico */
+      const mano = await ufficio.post("/api/ncc/servizi").send({ ...SERVIZIO, data: "2027-05-20" });
+      const diventa = await ufficio.put(`/api/ncc/servizi/${mano.body.servizio.id}`).send({ ...SERVIZIO, data: "2027-05-20", incaricoId: inc });
+      expect([diventa.status, diventa.body.error]).toEqual([409, expect.stringContaining("non diventa il consuntivo")]);
+      expect((await ufficio.delete(`/api/ncc/servizi/${mano.body.servizio.id}`)).status).toBe(200);
+
+      /* tolto il consuntivo, l'incarico torna da fare e si può togliere */
+      expect((await ufficio.delete(`/api/ncc/servizi/${idS}`)).status).toBe(200);
+      const ancora = await dalCalendario(ufficio);
+      expect(ancora).toMatchObject({ stato: "assegnata", economia: { costo: 0, margine: null, consuntivati: 0 } });
+      expect((await operativo.delete(`/api/ncc/incarichi/${inc}`)).status).toBe(200);
+      /* annullata: niente consuntivo */
+      const inc2 = (await operativo.post(`/api/ncc/prenotazioni/${idP}/incarichi`).send({ conducenteId: rossi, vettura: "700" })).body.prenotazione.incarichi[0].id;
+      expect((await vendite.put(`/api/ncc/prenotazioni/${idP}`).send({ ...base, annullata: true })).status).toBe(200);
+      const annullata = await ufficio.post("/api/ncc/servizi").send({ ...SERVIZIO, incaricoId: inc2 });
+      expect([annullata.status, annullata.body.error]).toEqual([409, "Il servizio è annullato: non ha consuntivo"]);
+    });
+
+    it("più giorni: il consuntivo è un viaggio di giornate convenzionali, tutte dell'incarico; il margine aspetta tutti gli incarichi", async () => {
+      const vendita = { dal: "2027-05-30", oraInizio: 7 * 60, al: "2027-06-02", oraFine: 20 * 60, destinazione: "Vienna", prezzo: 2000 };
+      const idP = (await vendite.post("/api/ncc/prenotazioni").send(vendita)).body.prenotazione.id;
+      const incV = (await operativo.post(`/api/ncc/prenotazioni/${idP}/incarichi`).send({ conducenteId: verdi, vettura: "800" })).body.prenotazione.incarichi[0].id;
+      const conR = await operativo.post(`/api/ncc/prenotazioni/${idP}/incarichi`).send({ conducenteId: rossi, vettura: "801" });
+      const incR = conR.body.prenotazione.incarichi.find((i: any) => i.conducenteId === rossi).id;
+      const dalCalendario = async () => (await maggio(ufficio)).body.prenotazioni.find((x: any) => x.id === idP);
+      const VIAGGIO = { data: "2027-05-30", fino: "2027-06-02", conducenteId: verdi, destinazione: "Vienna", incaricoId: incV };
+
+      const v = await ufficio.post("/api/ncc/viaggi").send(VIAGGIO);
+      expect(v.status, JSON.stringify(v.body)).toBe(201);
+      expect(v.body.viaggio).toMatchObject({ dal: "2027-05-30", al: "2027-06-02", giorni: 4 });
+      const idV = v.body.viaggio.id;
+      expect((await ufficio.post("/api/ncc/viaggi").send(VIAGGIO)).status).toBe(409);
+      expect((await ufficio.post("/api/ncc/servizi").send({ ...SERVIZIO, conducenteId: verdi, data: "2027-06-05", incaricoId: incV })).status).toBe(409);
+
+      const giorniDiV = async () => (await db.execute<any>(sql`
+        SELECT id, data FROM ncc_servizi WHERE incarico_id = ${incV}::uuid ORDER BY data`)).rows.map((r: any) => String(r.id));
+      let costo = await costoNelMese(await giorniDiV());
+      let p = await dalCalendario();
+      expect(p.stato).toBe("assegnata");
+      expect(p.incarichi.find((i: any) => i.id === incV).consuntivo).toEqual({ dal: "2027-05-30", al: "2027-06-02", giorni: 4, viaggio: true });
+      expect(p.economia).toEqual({ costo, margine: null, consuntivati: 1, incarichi: 2, senzaTariffa: 0 });
+
+      /* un giorno in più: anche lui dell'incarico; il conducente resta quello */
+      expect((await ufficio.put(`/api/ncc/viaggi/${idV}`).send({ ...VIAGGIO, fino: "2027-06-03", incaricoId: undefined })).status).toBe(200);
+      expect(await giorniDiV()).toHaveLength(5);
+      const altro = await ufficio.put(`/api/ncc/viaggi/${idV}`).send({ ...VIAGGIO, fino: "2027-06-03", conducenteId: rossi });
+      expect([altro.status, altro.body.error]).toEqual([409, expect.stringContaining("quello dell'incarico")]);
+
+      /* l'incarico senza consuntivo si toglie: ora tutti hanno il consuntivo, e c'è il margine */
+      expect((await operativo.delete(`/api/ncc/incarichi/${incR}`)).status).toBe(200);
+      costo = await costoNelMese(await giorniDiV());
+      p = await dalCalendario();
+      expect(p.stato).toBe("consuntivata");
+      expect(p.economia).toEqual({ costo, margine: Math.round((2000 - costo) * 100) / 100, consuntivati: 1, incarichi: 1, senzaTariffa: 0 });
+
+      /* il mese chiuso: il costo è quello congelato, e il margine non cambia con le tariffe di dopo */
+      expect((await ufficio.post("/api/ncc/mesi/2027-05/chiusura")).status).toBe(200);
+      expect((await dalCalendario()).economia.costo).toBe(costo);
+      expect((await ufficio.delete(`/api/ncc/viaggi/${idV}`)).status).toBe(409);
+      expect((await admin.delete("/api/ncc/mesi/2027-05/chiusura")).status).toBe(200);
+
+      /* tolto il viaggio, l'incarico torna da consuntivare */
+      expect((await ufficio.delete(`/api/ncc/viaggi/${idV}`)).status).toBe(200);
+      p = await dalCalendario();
+      expect(p).toMatchObject({ stato: "assegnata", economia: { costo: 0, margine: null, consuntivati: 0, incarichi: 1 } });
+      expect(p.incarichi[0].consuntivo).toBeNull();
     });
   });
 

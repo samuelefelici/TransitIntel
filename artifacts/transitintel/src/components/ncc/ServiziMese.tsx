@@ -6,6 +6,8 @@
  *   - il riepilogo per conducente (quello che va alle paghe) e l'esportazione;
  *   - la verifica servizio per servizio (la colonna di controllo del foglio);
  *   - i viaggi di più giorni: una riga per giornata, e si tolgono interi;
+ *   - i consuntivi scritti dal calendario (NCC 6/6): si correggono qui come
+ *     gli altri; togliendoli, l'incarico torna da consuntivare;
  *   - le destinazioni da riconoscere: senza la provincia l'inoperoso non si
  *     calcola, e la scheda Località le fa scegliere;
  *   - chiudere e riaprire il mese: solo l'amministratore.
@@ -222,7 +224,10 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
                       <Fragment key={s.id}>
                         <tr className="border-t border-border/30 hover:bg-white/[0.03] cursor-pointer" onClick={() => setAperta(aperta === s.id ? null : s.id)}>
                           <td className={`${td} whitespace-nowrap tabular-nums`}>{giorno(s.data)}</td>
-                          <td className={td}>{s.conducente}</td>
+                          <td className={td}>
+                            <div>{s.conducente}</div>
+                            {s.incaricoId && <div className="text-[10px] text-sky-300">consuntivo dal calendario</div>}
+                          </td>
                           <td className={td}>
                             <div>{s.destinazione || <span className="text-muted-foreground">—</span>}</div>
                             {luogo.ignote.length > 0
@@ -261,9 +266,10 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
                                     aria-label={s.viaggioId ? "Togli il viaggio intero" : "Togli il servizio"} disabled={cancella.isPending}
                                     onClick={() => {
                                       const v = viaggioDi(s);
-                                      const domanda = v
+                                      const domanda = (v
                                         ? `Togliere il viaggio di ${s.conducente} dal ${giorno(v.dal)} al ${giorno(v.al)} (${v.giorni} giornate, anche quelle degli altri mesi)? Non si recupera.`
-                                        : `Togliere il servizio di ${s.conducente} del ${giorno(s.data)}? Non si recupera.`;
+                                        : `Togliere il servizio di ${s.conducente} del ${giorno(s.data)}? Non si recupera.`)
+                                        + (s.incaricoId ? "\n\nÈ il consuntivo di un incarico del calendario: l'incarico torna da consuntivare." : "");
                                       if (confirm(domanda)) cancella.mutate(s);
                                     }}>
                                     <Trash2 className="w-3.5 h-3.5" />

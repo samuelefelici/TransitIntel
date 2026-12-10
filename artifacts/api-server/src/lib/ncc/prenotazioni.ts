@@ -2,13 +2,18 @@
  * ═══════════════════════════════════════════════════════════════════════════
  * NCC — le prenotazioni, gli incarichi, i documenti
  * ───────────────────────────────────────────────────────────────────────────
- * Il percorso di un noleggio, prima del consuntivo (migrazione 0072):
+ * Il percorso di un noleggio (migrazioni 0072 e 0073):
  *   Sales       mette in calendario il servizio venduto (prenotazione): giorni
  *               e orari, cliente, destinazione, descrizione, note, conducenti
  *               consigliati, prezzo di vendita;
  *   Operations  lo assegna ufficialmente: un incarico per conducente, con la
  *               vettura; allega i documenti;
- *   Accounting  ne fa il consuntivo (i servizi in archivio.ts).
+ *   Accounting  scrive il consuntivo di ogni incarico coi dati effettivi: un
+ *               servizio, o un viaggio di più giorni (archivio.ts). Il margine
+ *               della prenotazione è il prezzo meno il costo dei conducenti
+ *               dei consuntivi, calcolato come nel mese (economiaDi).
+ * Un incarico col consuntivo non si toglie e non cambia conducente; una
+ * prenotazione con un consuntivo non si annulla.
  * I controlli di chi può fare cosa stanno nelle rotte (routes/ncc.ts); qui le
  * regole sui dati. Una prenotazione annullata resta, con i suoi incarichi e
  * documenti: si toglie solo finché non ne ha.
@@ -20,7 +25,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { RifiutoNcc } from "./archivio";
+import { RifiutoNcc, costiDeiServizi } from "./archivio";
 
 const righe = (r: any): any[] => r?.rows ?? r ?? [];
 const giornoISO = (d: unknown): string => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10));
@@ -91,7 +96,30 @@ export type DatiIncarico = z.infer<typeof DatiIncarico>;
 
 /* ── Lettura ──────────────────────────────────────────────────────────────── */
 
-export type StatoPrenotazione = "da_assegnare" | "assegnata" | "annullata";
+/** consuntivata: ogni incarico ha il suo consuntivo */
+export type StatoPrenotazione = "da_assegnare" | "assegnata" | "consuntivata" | "annullata";
+
+/** Il consuntivo di un incarico: un servizio (un giorno) o un viaggio di più giorni. */
+export interface ConsuntivoIncarico {
+  dal: string;
+  al: string;
+  /** le giornate: 1 per un servizio */
+  giorni: number;
+  viaggio: boolean;
+}
+
+/** Prezzo, costo e margine di una prenotazione: solo per Accounting. */
+export interface EconomiaPrenotazione {
+  /** il costo dei conducenti dei consuntivi scritti, come nel loro mese (congelato se è chiuso) */
+  costo: number;
+  /** prezzo − costo; null se manca il prezzo, un consuntivo o una tariffa */
+  margine: number | null;
+  /** gli incarichi col consuntivo, su quanti ce ne sono */
+  consuntivati: number;
+  incarichi: number;
+  /** giornate dei consuntivi senza tariffe in vigore: il loro costo è zero */
+  senzaTariffa: number;
+}
 
 export interface IncaricoNcc {
   id: string;
@@ -103,6 +131,8 @@ export interface IncaricoNcc {
   assegnatoIl: string;
   /** gli altri servizi dello stesso conducente nello stesso tempo, già scritti per la pagina */
   sovrapposizioni: string[];
+  /** il consuntivo scritto da Accounting; null = da fare */
+  consuntivo: ConsuntivoIncarico | null;
 }
 
 export interface DocumentoNcc {
@@ -132,13 +162,21 @@ export interface PrenotazioneNcc {
   aggiornatoIl: string;
   incarichi: IncaricoNcc[];
   documenti: DocumentoNcc[];
+  /** solo se chiesto (Accounting): prezzo, costo dei conducenti, margine */
+  economia?: EconomiaPrenotazione;
+}
+
+/** Che cosa si legge oltre al calendario. */
+export interface OpzioniLettura {
+  /** il costo dei consuntivi e il margine: solo per Accounting (lo decide la rotta) */
+  economia?: boolean;
 }
 
 const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 const giornoBreve = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
 
 /** Le prenotazioni che toccano i giorni [dal, al], con incarichi e documenti. */
-export async function leggiPrenotazioni(dal: string, al: string, ex: Esegui = db): Promise<PrenotazioneNcc[]> {
+export async function leggiPrenotazioni(dal: string, al: string, ex: Esegui = db, opz: OpzioniLettura = {}): Promise<PrenotazioneNcc[]> {
   const g = giorni(dal, al);
   if (!(g >= 0)) throw new RifiutoNcc(400, "Intervallo non valido: «al» viene prima di «dal»");
   if (g >= GIORNI_MASSIMI_LETTURA) throw new RifiutoNcc(400, `Al più ${GIORNI_MASSIMI_LETTURA} giorni per volta`);
@@ -149,20 +187,20 @@ export async function leggiPrenotazioni(dal: string, al: string, ex: Esegui = db
       FROM public.ncc_prenotazioni p
      WHERE p.dal <= ${al}::date AND p.al >= ${dal}::date
      ORDER BY p.dal, p.ora_inizio, p.destinazione, p.id`));
-  return completa(p, ex);
+  return completa(p, ex, opz);
 }
 
 /** Una prenotazione sola. */
-export async function leggiPrenotazione(idP: string, ex: Esegui = db): Promise<PrenotazioneNcc | null> {
+export async function leggiPrenotazione(idP: string, ex: Esegui = db, opz: OpzioniLettura = {}): Promise<PrenotazioneNcc | null> {
   const p = righe(await ex.execute(sql`
     SELECT p.*, coalesce((
              SELECT jsonb_agg(jsonb_build_object('id', c.id, 'nome', c.nome) ORDER BY c.nome)
                FROM public.ncc_conducenti c WHERE c.id = ANY (p.conducenti_consigliati)), '[]'::jsonb) AS consigliati
       FROM public.ncc_prenotazioni p WHERE p.id = ${idP}::uuid`));
-  return (await completa(p, ex))[0] ?? null;
+  return (await completa(p, ex, opz))[0] ?? null;
 }
 
-async function completa(p: any[], ex: Esegui): Promise<PrenotazioneNcc[]> {
+async function completa(p: any[], ex: Esegui, opz: OpzioniLettura = {}): Promise<PrenotazioneNcc[]> {
   if (!p.length) return [];
   const ids = sql`ARRAY[${sql.join(p.map(x => sql`${x.id}::uuid`), sql`, `)}]`;
   const inc = righe(await ex.execute(sql`
@@ -185,16 +223,28 @@ async function completa(p: any[], ex: Esegui): Promise<PrenotazioneNcc[]> {
     SELECT id, prenotazione_id, nome, byte, incarico_id, caricato_il
       FROM public.ncc_documenti WHERE prenotazione_id = ANY (${ids})
      ORDER BY caricato_il, id`));
+  /* i consuntivi: per incarico le giornate scritte; gli id servono solo al costo */
+  const cons = righe(await ex.execute(sql`
+    SELECT s.incarico_id, min(s.data) AS dal, max(s.data) AS al, count(*)::int AS giorni, bool_or(s.viaggio_id IS NOT NULL) AS viaggio,
+           array_agg(s.id::text ORDER BY s.data) AS servizi, array_agg(to_char(s.data, 'YYYY-MM') ORDER BY s.data) AS mesi
+      FROM public.ncc_servizi s JOIN public.ncc_incarichi i ON i.id = s.incarico_id
+     WHERE i.prenotazione_id = ANY (${ids})
+     GROUP BY s.incarico_id`));
+  const consPer = new Map<string, any>(cons.map(c => [String(c.incarico_id), c]));
   const sovPer = new Map<string, string[]>();
   for (const s of sov) {
     const l = sovPer.get(s.incarico) ?? [];
     l.push(`anche il ${giornoBreve(giornoISO(s.dal))} alle ${hhmm(Number(s.ora_inizio))} (${s.destinazione})`);
     sovPer.set(s.incarico, l);
   }
-  return p.map(x => {
+  const out: PrenotazioneNcc[] = p.map(x => {
     const incarichi: IncaricoNcc[] = inc.filter(i => i.prenotazione_id === x.id).map(i => ({
       id: i.id, conducenteId: i.conducente_id, conducente: i.conducente, vettura: i.vettura, nota: i.nota ?? null,
       assegnatoIl: istante(i.assegnato_il)!, sovrapposizioni: sovPer.get(i.id) ?? [],
+      consuntivo: consPer.has(String(i.id)) ? {
+        dal: giornoISO(consPer.get(String(i.id)).dal), al: giornoISO(consPer.get(String(i.id)).al),
+        giorni: Number(consPer.get(String(i.id)).giorni), viaggio: consPer.get(String(i.id)).viaggio === true,
+      } : null,
     }));
     const annullataIl = istante(x.annullata_il);
     return {
@@ -203,7 +253,7 @@ async function completa(p: any[], ex: Esegui): Promise<PrenotazioneNcc[]> {
       prezzo: x.prezzo === null || x.prezzo === undefined ? null : Number(x.prezzo),
       conducentiConsigliati: Array.isArray(x.consigliati) ? x.consigliati : [],
       annullataIl,
-      stato: annullataIl ? "annullata" : incarichi.length ? "assegnata" : "da_assegnare",
+      stato: statoDi(annullataIl, incarichi),
       creatoIl: istante(x.creato_il)!, aggiornatoIl: istante(x.aggiornato_il)!,
       incarichi,
       documenti: doc.filter(d => d.prenotazione_id === x.id).map(d => ({
@@ -211,6 +261,52 @@ async function completa(p: any[], ex: Esegui): Promise<PrenotazioneNcc[]> {
       })),
     };
   });
+  if (opz.economia) await aggiungiEconomia(out, cons);
+  return out;
+}
+
+export function statoDi(annullataIl: string | null, incarichi: readonly Pick<IncaricoNcc, "consuntivo">[]): StatoPrenotazione {
+  if (annullataIl) return "annullata";
+  if (!incarichi.length) return "da_assegnare";
+  return incarichi.every(i => i.consuntivo) ? "consuntivata" : "assegnata";
+}
+
+/** Il margine: prezzo meno costo; null se manca il prezzo, un consuntivo o una tariffa. */
+export function margineDi(prezzo: number | null, e: Omit<EconomiaPrenotazione, "margine">): number | null {
+  if (prezzo === null || !e.incarichi || e.consuntivati < e.incarichi || e.senzaTariffa > 0) return null;
+  return Math.round((prezzo - e.costo) * 100) / 100;
+}
+
+/**
+ * Prezzo, costo e margine (Accounting). Il costo di ogni giornata è quello del
+ * suo mese (archivio.ts, costiDeiServizi): lo stesso numero del consuntivo,
+ * congelato se il mese è chiuso.
+ */
+async function aggiungiEconomia(prenotazioni: PrenotazioneNcc[], cons: any[]): Promise<void> {
+  const perMese = new Map<string, string[]>();
+  for (const c of cons) {
+    (c.servizi as string[]).forEach((idS, k) => {
+      const m = String((c.mesi as string[])[k]);
+      perMese.set(m, [...(perMese.get(m) ?? []), String(idS)]);
+    });
+  }
+  const costi = perMese.size ? await costiDeiServizi(perMese) : new Map();
+  const servizi = new Map<string, string[]>(cons.map(c => [String(c.incarico_id), (c.servizi as string[]).map(String)]));
+  for (const p of prenotazioni) {
+    let costo = 0, senzaTariffa = 0;
+    for (const i of p.incarichi) {
+      for (const idS of servizi.get(i.id) ?? []) {
+        const c = costi.get(idS);
+        if (!c || c.parametriDal === null) senzaTariffa++;
+        costo += c?.euro.totale ?? 0;
+      }
+    }
+    const base = {
+      costo: Math.round(costo * 100) / 100, consuntivati: p.incarichi.filter(i => i.consuntivo).length,
+      incarichi: p.incarichi.length, senzaTariffa,
+    };
+    p.economia = { ...base, margine: margineDi(p.prezzo, base) };
+  }
 }
 
 /** I conducenti per i menu di Sales e Operations: solo nome e se è attivo. */
@@ -245,8 +341,23 @@ export async function creaPrenotazione(d: DatiPrenotazione, utente: string | nul
   });
 }
 
+/** Ha già un consuntivo? (una prenotazione o un incarico) */
+async function conConsuntivo(tx: Esegui, cosa: { prenotazione: string } | { incarico: string }): Promise<boolean> {
+  const r = righe(await tx.execute("prenotazione" in cosa
+    ? sql`SELECT 1 FROM public.ncc_servizi s JOIN public.ncc_incarichi i ON i.id = s.incarico_id
+           WHERE i.prenotazione_id = ${cosa.prenotazione}::uuid LIMIT 1`
+    : sql`SELECT 1 FROM public.ncc_servizi WHERE incarico_id = ${cosa.incarico}::uuid LIMIT 1`));
+  return r.length > 0;
+}
+
 export async function modificaPrenotazione(idP: string, d: DatiPrenotazione): Promise<PrenotazioneNcc> {
   return db.transaction(async tx => {
+    /* sotto lucchetto, come il consuntivo (archivio.ts): l'annullo vede un consuntivo appena scritto */
+    const ora = righe(await tx.execute(sql`SELECT annullata_il FROM public.ncc_prenotazioni WHERE id = ${idP}::uuid FOR UPDATE`));
+    if (!ora.length) throw new RifiutoNcc(404, "Prenotazione non trovata");
+    if (d.annullata === true && !ora[0].annullata_il && await conConsuntivo(tx, { prenotazione: idP })) {
+      throw new RifiutoNcc(409, "Il servizio ha già il consuntivo: non si annulla. Se non si è fatto, Accounting toglie prima il consuntivo");
+    }
     await controllaConsigliati(tx, d.conducentiConsigliati);
     const annullata = d.annullata === undefined
       ? sql`annullata_il`
@@ -314,7 +425,12 @@ export async function modificaIncarico(idI: string, d: DatiIncarico): Promise<Pr
     const r = righe(await tx.execute(sql`SELECT prenotazione_id, conducente_id FROM public.ncc_incarichi WHERE id = ${idI}::uuid`));
     if (!r.length) throw new RifiutoNcc(404, "Incarico non trovato");
     await prenotazioneAperta(tx, r[0].prenotazione_id);
-    if (r[0].conducente_id !== d.conducenteId) await conducenteAttivo(tx, d.conducenteId);
+    if (r[0].conducente_id !== d.conducenteId) {
+      if (await conConsuntivo(tx, { incarico: idI })) {
+        throw new RifiutoNcc(409, "L'incarico ha già il consuntivo: il conducente non si cambia. Se è sbagliato, Accounting toglie prima il consuntivo");
+      }
+      await conducenteAttivo(tx, d.conducenteId);
+    }
     try {
       await tx.execute(sql`
         UPDATE public.ncc_incarichi SET conducente_id = ${d.conducenteId}::uuid, vettura = ${d.vettura}, nota = ${d.nota},
@@ -326,11 +442,17 @@ export async function modificaIncarico(idI: string, d: DatiIncarico): Promise<Pr
 }
 
 export async function cancellaIncarico(idI: string): Promise<PrenotazioneNcc> {
-  return db.transaction(async tx => {
-    const r = righe(await tx.execute(sql`DELETE FROM public.ncc_incarichi WHERE id = ${idI}::uuid RETURNING prenotazione_id`));
-    if (!r.length) throw new RifiutoNcc(404, "Incarico non trovato");
-    return (await leggiPrenotazione(r[0].prenotazione_id, tx))!;
-  });
+  try {
+    return await db.transaction(async tx => {
+      const r = righe(await tx.execute(sql`DELETE FROM public.ncc_incarichi WHERE id = ${idI}::uuid RETURNING prenotazione_id`));
+      if (!r.length) throw new RifiutoNcc(404, "Incarico non trovato");
+      return (await leggiPrenotazione(r[0].prenotazione_id, tx))!;
+    });
+  } catch (e) {
+    /* ncc_servizi.incarico_id, ON DELETE RESTRICT (0073); i documenti invece restano alla prenotazione */
+    if (codice(e) === "23503") throw new RifiutoNcc(409, "L'incarico ha già il consuntivo: non si toglie. Se è sbagliato, Accounting toglie prima il consuntivo");
+    throw e;
+  }
 }
 
 /* ── Documenti ────────────────────────────────────────────────────────────── */

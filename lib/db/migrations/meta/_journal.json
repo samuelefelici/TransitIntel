@@ -512,6 +512,13 @@
       "when": 1799300000000,
       "tag": "0072_ncc_ruoli_prenotazioni",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1799400000000,
+      "tag": "0073_ncc_consuntivo_incarichi",
+      "breakpoints": true
     }
   ]
 }

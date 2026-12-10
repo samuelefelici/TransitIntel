@@ -10,6 +10,9 @@
  *     azienda. Un servizio nuovo con «Rientro il» dopo la partenza lo diventa;
  *     da una sua giornata, «Modifica il viaggio intero»;
  *   - una giornata di un viaggio: pasto, spese e nota di quel giorno.
+ * Il consuntivo di un incarico del calendario (NCC 6/6) è uno dei primi due,
+ * compilato dalla prenotazione, col conducente dell'incarico che non si
+ * cambia: l'API lo lega all'incarico (incaricoId).
  */
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -25,14 +28,24 @@ import { btn, btnPrimario, campo, etichetta, rileggi } from "./comune";
 
 type Modo = "servizio" | "viaggio" | "giorno";
 
-export function ServizioDialog({ aperto, mese, servizio, viaggio, conducenti, onClose }: {
+/** Il consuntivo nuovo di un incarico: il modulo già compilato e di chi è. */
+export interface ConsuntivoDaScrivere {
+  incaricoId: string;
+  bozza: BozzaServizio;
+  /** «Rossi Mario · Gita al lago, 12/05» */
+  descrizione: string;
+}
+
+export function ServizioDialog({ aperto, mese, servizio, viaggio, conducenti, consuntivo = null, onClose }: {
   aperto: boolean;
   mese: string;
   /** null: un servizio (o un viaggio) nuovo */
   servizio: ServizioNcc | null;
   /** il viaggio di cui `servizio` è una giornata */
   viaggio: ViaggioNcc | null;
-  conducenti: ConducenteNcc[];
+  conducenti: Pick<ConducenteNcc, "id" | "nome" | "attivo">[];
+  /** il consuntivo di un incarico del calendario (con `servizio` null) */
+  consuntivo?: ConsuntivoDaScrivere | null;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -43,12 +56,15 @@ export function ServizioDialog({ aperto, mese, servizio, viaggio, conducenti, on
 
   useEffect(() => {
     if (!aperto) return;
-    setB(servizio ? bozzaDi(servizio) : bozzaNuova(mese, new Date()));
+    setB(servizio ? bozzaDi(servizio) : consuntivo ? consuntivo.bozza : bozzaNuova(mese, new Date()));
     setErrore("");
     setIntero(false);
-  }, [aperto, servizio, mese]);
+  }, [aperto, servizio, mese, consuntivo]);
 
   const modo: Modo = servizio?.viaggioId ? (intero ? "viaggio" : "giorno") : !servizio && eViaggio(b) ? "viaggio" : "servizio";
+  /* il consuntivo di un incarico: il conducente è quello dell'incarico */
+  const dellIncarico = !!consuntivo || !!servizio?.incaricoId;
+  const legame = consuntivo ? { incaricoId: consuntivo.incaricoId } : {};
 
   const apriIntero = () => {
     if (!viaggio) return;
@@ -65,16 +81,16 @@ export function ServizioDialog({ aperto, mese, servizio, viaggio, conducenti, on
         /* cambiando il viaggio, le giornate nuove partono senza nota: quella di ogni giornata resta sua */
         return servizio?.viaggioId
           ? apiFetch(`/api/ncc/viaggi/${servizio.viaggioId}`, { method: "PUT", body: JSON.stringify({ ...r.viaggio, nota: "" }) })
-          : apiFetch("/api/ncc/viaggi", { method: "POST", body: JSON.stringify(r.viaggio) });
+          : apiFetch("/api/ncc/viaggi", { method: "POST", body: JSON.stringify({ ...r.viaggio, ...legame }) });
       }
       const r = datiDaBozza(b);
       if (!r.ok) throw new Error(r.errore);
       return servizio
         ? apiFetch(`/api/ncc/servizi/${servizio.id}`, { method: "PUT", body: JSON.stringify(r.dati) })
-        : apiFetch("/api/ncc/servizi", { method: "POST", body: JSON.stringify(r.dati) });
+        : apiFetch("/api/ncc/servizi", { method: "POST", body: JSON.stringify({ ...r.dati, ...legame }) });
     },
     onSuccess: async () => {
-      toast.success(modo === "viaggio"
+      toast.success(consuntivo ? "Consuntivo scritto: il margine si aggiorna nel calendario" : modo === "viaggio"
         ? (servizio ? "Viaggio cambiato" : `Viaggio aggiunto: ${giorniTra(b.data, b.fino)} giornate`)
         : modo === "giorno" ? "Giornata corretta" : servizio ? "Servizio corretto" : "Servizio aggiunto");
       await rileggi(qc);
@@ -95,7 +111,8 @@ export function ServizioDialog({ aperto, mese, servizio, viaggio, conducenti, on
     </label>
   );
   const giorni = eViaggio(b) ? giorniTra(b.data, b.fino) : 0;
-  const titolo = modo === "viaggio" ? (servizio ? "Modifica il viaggio" : "Nuovo viaggio di più giorni")
+  const titolo = consuntivo ? (modo === "viaggio" ? "Consuntivo: un viaggio di più giorni" : "Consuntivo del servizio")
+    : modo === "viaggio" ? (servizio ? "Modifica il viaggio" : "Nuovo viaggio di più giorni")
     : modo === "giorno" ? "Correggi la giornata del viaggio" : servizio ? "Correggi il servizio" : "Nuovo servizio";
 
   return (
@@ -104,6 +121,8 @@ export function ServizioDialog({ aperto, mese, servizio, viaggio, conducenti, on
         <DialogHeader>
           <DialogTitle>{titolo}</DialogTitle>
           <DialogDescription className="text-[12px]">
+            {consuntivo && <>{consuntivo.descrizione}: scrivi i dati effettivi. Il conducente è quello dell'incarico.{" "}</>}
+            {!consuntivo && servizio?.incaricoId && <>È il consuntivo di un incarico del calendario: il conducente resta quello dell'incarico.{" "}</>}
             {modo === "viaggio" ? (
               <>Ogni giorno, la partenza e il rientro compresi, è una giornata convenzionale del CCNL: 6h40 di lavoro più le quote orarie,
                 con l'indennità di noleggio della giornata e la trasferta. Pasto e spese si scrivono dopo, giornata per giornata.
@@ -124,7 +143,7 @@ export function ServizioDialog({ aperto, mese, servizio, viaggio, conducenti, on
           {delViaggio && <div className="text-[12px] self-end pb-1.5 text-muted-foreground">{viaggio ? `${viaggio.giorni} giornate` : ""}</div>}
           <label className="space-y-1 block col-span-2">
             <span className={etichetta}>Conducente</span>
-            <select className={campo} value={b.conducenteId} disabled={delViaggio} onChange={e => imposta("conducenteId", e.target.value)}>
+            <select className={campo} value={b.conducenteId} disabled={delViaggio || dellIncarico} onChange={e => imposta("conducenteId", e.target.value)}>
               <option value="">— scegli —</option>
               {scelta.map(c => <option key={c.id} value={c.id}>{c.nome}{c.attivo ? "" : " (non attivo)"}</option>)}
             </select>

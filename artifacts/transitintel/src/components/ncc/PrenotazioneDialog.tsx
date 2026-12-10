@@ -8,18 +8,22 @@
  *     l'API lo dice e qui si mostra come avviso.
  *   - I documenti: PDF fino a 10 MB. Li allegano Operations e Accounting; li
  *     scaricano tutti.
+ *   - Il consuntivo (NCC 6/6): Accounting lo scrive incarico per incarico coi
+ *     dati effettivi (il modulo è ServizioDialog, aperto dal calendario) e qui
+ *     vede prezzo, costo dei conducenti e margine. Un incarico col consuntivo
+ *     non si toglie e non cambia conducente; il servizio non si annulla.
  * Chi può davvero fare una cosa lo decide l'API (routes/ncc.ts): qui i comandi
  * di chi non ha il ruolo non si mostrano.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Ban, Download, FileUp, Loader2, Pencil, RotateCcw, Save, Trash2, UserPlus, X } from "lucide-react";
+import { AlertTriangle, Ban, ClipboardCheck, Download, FileUp, Loader2, Pencil, RotateCcw, Save, Trash2, UserPlus, X } from "lucide-react";
 import { apiFetch, getApiBase } from "@/lib/api";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   BYTE_MASSIMI_DOCUMENTO, CONSIGLIATI_MASSIMI, NOMI_STATI, bozzaDiPrenotazione, bozzaPrenotazioneNuova, byteLeggibili,
-  datiDaBozzaPrenotazione, euro, giorno, orarioPrenotazione, vetturaLeggibile,
+  consuntivoLeggibile, datiDaBozzaPrenotazione, euro, giorno, orarioPrenotazione, senzaMargine, vetturaLeggibile,
   type BozzaPrenotazione, type IncaricoNcc, type NomeConducente, type PrenotazioneNcc, type RuoloNcc, type VetturaNcc,
 } from "@/lib/ncc";
 import { CHIAVE, btn, btnPericolo, btnPrimario, campo, etichetta } from "./comune";
@@ -28,7 +32,7 @@ export const CHIAVE_CALENDARIO = [...CHIAVE, "prenotazioni"] as const;
 
 type Risposta = { prenotazione: PrenotazioneNcc };
 
-export function PrenotazioneDialog({ aperto, prenotazione, giornoNuova, ruoli, vedePrezzi, conducenti, vetture, onClose, onCreata }: {
+export function PrenotazioneDialog({ aperto, prenotazione, giornoNuova, ruoli, vedePrezzi, conducenti, vetture, onClose, onCreata, onConsuntivo }: {
   aperto: boolean;
   /** null: una prenotazione nuova (solo Sales) */
   prenotazione: PrenotazioneNcc | null;
@@ -40,10 +44,13 @@ export function PrenotazioneDialog({ aperto, prenotazione, giornoNuova, ruoli, v
   onClose: () => void;
   /** la prenotazione appena creata: il calendario la riapre per assegnarla */
   onCreata: (p: PrenotazioneNcc) => void;
+  /** Accounting scrive il consuntivo di un incarico: il calendario apre il modulo del servizio */
+  onConsuntivo: (i: IncaricoNcc) => void;
 }) {
   const vende = ruoli.includes("sales");
   const opera = ruoli.includes("operations");
-  const allega = opera || ruoli.includes("accounting");
+  const contabile = ruoli.includes("accounting");
+  const allega = opera || contabile;
   const qc = useQueryClient();
   const rileggiCalendario = () => qc.invalidateQueries({ queryKey: CHIAVE_CALENDARIO });
 
@@ -90,6 +97,8 @@ export function PrenotazioneDialog({ aperto, prenotazione, giornoNuova, ruoli, v
 
   const occupato = salva.isPending || annulla.isPending || togli.isPending;
   const annullata = prenotazione?.stato === "annullata";
+  /* con un consuntivo il servizio è stato fatto: non si annulla */
+  const conConsuntivo = !!prenotazione?.incarichi.some(i => i.consuntivo);
   const titolo = !prenotazione ? "Nuovo servizio in calendario"
     : `${prenotazione.destinazione} · ${giorno(prenotazione.dal)}${prenotazione.al !== prenotazione.dal ? ` – ${giorno(prenotazione.al)}` : ""}`;
 
@@ -118,7 +127,8 @@ export function PrenotazioneDialog({ aperto, prenotazione, giornoNuova, ruoli, v
                   <RotateCcw className="w-3.5 h-3.5" /> Riattiva
                 </button>
               ) : (
-                <button type="button" className={`${btnPericolo} sm:mr-auto`} disabled={occupato}
+                <button type="button" className={`${btnPericolo} sm:mr-auto`} disabled={occupato || conConsuntivo}
+                  title={conConsuntivo ? "Ha già il consuntivo: non si annulla" : undefined}
                   onClick={() => { if (confirm("Annullare il servizio? Resta in calendario, barrato, con i suoi incarichi e documenti; si può riattivare.")) annulla.mutate(true); }}>
                   <Ban className="w-3.5 h-3.5" /> Annulla il servizio
                 </button>
@@ -139,7 +149,9 @@ export function PrenotazioneDialog({ aperto, prenotazione, giornoNuova, ruoli, v
 
         {prenotazione && (
           <>
-            <Incarichi p={prenotazione} opera={opera} conducenti={conducenti} vetture={vetture} onFatto={rileggiCalendario} />
+            <Incarichi p={prenotazione} opera={opera} contabile={contabile} conducenti={conducenti} vetture={vetture}
+              onFatto={rileggiCalendario} onConsuntivo={onConsuntivo} />
+            {contabile && prenotazione.economia && <Economia p={prenotazione} />}
             <Documenti p={prenotazione} allega={allega} onFatto={rileggiCalendario} />
             {!vende && (
               <DialogFooter><button type="button" className={btn} onClick={onClose}>Chiudi</button></DialogFooter>
@@ -152,8 +164,35 @@ export function PrenotazioneDialog({ aperto, prenotazione, giornoNuova, ruoli, v
 }
 
 function Stato({ p }: { p: PrenotazioneNcc }) {
-  const colore = p.stato === "annullata" ? "text-muted-foreground" : p.stato === "assegnata" ? "text-emerald-300" : "text-amber-300";
+  const colore = { annullata: "text-muted-foreground", assegnata: "text-emerald-300", consuntivata: "text-sky-300", da_assegnare: "text-amber-300" }[p.stato];
   return <span className={colore}>{NOMI_STATI[p.stato]}</span>;
+}
+
+/* ── Prezzo, costo, margine (Accounting) ──────────────────────────────────── */
+
+function Economia({ p }: { p: PrenotazioneNcc }) {
+  const e = p.economia!;
+  const perche = senzaMargine(p);
+  const voce = (nome: string, valore: string, extra = "") => (
+    <div className="rounded-lg border border-border/40 px-3 py-2">
+      <div className="text-[11px] text-muted-foreground">{nome}</div>
+      <div className={`text-sm font-semibold tabular-nums ${extra}`}>{valore}</div>
+    </div>
+  );
+  return (
+    <section className="space-y-2 border-t border-border/40 pt-3" aria-labelledby="ncc-margine">
+      <h3 id="ncc-margine" className="text-sm font-medium">Margine</h3>
+      <div className="grid grid-cols-3 gap-2">
+        {voce("Prezzo di vendita", p.prezzo === null ? "da definire" : euro(p.prezzo))}
+        {voce(`Costo conducenti (${e.consuntivati}/${e.incarichi} consuntivi)`, euro(e.costo))}
+        {voce("Margine", e.margine === null ? "—" : euro(e.margine), e.margine !== null && e.margine < 0 ? "text-rose-300" : "")}
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        {perche ? `Il margine c'è quando tutto è a posto: ${perche}. ` : ""}
+        Il costo è quello dei consuntivi nel loro mese (congelato se il mese è chiuso): conducenti e loro spese, non vettura e carburante.
+      </p>
+    </section>
+  );
 }
 
 /* ── Il servizio venduto ──────────────────────────────────────────────────── */
@@ -243,8 +282,9 @@ function Dettagli({ p, vedePrezzi }: { p: PrenotazioneNcc; vedePrezzi: boolean }
 interface BozzaIncarico { conducenteId: string; vettura: string; nota: string }
 const VUOTO: BozzaIncarico = { conducenteId: "", vettura: "", nota: "" };
 
-function Incarichi({ p, opera, conducenti, vetture, onFatto }: {
-  p: PrenotazioneNcc; opera: boolean; conducenti: NomeConducente[]; vetture: VetturaNcc[]; onFatto: () => Promise<unknown>;
+function Incarichi({ p, opera, contabile, conducenti, vetture, onFatto, onConsuntivo }: {
+  p: PrenotazioneNcc; opera: boolean; contabile: boolean; conducenti: NomeConducente[]; vetture: VetturaNcc[];
+  onFatto: () => Promise<unknown>; onConsuntivo: (i: IncaricoNcc) => void;
 }) {
   const [nuovo, setNuovo] = useState<BozzaIncarico>(VUOTO);
   const [inModifica, setInModifica] = useState<string | null>(null);
@@ -305,14 +345,30 @@ function Incarichi({ p, opera, conducenti, vetture, onFatto }: {
               <span className="font-medium">{i.conducente}</span>
               <span>Vettura {i.vettura}</span>
               {i.nota && <span className="text-muted-foreground">{i.nota}</span>}
-              {opera && (
+              {i.consuntivo && (
+                <span className="text-sky-300 inline-flex items-center gap-1">
+                  <ClipboardCheck className="w-3.5 h-3.5" /> Consuntivo {consuntivoLeggibile(i.consuntivo)}
+                </span>
+              )}
+              {(opera || (contabile && !i.consuntivo && p.stato !== "annullata")) && (
                 <span className="ml-auto flex gap-1.5">
-                  <button type="button" className={btn} disabled={occupato || p.stato === "annullata"} onClick={() => setInModifica(i.id)}
-                    aria-label={`Modifica l'incarico di ${i.conducente}`}><Pencil className="w-3.5 h-3.5" /></button>
-                  <button type="button" className={btnPericolo} disabled={occupato} aria-label={`Togli l'incarico di ${i.conducente}`}
-                    onClick={() => { if (confirm(`Togliere l'incarico di ${i.conducente}? I documenti allegati restano al servizio.`)) togli.mutate(i.id); }}>
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {contabile && !i.consuntivo && p.stato !== "annullata" && (
+                    <button type="button" className={btnPrimario} disabled={occupato} onClick={() => onConsuntivo(i)}
+                      aria-label={`Scrivi il consuntivo di ${i.conducente}`}>
+                      <ClipboardCheck className="w-3.5 h-3.5" /> Consuntivo
+                    </button>
+                  )}
+                  {opera && (
+                    <>
+                      <button type="button" className={btn} disabled={occupato || p.stato === "annullata"} onClick={() => setInModifica(i.id)}
+                        aria-label={`Modifica l'incarico di ${i.conducente}`}><Pencil className="w-3.5 h-3.5" /></button>
+                      <button type="button" className={btnPericolo} disabled={occupato || !!i.consuntivo} aria-label={`Togli l'incarico di ${i.conducente}`}
+                        title={i.consuntivo ? "Ha il consuntivo: non si toglie" : undefined}
+                        onClick={() => { if (confirm(`Togliere l'incarico di ${i.conducente}? I documenti allegati restano al servizio.`)) togli.mutate(i.id); }}>
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                 </span>
               )}
             </div>
@@ -355,14 +411,15 @@ function RigaInModifica({ i, conducenti, assegnati, disabilitato, onSalva, onAnn
   onSalva: (b: BozzaIncarico) => void; onAnnulla: () => void;
 }) {
   const [b, setB] = useState<BozzaIncarico>({ conducenteId: i.conducenteId, vettura: i.vettura, nota: i.nota ?? "" });
-  /* si può passare a un altro conducente attivo senza incarico qui; quello di ora resta anche se non è più attivo */
+  /* si può passare a un altro conducente attivo senza incarico qui; quello di ora resta anche se non è più attivo.
+   * Col consuntivo il conducente non si cambia (lo dice l'API): si correggono vettura e nota */
   const scelta = conducenti.filter(c => c.id === i.conducenteId || (c.attivo && !assegnati.has(c.id)));
   return (
     <li className="rounded-md border border-violet-500/40 px-2.5 py-2">
       <form className="grid grid-cols-2 sm:grid-cols-[2fr_1fr_2fr_auto] gap-2 items-end" onSubmit={e => { e.preventDefault(); onSalva(b); }}>
         <label className="space-y-1 block">
           <span className={etichetta}>Conducente</span>
-          <select className={campo} value={b.conducenteId} disabled={disabilitato} onChange={e => setB(x => ({ ...x, conducenteId: e.target.value }))}>
+          <select className={campo} value={b.conducenteId} disabled={disabilitato || !!i.consuntivo} onChange={e => setB(x => ({ ...x, conducenteId: e.target.value }))}>
             {scelta.map(c => <option key={c.id} value={c.id}>{c.nome}{c.attivo ? "" : " (non attivo)"}</option>)}
           </select>
         </label>

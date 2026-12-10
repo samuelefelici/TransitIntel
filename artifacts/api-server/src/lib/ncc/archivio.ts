@@ -15,6 +15,11 @@
  * viaggio e si cambiano tutti insieme (modificaViaggio); pasto, spese e nota
  * sono del giorno. Ogni giorno sta nel suo mese.
  *
+ * Il consuntivo di un incarico del calendario (migrazione 0073) è un servizio,
+ * o un viaggio, con incarico_id: lo scrive Accounting dai dati effettivi. Il
+ * conducente è quello dell'incarico e un incarico ha un consuntivo solo;
+ * togliendo il servizio (o il viaggio) l'incarico torna da consuntivare.
+ *
  * I controlli di chi può fare cosa stanno nelle rotte (routes/ncc.ts); qui
  * le regole sui dati: validazione, mesi chiusi, conducenti in uso.
  * ═══════════════════════════════════════════════════════════════════════════
@@ -363,16 +368,20 @@ export const DatiServizio = z.object({
   giornataViaggio: z.boolean().default(false),
   aziendaFatturatrice: testo(120, 0).nullable().default(null),
   nota: testo(500, 0).default(""),
+  /** il consuntivo di questo incarico del calendario; vale alla creazione (in una modifica può solo restare quello) */
+  incaricoId: z.string().regex(UUID, "un id").nullable().optional(),
 }).strict().refine(s => s.giornataViaggio || (s.inizio !== null && s.fine !== null),
   { message: "servono inizio e fine (o «giornata di viaggio»)", path: ["inizio"] });
 export type DatiServizio = z.infer<typeof DatiServizio>;
 
-export interface ServizioArchivio extends Omit<DatiServizio, "conducenteId"> {
+export interface ServizioArchivio extends Omit<DatiServizio, "conducenteId" | "incaricoId"> {
   id: string;
   conducenteId: string;
   conducente: string;
   /** il viaggio di più giorni di cui è una giornata; null = servizio singolo */
   viaggioId: string | null;
+  /** l'incarico del calendario di cui è il consuntivo; null = scritto a mano o importato */
+  incaricoId: string | null;
   origine: "manuale" | "import";
   origineRif: string | null;
   costoFoglio: number | null;
@@ -390,6 +399,7 @@ const servizioDa = (r: any): ServizioArchivio => ({
   origine: r.origine === "import" ? "import" : "manuale", origineRif: r.origine_rif ?? null,
   costoFoglio: r.costo_foglio === null ? null : Number(r.costo_foglio), verificato: r.verificato_il !== null,
   viaggioId: r.viaggio_id ? String(r.viaggio_id) : null,
+  incaricoId: r.incarico_id ? String(r.incarico_id) : null,
 });
 
 type Esegui = { execute: typeof db.execute };
@@ -413,36 +423,81 @@ export async function conMesiAperti<T>(mesi: string[], fn: (tx: Esegui) => Promi
   });
 }
 
-interface Prima { data: string; viaggioId: string | null; conducenteId: string; destinazione: string; aziendaFatturatrice: string | null }
+interface Prima {
+  data: string; viaggioId: string | null; conducenteId: string; destinazione: string; aziendaFatturatrice: string | null;
+  incaricoId: string | null;
+}
 
 async function primaDel(id: string): Promise<Prima> {
   const r = righe(await db.execute(sql`
-    SELECT data, viaggio_id, conducente_id, destinazione, azienda_fatturatrice FROM ncc_servizi WHERE id = ${id}::uuid`))[0];
+    SELECT data, viaggio_id, conducente_id, destinazione, azienda_fatturatrice, incarico_id FROM ncc_servizi WHERE id = ${id}::uuid`))[0];
   if (!r) throw new RifiutoNcc(404, "Servizio non trovato");
   return {
     data: giornoISO(r.data), viaggioId: r.viaggio_id ? String(r.viaggio_id) : null, conducenteId: String(r.conducente_id),
     destinazione: String(r.destinazione ?? ""), aziendaFatturatrice: r.azienda_fatturatrice ?? null,
+    incaricoId: r.incarico_id ? String(r.incarico_id) : null,
   };
+}
+
+/* ── Il consuntivo di un incarico del calendario ──────────────────────────── */
+
+const CONDUCENTE_DELL_INCARICO =
+  "Il conducente del consuntivo è quello dell'incarico: se è cambiato, togli il consuntivo, fai correggere l'incarico a Operations e rifallo";
+
+/**
+ * Prima di scrivere il consuntivo di un incarico: la prenotazione esiste e non
+ * è annullata, il conducente è quello dell'incarico, l'incarico non ha già un
+ * consuntivo. Mette sotto lucchetto la prenotazione e poi l'incarico, nello
+ * stesso ordine delle scritture del calendario (prenotazioni.ts): l'annullo
+ * della prenotazione e il cambio di conducente aspettano e poi vedono il
+ * consuntivo.
+ */
+async function incaricoDaConsuntivare(tx: Esegui, incaricoId: string, conducenteId: string): Promise<void> {
+  const p = righe(await tx.execute(sql`
+    SELECT annullata_il FROM ncc_prenotazioni
+     WHERE id = (SELECT prenotazione_id FROM ncc_incarichi WHERE id = ${incaricoId}::uuid) FOR UPDATE`));
+  if (!p.length) throw new RifiutoNcc(404, "Incarico non trovato: ricarica il calendario");
+  if (p[0].annullata_il) throw new RifiutoNcc(409, "Il servizio è annullato: non ha consuntivo");
+  const i = righe(await tx.execute(sql`SELECT conducente_id FROM ncc_incarichi WHERE id = ${incaricoId}::uuid FOR UPDATE`));
+  if (!i.length) throw new RifiutoNcc(404, "Incarico non trovato: ricarica il calendario");
+  if (String(i[0].conducente_id) !== conducenteId) throw new RifiutoNcc(409, CONDUCENTE_DELL_INCARICO);
+  const gia = righe(await tx.execute(sql`SELECT 1 FROM ncc_servizi WHERE incarico_id = ${incaricoId}::uuid LIMIT 1`));
+  if (gia.length) throw new RifiutoNcc(409, "L'incarico ha già il suo consuntivo: si corregge nel mese");
 }
 const dataDel = async (id: string) => (await primaDel(id)).data;
 
 export async function creaServizio(d: DatiServizio): Promise<ServizioArchivio> {
+  const incarico = d.incaricoId ?? null;
   try {
-    return await conMesiAperti([d.data.slice(0, 7)], async (tx) => servizioDa(righe(await tx.execute(sql`
-      INSERT INTO ncc_servizi (data, conducente_id, destinazione, inizio, fine, pre_turno, guida, altre_mansioni, post_turno,
-        pasti, pasto_ricevuta, spese_con_ricevuta, spese_senza_ricevuta, giornata_viaggio, azienda_fatturatrice, nota)
-      VALUES (${d.data}::date, ${d.conducenteId}::uuid, ${d.destinazione}, ${d.inizio}, ${d.fine}, ${d.preTurno}, ${d.guida},
-        ${d.altreMansioni}, ${d.postTurno}, ${d.pasti}, ${d.pastoRicevuta}, ${d.speseConRicevuta}, ${d.speseSenzaRicevuta},
-        ${d.giornataViaggio}, ${d.aziendaFatturatrice}, ${d.nota})
-      RETURNING *, (SELECT nome FROM ncc_conducenti WHERE id = ${d.conducenteId}::uuid) AS conducente`))[0]));
+    return await conMesiAperti([d.data.slice(0, 7)], async (tx) => {
+      if (incarico) await incaricoDaConsuntivare(tx, incarico, d.conducenteId);
+      return servizioDa(righe(await tx.execute(sql`
+        INSERT INTO ncc_servizi (data, conducente_id, destinazione, inizio, fine, pre_turno, guida, altre_mansioni, post_turno,
+          pasti, pasto_ricevuta, spese_con_ricevuta, spese_senza_ricevuta, giornata_viaggio, azienda_fatturatrice, nota, incarico_id)
+        VALUES (${d.data}::date, ${d.conducenteId}::uuid, ${d.destinazione}, ${d.inizio}, ${d.fine}, ${d.preTurno}, ${d.guida},
+          ${d.altreMansioni}, ${d.postTurno}, ${d.pasti}, ${d.pastoRicevuta}, ${d.speseConRicevuta}, ${d.speseSenzaRicevuta},
+          ${d.giornataViaggio}, ${d.aziendaFatturatrice}, ${d.nota}, ${incarico}::uuid)
+        RETURNING *, (SELECT nome FROM ncc_conducenti WHERE id = ${d.conducenteId}::uuid) AS conducente`))[0]);
+    });
   } catch (e: any) {
     if (codice(e) === "23503") throw new RifiutoNcc(400, "Il conducente non esiste");
     throw e;
   }
 }
 
+/** Un servizio resta dell'incarico di cui è il consuntivo: niente cambi di incarico né di conducente. */
+function restaDellIncarico(p: Prima, incaricoChiesto: string | null | undefined, conducenteId: string): void {
+  if (incaricoChiesto !== undefined && (incaricoChiesto ?? null) !== p.incaricoId) {
+    throw new RifiutoNcc(409, p.incaricoId
+      ? "Il servizio è il consuntivo di un incarico e resta suo: per un altro, toglilo e scrivi quello nuovo"
+      : "Un servizio già scritto non diventa il consuntivo di un incarico: toglilo e scrivi il consuntivo dal calendario");
+  }
+  if (p.incaricoId && conducenteId !== p.conducenteId) throw new RifiutoNcc(409, CONDUCENTE_DELL_INCARICO);
+}
+
 export async function modificaServizio(id: string, d: DatiServizio): Promise<ServizioArchivio> {
   const p = await primaDel(id);
+  restaDellIncarico(p, d.incaricoId, d.conducenteId);
   if (p.viaggioId) return modificaGiornoDiViaggio(id, p, d);
   const prima = p.data;
   try {
@@ -453,7 +508,7 @@ export async function modificaServizio(id: string, d: DatiServizio): Promise<Ser
           post_turno = ${d.postTurno}, pasti = ${d.pasti}, pasto_ricevuta = ${d.pastoRicevuta}, spese_con_ricevuta = ${d.speseConRicevuta},
           spese_senza_ricevuta = ${d.speseSenzaRicevuta}, giornata_viaggio = ${d.giornataViaggio},
           azienda_fatturatrice = ${d.aziendaFatturatrice}, nota = ${d.nota}, verificato_il = NULL, aggiornato_il = now()
-        WHERE id = ${id}::uuid AND data = ${prima}::date
+        WHERE id = ${id}::uuid AND data = ${prima}::date AND incarico_id IS NOT DISTINCT FROM ${p.incaricoId}::uuid
         RETURNING *, (SELECT nome FROM ncc_conducenti WHERE id = ${d.conducenteId}::uuid) AS conducente`));
       /* spostato di mese da qualcun altro nel frattempo: si riprova */
       if (!r.length) throw new RifiutoNcc(409, "Il servizio è cambiato nel frattempo: ricarica e riprova");
@@ -500,6 +555,8 @@ export const DatiViaggio = z.object({
   aziendaFatturatrice: testo(120, 0).nullable().default(null),
   /** la nota dei giorni nuovi; quella di ogni giorno si cambia nel giorno */
   nota: testo(500, 0).default(""),
+  /** il consuntivo di questo incarico del calendario; vale alla creazione (in una modifica può solo restare quello) */
+  incaricoId: z.string().regex(UUID, "un id").nullable().optional(),
 }).strict().refine(v => v.fino > v.data, { message: "il rientro è dopo la partenza (un giorno solo è un servizio)", path: ["fino"] });
 export type DatiViaggio = z.infer<typeof DatiViaggio>;
 
@@ -515,9 +572,10 @@ export function giorniDelViaggio(dal: string, al: string): string[] {
   return out;
 }
 
-const inserisciGiorni = (id: string, v: DatiViaggio) => sql`
-  INSERT INTO ncc_servizi (data, conducente_id, destinazione, giornata_viaggio, azienda_fatturatrice, nota, viaggio_id)
-  SELECT g::date, ${v.conducenteId}::uuid, ${v.destinazione}, true, ${v.aziendaFatturatrice}, ${v.nota}, ${id}::uuid
+/** I giorni del viaggio che mancano; tutti dello stesso incarico, se il viaggio è un consuntivo. */
+const inserisciGiorni = (id: string, v: DatiViaggio, incaricoId: string | null) => sql`
+  INSERT INTO ncc_servizi (data, conducente_id, destinazione, giornata_viaggio, azienda_fatturatrice, nota, viaggio_id, incarico_id)
+  SELECT g::date, ${v.conducenteId}::uuid, ${v.destinazione}, true, ${v.aziendaFatturatrice}, ${v.nota}, ${id}::uuid, ${incaricoId}::uuid
     FROM generate_series(${v.data}::date, ${v.fino}::date, interval '1 day') g
    WHERE NOT EXISTS (SELECT 1 FROM ncc_servizi s WHERE s.viaggio_id = ${id}::uuid AND s.data = g::date)`;
 
@@ -525,8 +583,12 @@ const inserisciGiorni = (id: string, v: DatiViaggio) => sql`
 export async function creaViaggio(v: DatiViaggio): Promise<ViaggioArchivio> {
   const giorni = giorniDelViaggio(v.data, v.fino);
   const id = randomUUID();
+  const incarico = v.incaricoId ?? null;
   try {
-    await conMesiAperti(giorni.map(g => g.slice(0, 7)), async (tx) => { await tx.execute(inserisciGiorni(id, v)); });
+    await conMesiAperti(giorni.map(g => g.slice(0, 7)), async (tx) => {
+      if (incarico) await incaricoDaConsuntivare(tx, incarico, v.conducenteId);
+      await tx.execute(inserisciGiorni(id, v, incarico));
+    });
   } catch (e) {
     if (codice(e) === "23503") throw new RifiutoNcc(400, "Il conducente non esiste");
     throw e;
@@ -538,6 +600,12 @@ async function giorniInArchivio(id: string, q: Esegui = db): Promise<string[]> {
   return righe(await q.execute(sql`SELECT data FROM ncc_servizi WHERE viaggio_id = ${id}::uuid ORDER BY data`)).map(r => giornoISO(r.data));
 }
 
+/** Il conducente e l'incarico di un viaggio (sono di tutte le sue giornate). */
+async function viaggioInArchivio(id: string, q: Esegui = db): Promise<{ conducenteId: string; incaricoId: string | null } | null> {
+  const r = righe(await q.execute(sql`SELECT conducente_id, incarico_id FROM ncc_servizi WHERE viaggio_id = ${id}::uuid ORDER BY data LIMIT 1`))[0];
+  return r ? { conducenteId: String(r.conducente_id), incaricoId: r.incarico_id ? String(r.incarico_id) : null } : null;
+}
+
 /**
  * Cambia date, conducente, destinazione o azienda del viaggio: i giorni che
  * restano tengono pasto, spese e nota; quelli fuori dalle date nuove si
@@ -546,7 +614,10 @@ async function giorniInArchivio(id: string, q: Esegui = db): Promise<string[]> {
  */
 export async function modificaViaggio(id: string, v: DatiViaggio): Promise<ViaggioArchivio> {
   const prima = await giorniInArchivio(id);
-  if (!prima.length) throw new RifiutoNcc(404, "Viaggio non trovato");
+  const com = await viaggioInArchivio(id);
+  if (!prima.length || !com) throw new RifiutoNcc(404, "Viaggio non trovato");
+  restaDellIncarico({ data: prima[0], viaggioId: id, conducenteId: com.conducenteId, destinazione: "", aziendaFatturatrice: null, incaricoId: com.incaricoId },
+    v.incaricoId, v.conducenteId);
   const dopo = giorniDelViaggio(v.data, v.fino);
   try {
     await conMesiAperti([...prima, ...dopo].map(g => g.slice(0, 7)), async (tx) => {
@@ -561,7 +632,7 @@ export async function modificaViaggio(id: string, v: DatiViaggio): Promise<Viagg
                                          IS DISTINCT FROM (${v.conducenteId}::uuid, ${v.destinazione}::text, ${v.aziendaFatturatrice}::text)
                                     THEN NULL ELSE verificato_il END
          WHERE viaggio_id = ${id}::uuid`);
-      await tx.execute(inserisciGiorni(id, v));
+      await tx.execute(inserisciGiorni(id, v, com.incaricoId));
     });
   } catch (e) {
     if (codice(e) === "23503") throw new RifiutoNcc(400, "Il conducente non esiste");
@@ -642,24 +713,47 @@ export async function costiDi(servizi: ServizioArchivio[]): Promise<RigaMese[]> 
   return servizi.map((s, i) => ({ servizio: s, luogo: luoghi[i], costo: costi[i] }));
 }
 
-export async function leggiMese(mese: string): Promise<Mese> {
+/**
+ * I servizi del mese coi loro costi: congelati alla chiusura se il mese è
+ * chiuso, altrimenti calcolati ora su tutto il mese (le ore supplementari di
+ * un part-time dipendono da tutti i servizi della sua giornata).
+ */
+async function righeDelMese(mese: string): Promise<{ servizi: ServizioArchivio[]; righe: RigaMese[]; chiuso: boolean }> {
   const servizi = righe(await db.execute(sql`
     SELECT s.*, c.nome AS conducente FROM ncc_servizi s JOIN ncc_conducenti c ON c.id = s.conducente_id
      WHERE s.data >= ${`${mese}-01`}::date AND s.data < (${`${mese}-01`}::date + interval '1 month')
      ORDER BY s.data, s.inizio NULLS LAST, c.nome`)).map(servizioDa);
   const chiusura = righe(await db.execute(sql`SELECT costi FROM ncc_mesi WHERE mese = ${mese}`))[0];
-  let righeMese: RigaMese[];
-  if (chiusura) {
-    /* mese chiuso: i costi congelati alla chiusura, non quelli di oggi */
-    const congelati = new Map<string, { costo: CostoServizio; luogo: Riconoscimento }>(
-      (chiusura.costi as any[]).map(x => [String(x.costo.servizioId), x]));
-    righeMese = servizi.map(s => {
+  if (!chiusura) return { servizi, righe: await costiDi(servizi), chiuso: false };
+  /* mese chiuso: i costi congelati alla chiusura, non quelli di oggi */
+  const congelati = new Map<string, { costo: CostoServizio; luogo: Riconoscimento }>(
+    (chiusura.costi as any[]).map(x => [String(x.costo.servizioId), x]));
+  return {
+    servizi, chiuso: true,
+    righe: servizi.map(s => {
       const c = congelati.get(s.id);
       return c ? { servizio: s, luogo: c.luogo, costo: c.costo } : null;
-    }).filter((x): x is RigaMese => x !== null);
-  } else {
-    righeMese = await costiDi(servizi);
+    }).filter((x): x is RigaMese => x !== null),
+  };
+}
+
+/**
+ * Il costo dei servizi dati (per id), come lo mostra il loro mese: lo stesso
+ * numero del consuntivo, congelato se il mese è chiuso. Un id che non c'è
+ * più manca dalla mappa.
+ */
+export async function costiDeiServizi(perMese: ReadonlyMap<string, readonly string[]>): Promise<Map<string, CostoServizio>> {
+  const out = new Map<string, CostoServizio>();
+  for (const [mese, ids] of perMese) {
+    if (!meseValido(mese)) continue;
+    const voluti = new Set(ids);
+    for (const r of (await righeDelMese(mese)).righe) if (voluti.has(r.servizio.id)) out.set(r.servizio.id, r.costo);
   }
+  return out;
+}
+
+export async function leggiMese(mese: string): Promise<Mese> {
+  const { servizi, righe: righeMese, chiuso } = await righeDelMese(mese);
   const perConducente = new Map<string, RiepilogoConducente>();
   for (const r of righeMese) {
     const k = r.servizio.conducenteId;
@@ -681,7 +775,7 @@ export async function leggiMese(mese: string): Promise<Mese> {
      WHERE viaggio_id = ANY (${`{${idViaggi.join(",")}}`}::uuid[]) GROUP BY viaggio_id`))
     .map(r => ({ id: String(r.viaggio_id), dal: giornoISO(r.dal), al: giornoISO(r.al), giorni: Number(r.giorni) })) : [];
   return {
-    mese, chiuso: !!chiusura, viaggi,
+    mese, chiuso, viaggi,
     parametri: [...new Set(righeMese.map(r => r.costo.parametriDal).filter((x): x is string => !!x))].sort(),
     righe: righeMese, riepilogo,
     totale: Math.round(riepilogo.reduce((t, r) => t + r.euro.totale, 0) * 100) / 100,
