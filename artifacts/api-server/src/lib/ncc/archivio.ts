@@ -1,23 +1,31 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════
- * NCC — l'archivio: tariffe, conducenti, località, servizi, mesi chiusi
+ * NCC — l'archivio: tariffe, residenze, conducenti, località, servizi,
+ *        viaggi di più giorni, mesi chiusi
  * ───────────────────────────────────────────────────────────────────────────
- * Le tabelle sono della migrazione 0069. Il costo di un servizio non si
+ * Le tabelle sono delle migrazioni 0069 e 0070. Il costo di un servizio non si
  * salva finché il mese è aperto: si calcola alla lettura con calcolo.ts e le
  * tariffe in vigore quel giorno, così una correzione di tariffe o contratti
  * vale subito. Alla chiusura del mese i costi si congelano in ncc_mesi e da
  * lì si leggono; un mese chiuso non accetta servizi nuovi né modifiche.
  *
+ * Un viaggio di più giorni è un gruppo di servizi con lo stesso viaggio_id,
+ * uno per giorno dalla partenza al rientro, tutti giornate convenzionali
+ * (CCNL art. 26 A). Date, conducente, destinazione e azienda sono del
+ * viaggio e si cambiano tutti insieme (modificaViaggio); pasto, spese e nota
+ * sono del giorno. Ogni giorno sta nel suo mese.
+ *
  * I controlli di chi può fare cosa stanno nelle rotte (routes/ncc.ts); qui
  * le regole sui dati: validazione, mesi chiusi, conducenti in uso.
  * ═══════════════════════════════════════════════════════════════════════════
  */
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { calcolaServizi, type CostoServizio, type ServizioNcc } from "./calcolo";
+import { calcolaServizi, provinciaDiRiferimento, type CostoServizio, type ServizioNcc } from "./calcolo";
 import { chiave, localitaDa, riconosciDestinazione, type Luogo, type Riconoscimento } from "./luoghi";
-import { controllaParametri, parametriDelGiorno, type ConducenteNcc, type ParametriNcc } from "./regole";
+import { GIORNATA_TEMPO_PIENO, controllaParametri, minutiPartTime, parametriDelGiorno, type ConducenteNcc, type ParametriNcc } from "./regole";
 
 export class RifiutoNcc extends Error {
   constructor(public status: number, messaggio: string) { super(messaggio); }
@@ -28,6 +36,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const idValido = (id: unknown): id is string => typeof id === "string" && UUID.test(id);
 export const meseValido = (m: unknown): m is string => typeof m === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
 const giornoISO = (d: unknown): string => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10));
+const codice = (e: any) => String(e?.code ?? e?.cause?.code ?? "");
+const vincolo = (e: any) => String(e?.constraint ?? e?.cause?.constraint ?? "");
+/** «AAAA-MM-GG» di un giorno che esiste (niente 30 febbraio). */
+const dataVera = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "una data AAAA-MM-GG")
+  .refine(d => { const t = Date.parse(`${d}T00:00:00Z`); return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === d; }, "una data che esiste");
 
 const SENZA_CONTROLLO = /^[^\u0000-\u001f\u007f]*$/;
 const testo = (max: number, min = 1) => z.string().transform(s => s.replace(/\s+/g, " ").trim()).pipe(
@@ -84,77 +97,223 @@ export async function cancellaParametri(validoDal: string): Promise<void> {
   if (!r.length) throw new RifiutoNcc(404, "Tariffe non trovate");
 }
 
+/* ── Residenze di servizio ────────────────────────────────────────────────── */
+
+export interface ResidenzaArchivio {
+  id: string;
+  nome: string;
+  comune: string;
+  /** sigla: decide «in provincia» per l'inoperoso dei suoi conducenti */
+  provincia: string;
+  /** la sede dell'azienda: chi ha un'altra residenza ha la trasferta */
+  sede: boolean;
+  /** quanti conducenti l'hanno */
+  conducenti: number;
+}
+
+const residenzaDa = (r: any): ResidenzaArchivio => ({
+  id: String(r.id), nome: String(r.nome), comune: String(r.comune), provincia: String(r.provincia),
+  sede: r.sede === true, conducenti: Number(r.conducenti ?? 0),
+});
+
+export async function leggiResidenze(): Promise<ResidenzaArchivio[]> {
+  return righe(await db.execute(sql`
+    SELECT r.*, (SELECT count(*) FROM ncc_conducenti c WHERE c.residenza_id = r.id)::int AS conducenti
+      FROM ncc_residenze r ORDER BY r.sede DESC, r.nome`)).map(residenzaDa);
+}
+
+export const DatiResidenza = z.object({
+  nome: testo(80),
+  comune: testo(120),
+  provincia: z.string().regex(/^[A-Z]{2}$/, "la sigla di due lettere maiuscole"),
+  sede: z.boolean().default(false),
+}).strict();
+export type DatiResidenza = z.infer<typeof DatiResidenza>;
+
+/**
+ * La colonna di prima della 0070 (residenza_fuori_sede, che legge ancora il
+ * codice in esercizio durante un rilascio) allineata alla residenza scelta.
+ */
+async function allineaTrasferta(q: Esegui): Promise<void> {
+  await q.execute(sql`
+    UPDATE ncc_conducenti c SET residenza_fuori_sede = NOT r.sede, aggiornato_il = now()
+      FROM ncc_residenze r WHERE r.id = c.residenza_id AND c.residenza_fuori_sede = r.sede`);
+}
+
+/**
+ * Una residenza nuova (`id` null) o cambiata. Una sola è la sede: sceglierne
+ * una la toglie all'altra, e la trasferta dei conducenti segue.
+ */
+export async function salvaResidenza(id: string | null, d: DatiResidenza): Promise<ResidenzaArchivio> {
+  try {
+    return await db.transaction(async (tx) => {
+      /* due «questa è la sede» insieme: uno dopo l'altro, non un errore dell'indice */
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('ncc-residenze'))`);
+      if (d.sede) {
+        await tx.execute(sql`UPDATE ncc_residenze SET sede = false, aggiornato_il = now() WHERE sede AND id IS DISTINCT FROM ${id}::uuid`);
+      }
+      const r = righe(id
+        ? await tx.execute(sql`
+            UPDATE ncc_residenze SET nome = ${d.nome}, comune = ${d.comune}, provincia = ${d.provincia}, sede = ${d.sede}, aggiornato_il = now()
+             WHERE id = ${id}::uuid RETURNING id`)
+        : await tx.execute(sql`
+            INSERT INTO ncc_residenze (nome, comune, provincia, sede) VALUES (${d.nome}, ${d.comune}, ${d.provincia}, ${d.sede}) RETURNING id`));
+      if (!r.length) throw new RifiutoNcc(404, "Residenza non trovata");
+      await allineaTrasferta(tx);
+      return residenzaDa(righe(await tx.execute(sql`
+        SELECT r.*, (SELECT count(*) FROM ncc_conducenti c WHERE c.residenza_id = r.id)::int AS conducenti
+          FROM ncc_residenze r WHERE r.id = ${r[0].id}::uuid`))[0]);
+    });
+  } catch (e) {
+    if (codice(e) === "23505") throw new RifiutoNcc(409, "C'è già una residenza con questo nome");
+    throw e;
+  }
+}
+
+export async function cancellaResidenza(id: string): Promise<void> {
+  try {
+    const r = righe(await db.execute(sql`DELETE FROM ncc_residenze WHERE id = ${id}::uuid RETURNING id`));
+    if (!r.length) throw new RifiutoNcc(404, "Residenza non trovata");
+  } catch (e) {
+    if (codice(e) === "23503") throw new RifiutoNcc(409, "Ci sono conducenti con questa residenza: prima scegli per loro un'altra residenza");
+    throw e;
+  }
+}
+
 /* ── Conducenti ───────────────────────────────────────────────────────────── */
 
 export interface ConducenteArchivio extends ConducenteNcc {
+  /** «Cognome Nome»: come lo mostrano le pagine; la chiave dell'import viene da qui */
   nome: string;
+  cognome: string;
+  nomeProprio: string;
   chiave: string;
   driverId: string | null;
   attivo: boolean;
   servizi: number;
+  residenzaId: string | null;
+  /** il nome della residenza di servizio */
+  residenza: string | null;
 }
 
-const conducenteDa = (r: any): ConducenteArchivio => ({
-  id: String(r.id), nome: String(r.nome), chiave: String(r.chiave), driverId: r.driver_id ? String(r.driver_id) : null,
-  partTime: r.part_time === true, minutiGiornalieri: r.minuti_giornalieri === null ? null : Number(r.minuti_giornalieri),
-  residenzaFuoriSede: r.residenza_fuori_sede === true, attivo: r.attivo === true, servizi: Number(r.servizi ?? 0),
-});
+/** Cognome e nome da un nome intero «Cognome Nome»: l'ultima parola è il nome (come la migrazione 0070). */
+export function dividiNome(nome: string): { cognome: string; nomeProprio: string } {
+  const t = nome.replace(/\s+/g, " ").trim();
+  const i = t.lastIndexOf(" ");
+  return i > 0 ? { cognome: t.slice(0, i), nomeProprio: t.slice(i + 1) } : { cognome: t, nomeProprio: "" };
+}
+
+function nomeIntero(cognome: string, nomeProprio: string): string {
+  const nome = `${cognome} ${nomeProprio}`.trim();
+  if (nome.length > 120) throw new RifiutoNcc(400, "cognome e nome: al più 120 caratteri insieme");
+  return nome;
+}
+
+const conducenteDa = (r: any): ConducenteArchivio => {
+  const pct = r.percentuale_part_time !== null && r.percentuale_part_time !== undefined
+    ? Number(r.percentuale_part_time)
+    /* scritto dal codice di prima della 0070, durante un rilascio: dai minuti */
+    : r.part_time === true && Number(r.minuti_giornalieri) > 0
+      ? Math.min(99.99, Math.max(0.01, Math.round((Number(r.minuti_giornalieri) * 10_000) / GIORNATA_TEMPO_PIENO) / 100))
+      : null;
+  return {
+    id: String(r.id), nome: String(r.nome),
+    cognome: r.cognome === null || r.cognome === undefined ? String(r.nome) : String(r.cognome),
+    nomeProprio: String(r.nome_proprio ?? ""),
+    chiave: String(r.chiave), driverId: r.driver_id ? String(r.driver_id) : null,
+    percentualePartTime: pct,
+    residenzaId: r.residenza_id ? String(r.residenza_id) : null,
+    residenza: r.residenza ? String(r.residenza) : null,
+    provinciaResidenza: r.residenza_provincia ? String(r.residenza_provincia) : null,
+    /* con la residenza scelta decide lei; senza, quello che diceva il contratto di prima */
+    residenzaFuoriSede: r.residenza_id ? r.residenza_sede !== true : r.residenza_fuori_sede === true,
+    attivo: r.attivo === true, servizi: Number(r.servizi ?? 0),
+  };
+};
+
+const SELEZIONE_CONDUCENTI = sql`
+  SELECT c.*, r.nome AS residenza, r.provincia AS residenza_provincia, r.sede AS residenza_sede,
+         (SELECT count(*) FROM ncc_servizi s WHERE s.conducente_id = c.id)::int AS servizi
+    FROM ncc_conducenti c LEFT JOIN ncc_residenze r ON r.id = c.residenza_id`;
 
 export async function leggiConducenti(): Promise<ConducenteArchivio[]> {
-  return righe(await db.execute(sql`
-    SELECT c.*, (SELECT count(*) FROM ncc_servizi s WHERE s.conducente_id = c.id)::int AS servizi
-      FROM ncc_conducenti c ORDER BY c.nome`)).map(conducenteDa);
+  return righe(await db.execute(sql`${SELEZIONE_CONDUCENTI} ORDER BY c.nome`)).map(conducenteDa);
 }
 
-/** I campi del contratto (part-time, ore, residenza) li decide l'amministratore. */
-export const CAMPI_CONTRATTO = ["partTime", "minutiGiornalieri", "residenzaFuoriSede"] as const;
+async function leggiConducente(id: string, q: Esegui): Promise<ConducenteArchivio> {
+  const r = righe(await q.execute(sql`${SELEZIONE_CONDUCENTI} WHERE c.id = ${id}::uuid`))[0];
+  if (!r) throw new RifiutoNcc(404, "Conducente non trovato");
+  return conducenteDa(r);
+}
+
+/** I campi del contratto (part-time, residenza di servizio) li decide l'amministratore. */
+export const CAMPI_CONTRATTO = ["percentualePartTime", "residenzaId"] as const;
 export const DatiConducente = z.object({
-  nome: testo(120),
-  partTime: z.boolean(),
-  minutiGiornalieri: z.number().int().min(1).max(1440).nullable(),
-  residenzaFuoriSede: z.boolean(),
+  cognome: testo(120),
+  nomeProprio: testo(120, 0),
+  /** la percentuale del tempo pieno (6h40 al giorno); null = tempo pieno */
+  percentualePartTime: z.number().min(0.01, "almeno 0,01").max(99.99, "meno di 100: il 100% è il tempo pieno")
+    .transform(x => Math.round(x * 100) / 100).nullable(),
+  residenzaId: z.string().regex(UUID, "un id").nullable(),
   attivo: z.boolean(),
   driverId: z.string().regex(UUID, "un id").nullable(),
 }).partial().strict();
 export type DatiConducente = z.infer<typeof DatiConducente>;
 
-export async function creaConducente(dati: DatiConducente): Promise<ConducenteArchivio> {
-  if (!dati.nome) throw new RifiutoNcc(400, "nome: non può essere vuoto");
-  const k = chiave(dati.nome);
-  try {
-    const r = righe(await db.execute(sql`
-      INSERT INTO ncc_conducenti (nome, chiave, part_time, minuti_giornalieri, residenza_fuori_sede, attivo, driver_id)
-      VALUES (${dati.nome}, ${k}, ${dati.partTime ?? false}, ${dati.minutiGiornalieri ?? null}, ${dati.residenzaFuoriSede ?? true},
-              ${dati.attivo ?? true}, ${dati.driverId ?? null}::uuid)
-      RETURNING *, 0 AS servizi`));
-    return conducenteDa(r[0]);
-  } catch (e: any) {
-    if (String(e?.code ?? e?.cause?.code) === "23505") throw new RifiutoNcc(409, "C'è già un conducente con questo nome");
-    if (String(e?.code ?? e?.cause?.code) === "23503") throw new RifiutoNcc(400, "Il conducente dell'anagrafica non esiste");
-    throw e;
+/** Le colonne di prima della 0070 (part_time, minuti_giornalieri) allineate alla percentuale. */
+const partTimeDi = (pct: number | null) => sql`
+  percentuale_part_time = ${pct}, part_time = ${pct !== null}, minuti_giornalieri = ${pct === null ? null : Math.max(1, minutiPartTime(pct))}`;
+const residenzaDi = (id: string | null) => sql`
+  residenza_id = ${id}::uuid,
+  residenza_fuori_sede = coalesce((SELECT NOT sede FROM ncc_residenze WHERE id = ${id}::uuid), residenza_fuori_sede)`;
+
+function rifiutoConducente(e: unknown): never {
+  if (codice(e) === "23505") throw new RifiutoNcc(409, "C'è già un conducente con questo cognome e nome");
+  if (codice(e) === "23503") {
+    throw new RifiutoNcc(400, vincolo(e) === "ncc_conducenti_residenza" ? "La residenza di servizio non esiste" : "Il conducente dell'anagrafica non esiste");
   }
+  throw e;
+}
+
+export async function creaConducente(dati: DatiConducente): Promise<ConducenteArchivio> {
+  if (!dati.cognome) throw new RifiutoNcc(400, "cognome: non può essere vuoto");
+  const proprio = dati.nomeProprio ?? "";
+  const nome = nomeIntero(dati.cognome, proprio);
+  try {
+    return await db.transaction(async (tx) => {
+      const r = righe(await tx.execute(sql`
+        INSERT INTO ncc_conducenti (nome, chiave, cognome, nome_proprio, attivo, driver_id)
+        VALUES (${nome}, ${chiave(nome)}, ${dati.cognome}, ${proprio}, ${dati.attivo ?? true}, ${dati.driverId ?? null}::uuid)
+        RETURNING id`));
+      const id = String(r[0].id);
+      await tx.execute(sql`UPDATE ncc_conducenti SET ${partTimeDi(dati.percentualePartTime ?? null)}, ${residenzaDi(dati.residenzaId ?? null)}
+                            WHERE id = ${id}::uuid`);
+      return leggiConducente(id, tx);
+    });
+  } catch (e) { return rifiutoConducente(e); }
 }
 
 export async function modificaConducente(id: string, dati: DatiConducente): Promise<ConducenteArchivio> {
-  const set = [];
-  if (dati.nome !== undefined) set.push(sql`nome = ${dati.nome}, chiave = ${chiave(dati.nome)}`);
-  if (dati.partTime !== undefined) set.push(sql`part_time = ${dati.partTime}`);
-  if (dati.minutiGiornalieri !== undefined) set.push(sql`minuti_giornalieri = ${dati.minutiGiornalieri}`);
-  if (dati.residenzaFuoriSede !== undefined) set.push(sql`residenza_fuori_sede = ${dati.residenzaFuoriSede}`);
-  if (dati.attivo !== undefined) set.push(sql`attivo = ${dati.attivo}`);
-  if (dati.driverId !== undefined) set.push(sql`driver_id = ${dati.driverId}::uuid`);
-  if (!set.length) throw new RifiutoNcc(400, "Niente da cambiare");
+  if (!Object.values(dati).some(v => v !== undefined)) throw new RifiutoNcc(400, "Niente da cambiare");
   try {
-    const r = righe(await db.execute(sql`
-      UPDATE ncc_conducenti SET ${sql.join(set, sql`, `)}, aggiornato_il = now() WHERE id = ${id}::uuid
-      RETURNING *, (SELECT count(*) FROM ncc_servizi s WHERE s.conducente_id = ${id}::uuid)::int AS servizi`));
-    if (!r.length) throw new RifiutoNcc(404, "Conducente non trovato");
-    return conducenteDa(r[0]);
-  } catch (e: any) {
-    if (String(e?.code ?? e?.cause?.code) === "23505") throw new RifiutoNcc(409, "C'è già un conducente con questo nome");
-    if (String(e?.code ?? e?.cause?.code) === "23503") throw new RifiutoNcc(400, "Il conducente dell'anagrafica non esiste");
-    throw e;
-  }
+    return await db.transaction(async (tx) => {
+      const prima = righe(await tx.execute(sql`SELECT nome, cognome, nome_proprio FROM ncc_conducenti WHERE id = ${id}::uuid FOR UPDATE`))[0];
+      if (!prima) throw new RifiutoNcc(404, "Conducente non trovato");
+      const set = [];
+      if (dati.cognome !== undefined || dati.nomeProprio !== undefined) {
+        const cognome = dati.cognome ?? String(prima.cognome ?? prima.nome);
+        const proprio = dati.nomeProprio ?? String(prima.nome_proprio ?? "");
+        const nome = nomeIntero(cognome, proprio);
+        set.push(sql`cognome = ${cognome}, nome_proprio = ${proprio}, nome = ${nome}, chiave = ${chiave(nome)}`);
+      }
+      if (dati.percentualePartTime !== undefined) set.push(partTimeDi(dati.percentualePartTime));
+      if (dati.residenzaId !== undefined) set.push(residenzaDi(dati.residenzaId));
+      if (dati.attivo !== undefined) set.push(sql`attivo = ${dati.attivo}`);
+      if (dati.driverId !== undefined) set.push(sql`driver_id = ${dati.driverId}::uuid`);
+      await tx.execute(sql`UPDATE ncc_conducenti SET ${sql.join(set, sql`, `)}, aggiornato_il = now() WHERE id = ${id}::uuid`);
+      return leggiConducente(id, tx);
+    });
+  } catch (e) { return rifiutoConducente(e); }
 }
 
 /* ── Località ─────────────────────────────────────────────────────────────── */
@@ -191,7 +350,7 @@ const mappaLocalita = (l: LocalitaArchivio[]) =>
 /* ── Servizi ──────────────────────────────────────────────────────────────── */
 
 export const DatiServizio = z.object({
-  data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "una data AAAA-MM-GG"),
+  data: dataVera,
   conducenteId: z.string().regex(UUID, "un id"),
   destinazione: testo(200, 0).default(""),
   inizio: ora.nullable().default(null),
@@ -212,6 +371,8 @@ export interface ServizioArchivio extends Omit<DatiServizio, "conducenteId"> {
   id: string;
   conducenteId: string;
   conducente: string;
+  /** il viaggio di più giorni di cui è una giornata; null = servizio singolo */
+  viaggioId: string | null;
   origine: "manuale" | "import";
   origineRif: string | null;
   costoFoglio: number | null;
@@ -228,6 +389,7 @@ const servizioDa = (r: any): ServizioArchivio => ({
   giornataViaggio: r.giornata_viaggio === true, aziendaFatturatrice: r.azienda_fatturatrice ?? null, nota: String(r.nota ?? ""),
   origine: r.origine === "import" ? "import" : "manuale", origineRif: r.origine_rif ?? null,
   costoFoglio: r.costo_foglio === null ? null : Number(r.costo_foglio), verificato: r.verificato_il !== null,
+  viaggioId: r.viaggio_id ? String(r.viaggio_id) : null,
 });
 
 type Esegui = { execute: typeof db.execute };
@@ -251,13 +413,18 @@ export async function conMesiAperti<T>(mesi: string[], fn: (tx: Esegui) => Promi
   });
 }
 
-async function dataDel(id: string): Promise<string> {
-  const prima = righe(await db.execute(sql`SELECT data FROM ncc_servizi WHERE id = ${id}::uuid`))[0];
-  if (!prima) throw new RifiutoNcc(404, "Servizio non trovato");
-  return giornoISO(prima.data);
-}
+interface Prima { data: string; viaggioId: string | null; conducenteId: string; destinazione: string; aziendaFatturatrice: string | null }
 
-const codice = (e: any) => String(e?.code ?? e?.cause?.code ?? "");
+async function primaDel(id: string): Promise<Prima> {
+  const r = righe(await db.execute(sql`
+    SELECT data, viaggio_id, conducente_id, destinazione, azienda_fatturatrice FROM ncc_servizi WHERE id = ${id}::uuid`))[0];
+  if (!r) throw new RifiutoNcc(404, "Servizio non trovato");
+  return {
+    data: giornoISO(r.data), viaggioId: r.viaggio_id ? String(r.viaggio_id) : null, conducenteId: String(r.conducente_id),
+    destinazione: String(r.destinazione ?? ""), aziendaFatturatrice: r.azienda_fatturatrice ?? null,
+  };
+}
+const dataDel = async (id: string) => (await primaDel(id)).data;
 
 export async function creaServizio(d: DatiServizio): Promise<ServizioArchivio> {
   try {
@@ -275,7 +442,9 @@ export async function creaServizio(d: DatiServizio): Promise<ServizioArchivio> {
 }
 
 export async function modificaServizio(id: string, d: DatiServizio): Promise<ServizioArchivio> {
-  const prima = await dataDel(id);
+  const p = await primaDel(id);
+  if (p.viaggioId) return modificaGiornoDiViaggio(id, p, d);
+  const prima = p.data;
   try {
     return await conMesiAperti([prima.slice(0, 7), d.data.slice(0, 7)], async (tx) => {
       const r = righe(await tx.execute(sql`
@@ -297,7 +466,9 @@ export async function modificaServizio(id: string, d: DatiServizio): Promise<Ser
 }
 
 export async function cancellaServizio(id: string): Promise<void> {
-  const prima = await dataDel(id);
+  const p = await primaDel(id);
+  if (p.viaggioId) throw new RifiutoNcc(409, "È un giorno di un viaggio: cancella il viaggio intero, o cambia le sue date");
+  const prima = p.data;
   await conMesiAperti([prima.slice(0, 7)], async (tx) => {
     const r = righe(await tx.execute(sql`DELETE FROM ncc_servizi WHERE id = ${id}::uuid AND data = ${prima}::date RETURNING id`));
     if (!r.length) throw new RifiutoNcc(409, "Il servizio è cambiato nel frattempo: ricarica e riprova");
@@ -312,6 +483,119 @@ export async function verificaServizio(id: string, verificato: boolean): Promise
       UPDATE ncc_servizi SET verificato_il = ${verificato ? sql`now()` : sql`NULL`}, aggiornato_il = now()
        WHERE id = ${id}::uuid AND data = ${prima}::date RETURNING id`));
     if (!r.length) throw new RifiutoNcc(409, "Il servizio è cambiato nel frattempo: ricarica e riprova");
+  });
+}
+
+/* ── Viaggi di più giorni ─────────────────────────────────────────────────── */
+
+/** Al più un mese e qualche giorno: oltre è un errore di data, non un viaggio. */
+export const GIORNI_MASSIMI_VIAGGIO = 31;
+
+export const DatiViaggio = z.object({
+  /** il giorno della partenza e quello del rientro: tutti e due giornate del viaggio */
+  data: dataVera,
+  fino: dataVera,
+  conducenteId: z.string().regex(UUID, "un id"),
+  destinazione: testo(200, 0).default(""),
+  aziendaFatturatrice: testo(120, 0).nullable().default(null),
+  /** la nota dei giorni nuovi; quella di ogni giorno si cambia nel giorno */
+  nota: testo(500, 0).default(""),
+}).strict().refine(v => v.fino > v.data, { message: "il rientro è dopo la partenza (un giorno solo è un servizio)", path: ["fino"] });
+export type DatiViaggio = z.infer<typeof DatiViaggio>;
+
+export interface ViaggioArchivio { id: string; dal: string; al: string; giorni: number }
+
+/** I giorni da `dal` ad `al` compresi. */
+export function giorniDelViaggio(dal: string, al: string): string[] {
+  const out: string[] = [];
+  for (let t = Date.parse(`${dal}T00:00:00Z`), fine = Date.parse(`${al}T00:00:00Z`); t <= fine && out.length <= GIORNI_MASSIMI_VIAGGIO; t += 86_400_000) {
+    out.push(new Date(t).toISOString().slice(0, 10));
+  }
+  if (out.length > GIORNI_MASSIMI_VIAGGIO) throw new RifiutoNcc(400, `fino: un viaggio dura al più ${GIORNI_MASSIMI_VIAGGIO} giorni`);
+  return out;
+}
+
+const inserisciGiorni = (id: string, v: DatiViaggio) => sql`
+  INSERT INTO ncc_servizi (data, conducente_id, destinazione, giornata_viaggio, azienda_fatturatrice, nota, viaggio_id)
+  SELECT g::date, ${v.conducenteId}::uuid, ${v.destinazione}, true, ${v.aziendaFatturatrice}, ${v.nota}, ${id}::uuid
+    FROM generate_series(${v.data}::date, ${v.fino}::date, interval '1 day') g
+   WHERE NOT EXISTS (SELECT 1 FROM ncc_servizi s WHERE s.viaggio_id = ${id}::uuid AND s.data = g::date)`;
+
+/** Un viaggio nuovo: una giornata convenzionale per ogni giorno, la partenza e il rientro compresi. */
+export async function creaViaggio(v: DatiViaggio): Promise<ViaggioArchivio> {
+  const giorni = giorniDelViaggio(v.data, v.fino);
+  const id = randomUUID();
+  try {
+    await conMesiAperti(giorni.map(g => g.slice(0, 7)), async (tx) => { await tx.execute(inserisciGiorni(id, v)); });
+  } catch (e) {
+    if (codice(e) === "23503") throw new RifiutoNcc(400, "Il conducente non esiste");
+    throw e;
+  }
+  return { id, dal: v.data, al: v.fino, giorni: giorni.length };
+}
+
+async function giorniInArchivio(id: string, q: Esegui = db): Promise<string[]> {
+  return righe(await q.execute(sql`SELECT data FROM ncc_servizi WHERE viaggio_id = ${id}::uuid ORDER BY data`)).map(r => giornoISO(r.data));
+}
+
+/**
+ * Cambia date, conducente, destinazione o azienda del viaggio: i giorni che
+ * restano tengono pasto, spese e nota; quelli fuori dalle date nuove si
+ * cancellano; quelli che mancano si aggiungono. La verifica si toglie solo
+ * dove cambia qualcosa. Tutti i mesi, di prima e di dopo, devono essere aperti.
+ */
+export async function modificaViaggio(id: string, v: DatiViaggio): Promise<ViaggioArchivio> {
+  const prima = await giorniInArchivio(id);
+  if (!prima.length) throw new RifiutoNcc(404, "Viaggio non trovato");
+  const dopo = giorniDelViaggio(v.data, v.fino);
+  try {
+    await conMesiAperti([...prima, ...dopo].map(g => g.slice(0, 7)), async (tx) => {
+      if ((await giorniInArchivio(id, tx)).join() !== prima.join()) {
+        throw new RifiutoNcc(409, "Il viaggio è cambiato nel frattempo: ricarica e riprova");
+      }
+      await tx.execute(sql`DELETE FROM ncc_servizi WHERE viaggio_id = ${id}::uuid AND (data < ${v.data}::date OR data > ${v.fino}::date)`);
+      await tx.execute(sql`
+        UPDATE ncc_servizi SET conducente_id = ${v.conducenteId}::uuid, destinazione = ${v.destinazione},
+               azienda_fatturatrice = ${v.aziendaFatturatrice}, aggiornato_il = now(),
+               verificato_il = CASE WHEN (conducente_id, destinazione, azienda_fatturatrice)
+                                         IS DISTINCT FROM (${v.conducenteId}::uuid, ${v.destinazione}::text, ${v.aziendaFatturatrice}::text)
+                                    THEN NULL ELSE verificato_il END
+         WHERE viaggio_id = ${id}::uuid`);
+      await tx.execute(inserisciGiorni(id, v));
+    });
+  } catch (e) {
+    if (codice(e) === "23503") throw new RifiutoNcc(400, "Il conducente non esiste");
+    throw e;
+  }
+  return { id, dal: v.data, al: v.fino, giorni: dopo.length };
+}
+
+export async function cancellaViaggio(id: string): Promise<void> {
+  const prima = await giorniInArchivio(id);
+  if (!prima.length) throw new RifiutoNcc(404, "Viaggio non trovato");
+  await conMesiAperti(prima.map(g => g.slice(0, 7)), async (tx) => {
+    const r = righe(await tx.execute(sql`DELETE FROM ncc_servizi WHERE viaggio_id = ${id}::uuid RETURNING data`));
+    if (r.length !== prima.length) throw new RifiutoNcc(409, "Il viaggio è cambiato nel frattempo: ricarica e riprova");
+  });
+}
+
+/**
+ * Un giorno di un viaggio: si cambiano pasto, spese e nota. Date, conducente,
+ * destinazione e azienda sono del viaggio intero (modificaViaggio).
+ */
+async function modificaGiornoDiViaggio(id: string, p: Prima, d: DatiServizio): Promise<ServizioArchivio> {
+  if (d.data !== p.data || d.conducenteId !== p.conducenteId || d.destinazione !== p.destinazione
+      || (d.aziendaFatturatrice ?? null) !== p.aziendaFatturatrice || !d.giornataViaggio) {
+    throw new RifiutoNcc(409, "È un giorno di un viaggio: date, conducente, destinazione e azienda si cambiano nel viaggio intero");
+  }
+  return conMesiAperti([p.data.slice(0, 7)], async (tx) => {
+    const r = righe(await tx.execute(sql`
+      UPDATE ncc_servizi SET pasti = ${d.pasti}, pasto_ricevuta = ${d.pastoRicevuta}, spese_con_ricevuta = ${d.speseConRicevuta},
+             spese_senza_ricevuta = ${d.speseSenzaRicevuta}, nota = ${d.nota}, verificato_il = NULL, aggiornato_il = now()
+       WHERE id = ${id}::uuid AND viaggio_id = ${p.viaggioId}::uuid AND data = ${p.data}::date
+      RETURNING *, (SELECT nome FROM ncc_conducenti c WHERE c.id = ncc_servizi.conducente_id) AS conducente`));
+    if (!r.length) throw new RifiutoNcc(409, "Il servizio è cambiato nel frattempo: ricarica e riprova");
+    return servizioDa(r[0]);
   });
 }
 
@@ -330,6 +614,8 @@ export interface RiepilogoConducente {
 export interface Mese {
   mese: string;
   chiuso: boolean;
+  /** i viaggi di più giorni che hanno giorni nel mese, con le loro date intere */
+  viaggi: ViaggioArchivio[];
   /** insiemi di tariffe che il mese usa; vuoto = nessuna tariffa, costi a zero */
   parametri: string[];
   righe: RigaMese[];
@@ -342,7 +628,11 @@ export async function costiDi(servizi: ServizioArchivio[]): Promise<RigaMese[]> 
   const [parametri, conducenti, localita] = await Promise.all([leggiParametri(), leggiConducenti(), leggiLocalita()]);
   const loc = mappaLocalita(localita);
   const contratti = new Map<string, ConducenteNcc>(conducenti.map(c => [c.id, c]));
-  const luoghi = servizi.map(s => riconosciDestinazione(s.destinazione, parametriDelGiorno(parametri, s.data)?.provinciaSede ?? "", loc));
+  /* una destinazione multipla si riconosce rispetto alla provincia del conducente, come il calcolo */
+  const luoghi = servizi.map(s => {
+    const p = parametriDelGiorno(parametri, s.data);
+    return riconosciDestinazione(s.destinazione, p ? provinciaDiRiferimento(contratti.get(s.conducenteId), p) : "", loc);
+  });
   const perCalcolo: ServizioNcc[] = servizi.map((s, i) => ({
     id: s.id, data: s.data, conducenteId: s.conducenteId, provinciaDestinazione: luoghi[i].provincia,
     inizio: s.inizio ?? 0, fine: s.fine ?? 0, preTurno: s.preTurno, guida: s.guida, altreMansioni: s.altreMansioni, postTurno: s.postTurno,
@@ -385,8 +675,13 @@ export async function leggiMese(mese: string): Promise<Mese> {
     perConducente.set(k, x);
   }
   const riepilogo = [...perConducente.values()].sort((a, b) => a.conducente.localeCompare(b.conducente, "it"));
+  const idViaggi = [...new Set(servizi.map(s => s.viaggioId).filter((x): x is string => !!x))];
+  const viaggi = idViaggi.length ? righe(await db.execute(sql`
+    SELECT viaggio_id, min(data) AS dal, max(data) AS al, count(*)::int AS giorni FROM ncc_servizi
+     WHERE viaggio_id = ANY (${`{${idViaggi.join(",")}}`}::uuid[]) GROUP BY viaggio_id`))
+    .map(r => ({ id: String(r.viaggio_id), dal: giornoISO(r.dal), al: giornoISO(r.al), giorni: Number(r.giorni) })) : [];
   return {
-    mese, chiuso: !!chiusura,
+    mese, chiuso: !!chiusura, viaggi,
     parametri: [...new Set(righeMese.map(r => r.costo.parametriDal).filter((x): x is string => !!x))].sort(),
     righe: righeMese, riepilogo,
     totale: Math.round(riepilogo.reduce((t, r) => t + r.euro.totale, 0) * 100) / 100,

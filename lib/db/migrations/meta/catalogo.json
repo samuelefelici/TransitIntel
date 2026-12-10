@@ -286,10 +286,14 @@
   "public.ncc_localita_pkey": "CREATE UNIQUE INDEX ncc_localita_pkey ON public.ncc_localita USING btree (chiave)",
   "public.ncc_mesi_pkey": "CREATE UNIQUE INDEX ncc_mesi_pkey ON public.ncc_mesi USING btree (mese)",
   "public.ncc_parametri_pkey": "CREATE UNIQUE INDEX ncc_parametri_pkey ON public.ncc_parametri USING btree (valido_dal)",
+  "public.ncc_residenze_nome_unico": "CREATE UNIQUE INDEX ncc_residenze_nome_unico ON public.ncc_residenze USING btree (lower(btrim(nome)))",
+  "public.ncc_residenze_pkey": "CREATE UNIQUE INDEX ncc_residenze_pkey ON public.ncc_residenze USING btree (id)",
+  "public.ncc_residenze_una_sede": "CREATE UNIQUE INDEX ncc_residenze_una_sede ON public.ncc_residenze USING btree (sede) WHERE sede",
   "public.ncc_servizi_conducente_data": "CREATE INDEX ncc_servizi_conducente_data ON public.ncc_servizi USING btree (conducente_id, data)",
   "public.ncc_servizi_data": "CREATE INDEX ncc_servizi_data ON public.ncc_servizi USING btree (data)",
   "public.ncc_servizi_origine_unica": "CREATE UNIQUE INDEX ncc_servizi_origine_unica ON public.ncc_servizi USING btree (origine_rif)",
   "public.ncc_servizi_pkey": "CREATE UNIQUE INDEX ncc_servizi_pkey ON public.ncc_servizi USING btree (id)",
+  "public.ncc_servizi_viaggio": "CREATE INDEX ncc_servizi_viaggio ON public.ncc_servizi USING btree (viaggio_id) WHERE (viaggio_id IS NOT NULL)",
   "public.nodi_catalogo_pkey": "CREATE UNIQUE INDEX nodi_catalogo_pkey ON public.nodi_catalogo USING btree (codice)",
   "public.nodi_scambio_pkey": "CREATE UNIQUE INDEX nodi_scambio_pkey ON public.nodi_scambio USING btree (nodo)",
   "public.optimizer_rule_profiles_pkey": "CREATE UNIQUE INDEX optimizer_rule_profiles_pkey ON public.optimizer_rule_profiles USING btree (id)",
@@ -1463,12 +1467,16 @@
    "aggiornato_il": "timestamp with time zone | not null | now() |  | ",
    "attivo": "boolean | not null | true |  | ",
    "chiave": "text | not null |  |  | ",
+   "cognome": "text | null |  |  | ",
    "driver_id": "uuid | null |  |  | ",
    "id": "uuid | not null | gen_random_uuid() |  | ",
    "minuti_giornalieri": "smallint | null |  |  | ",
    "nome": "text | not null |  |  | ",
+   "nome_proprio": "text | null |  |  | ",
    "part_time": "boolean | not null | false |  | ",
-   "residenza_fuori_sede": "boolean | not null | true |  | "
+   "percentuale_part_time": "numeric(5,2) | null |  |  | ",
+   "residenza_fuori_sede": "boolean | not null | true |  | ",
+   "residenza_id": "uuid | null |  |  | "
   },
   "public.ncc_localita": {
    "aggiornato_il": "timestamp with time zone | not null | now() |  | ",
@@ -1487,6 +1495,14 @@
    "aggiornato_il": "timestamp with time zone | not null | now() |  | ",
    "dati": "jsonb | not null |  |  | ",
    "valido_dal": "date | not null |  |  | "
+  },
+  "public.ncc_residenze": {
+   "aggiornato_il": "timestamp with time zone | not null | now() |  | ",
+   "comune": "text | not null |  |  | ",
+   "id": "uuid | not null | gen_random_uuid() |  | ",
+   "nome": "text | not null |  |  | ",
+   "provincia": "text | not null |  |  | ",
+   "sede": "boolean | not null | false |  | "
   },
   "public.ncc_servizi": {
    "aggiornato_il": "timestamp with time zone | not null | now() |  | ",
@@ -1510,7 +1526,8 @@
    "pre_turno": "smallint | not null | 0 |  | ",
    "spese_con_ricevuta": "numeric(9,2) | not null | 0 |  | ",
    "spese_senza_ricevuta": "numeric(9,2) | not null | 0 |  | ",
-   "verificato_il": "timestamp with time zone | null |  |  | "
+   "verificato_il": "timestamp with time zone | null |  |  | ",
+   "viaggio_id": "uuid | null |  |  | "
   },
   "public.nodi_catalogo": {
    "alias": "text | not null | ''::text |  | ",
@@ -2831,10 +2848,14 @@
   "public.istat_commuting_od.istat_commuting_od_pkey": "PRIMARY KEY (id)",
   "public.ncc_conducenti.ncc_conducenti_chiave": "CHECK (((char_length(chiave) >= 1) AND (char_length(chiave) <= 120)))",
   "public.ncc_conducenti.ncc_conducenti_chiave_unica": "UNIQUE (chiave)",
+  "public.ncc_conducenti.ncc_conducenti_cognome": "CHECK (((cognome IS NULL) OR (((char_length(btrim(cognome)) >= 1) AND (char_length(btrim(cognome)) <= 120)) AND (cognome !~ '[[:cntrl:]]'::text))))",
   "public.ncc_conducenti.ncc_conducenti_driver": "FOREIGN KEY (driver_id) REFERENCES roster_drivers(id) ON DELETE SET NULL",
   "public.ncc_conducenti.ncc_conducenti_minuti": "CHECK (((minuti_giornalieri IS NULL) OR ((minuti_giornalieri >= 1) AND (minuti_giornalieri <= 1440))))",
   "public.ncc_conducenti.ncc_conducenti_nome": "CHECK ((((char_length(btrim(nome)) >= 1) AND (char_length(btrim(nome)) <= 120)) AND (nome !~ '[[:cntrl:]]'::text)))",
+  "public.ncc_conducenti.ncc_conducenti_nome_proprio": "CHECK (((nome_proprio IS NULL) OR ((char_length(nome_proprio) <= 120) AND (nome_proprio !~ '[[:cntrl:]]'::text))))",
+  "public.ncc_conducenti.ncc_conducenti_percentuale": "CHECK (((percentuale_part_time IS NULL) OR ((percentuale_part_time > (0)::numeric) AND (percentuale_part_time < (100)::numeric))))",
   "public.ncc_conducenti.ncc_conducenti_pkey": "PRIMARY KEY (id)",
+  "public.ncc_conducenti.ncc_conducenti_residenza": "FOREIGN KEY (residenza_id) REFERENCES ncc_residenze(id) ON DELETE RESTRICT",
   "public.ncc_localita.ncc_localita_chiave": "CHECK (((char_length(chiave) >= 1) AND (char_length(chiave) <= 200)))",
   "public.ncc_localita.ncc_localita_comune": "CHECK ((((char_length(btrim(comune)) >= 1) AND (char_length(btrim(comune)) <= 120)) AND (comune !~ '[[:cntrl:]]'::text)))",
   "public.ncc_localita.ncc_localita_nota": "CHECK (((char_length(nota) <= 200) AND (nota !~ '[[:cntrl:]]'::text)))",
@@ -2844,6 +2865,10 @@
   "public.ncc_mesi.ncc_mesi_mese": "CHECK ((mese ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'::text))",
   "public.ncc_mesi.ncc_mesi_pkey": "PRIMARY KEY (mese)",
   "public.ncc_parametri.ncc_parametri_pkey": "PRIMARY KEY (valido_dal)",
+  "public.ncc_residenze.ncc_residenze_comune": "CHECK ((((char_length(btrim(comune)) >= 1) AND (char_length(btrim(comune)) <= 120)) AND (comune !~ '[[:cntrl:]]'::text)))",
+  "public.ncc_residenze.ncc_residenze_nome": "CHECK ((((char_length(btrim(nome)) >= 1) AND (char_length(btrim(nome)) <= 80)) AND (nome !~ '[[:cntrl:]]'::text)))",
+  "public.ncc_residenze.ncc_residenze_pkey": "PRIMARY KEY (id)",
+  "public.ncc_residenze.ncc_residenze_provincia": "CHECK ((provincia ~ '^[A-Z]{2}$'::text))",
   "public.ncc_servizi.ncc_servizi_altre": "CHECK (((altre_mansioni >= 0) AND (altre_mansioni <= 1440)))",
   "public.ncc_servizi.ncc_servizi_azienda": "CHECK (((azienda_fatturatrice IS NULL) OR ((char_length(azienda_fatturatrice) <= 120) AND (azienda_fatturatrice !~ '[[:cntrl:]]'::text))))",
   "public.ncc_servizi.ncc_servizi_conducente": "FOREIGN KEY (conducente_id) REFERENCES ncc_conducenti(id) ON DELETE RESTRICT",

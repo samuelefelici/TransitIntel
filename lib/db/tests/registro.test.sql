@@ -479,11 +479,13 @@ DO $$
 DECLARE st jsonb := registro.stato();
 BEGIN
   ASSERT (st ->> 'attivo')::boolean AND st ->> 'base_giuridica' = 'prova' AND (st ->> 'anonimizza_dopo_mesi')::int = 12
-         AND jsonb_array_length(st -> 'tabelle') = 79, format('stato: %s', st);
+         AND jsonb_array_length(st -> 'tabelle') = 80, format('stato: %s', st);
   ASSERT (SELECT count(*) FROM registro.sorvegliate
            WHERE tabella IN ('public.ncc_conducenti', 'public.ncc_servizi') AND NOT con_valori
-             AND NOT valori_di && ARRAY['nome', 'chiave', 'destinazione', 'nota', 'inizio', 'fine']) = 2,
-    'NCC (migrazione 0069): conducenti e servizi senza nomi, destinazioni e orari nel registro';
+             AND NOT valori_di && ARRAY['nome', 'cognome', 'nome_proprio', 'chiave', 'destinazione', 'nota', 'inizio', 'fine']) = 2,
+    'NCC (migrazioni 0069 e 0070): conducenti e servizi senza nomi, destinazioni e orari nel registro';
+  ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(st -> 'tabelle') t WHERE t ->> 'tabella' = 'public.ncc_residenze' AND (t ->> 'con_valori')::boolean),
+    'le residenze di servizio NCC (migrazione 0070): con i valori';
   ASSERT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(st -> 'tabelle') t WHERE t ->> 'tabella' = 'public.agenzia_gtfs'),
     'agenzia_gtfs, tolta dalla 0062, non è più sorvegliata';
   ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(st -> 'tabelle') t WHERE t ->> 'tabella' = 'public.ruoli_diritti' AND (t ->> 'con_valori')::boolean),

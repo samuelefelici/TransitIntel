@@ -107,7 +107,8 @@ export function ImportStorico({ onRiconosci }: { onRiconosci: (testo: string) =>
             <h3 className="text-[13px] font-semibold">Il costo mese per mese</h3>
             <p className="text-[11px] text-muted-foreground">
               Il foglio aggiungeva il 10% al costo: il confronto è col costo del foglio senza quel 10%. Il ricalcolo usa le tariffe e i contratti in archivio
-              (i conducenti nuovi contano a tempo pieno e con la trasferta, finché l'amministratore non decide il contratto).
+              (i conducenti nuovi contano a tempo pieno, con la trasferta e senza residenza di servizio, finché l'amministratore non decide il contratto;
+              cognome e nome vengono dal nome del foglio, l'ultima parola è il nome).
             </p>
             <div className="overflow-x-auto rounded-lg border border-border/40">
               <table className={tabella}>

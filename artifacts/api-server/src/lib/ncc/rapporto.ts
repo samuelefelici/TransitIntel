@@ -11,15 +11,15 @@
  * le regole attuali no (il buono pasto fisso senza ricevuta) o viceversa
  * (festività infrasettimanali) si vedono nelle colonne voce per voce.
  *
- * Il contratto dei conducenti (part-time, residenza fuori sede) lo passa chi
- * chiama: lo storico non lo dice. Chi non c'è conta a tempo pieno e senza
- * trasferta, e il rapporto lo segnala.
+ * Il contratto dei conducenti (part-time, residenza di servizio) lo passa chi
+ * chiama: lo storico non lo dice. Chi non c'è conta a tempo pieno, senza
+ * trasferta e con la residenza nella sede, e il rapporto lo segnala.
  * ═══════════════════════════════════════════════════════════════════════════
  */
-import { calcolaServizi, type CostoServizio, type ServizioNcc } from "./calcolo";
+import { calcolaServizi, provinciaDiRiferimento, type CostoServizio, type ServizioNcc } from "./calcolo";
 import type { LetturaStorico, RigaStorico } from "./import-storico";
 import { riconosciDestinazione, type Localita, type Riconoscimento } from "./luoghi";
-import type { ConducenteNcc, ParametriNcc } from "./regole";
+import { parametriDelGiorno, type ConducenteNcc, type ParametriNcc } from "./regole";
 
 export interface RigaRapporto {
   riga: RigaStorico;
@@ -69,15 +69,18 @@ export function rapportoStorico(
   /** il +10% che il foglio metteva sul totale */
   ricaricoDelFoglio = 0.1,
 ): Rapporto {
-  const provinciaSede = parametri[0]?.provinciaSede ?? "";
   const conducenti = new Map<string, ConducenteNcc>();
   const senzaContratto = new Set<string>();
   for (const r of lettura.righe) {
     const c = contratti.get(r.operatoreChiave);
     if (!c) senzaContratto.add(r.operatore);
-    conducenti.set(r.operatoreChiave, { id: r.operatoreChiave, ...(c ?? { partTime: false, minutiGiornalieri: null, residenzaFuoriSede: false }) });
+    conducenti.set(r.operatoreChiave, { id: r.operatoreChiave, ...(c ?? { percentualePartTime: null, provinciaResidenza: null, residenzaFuoriSede: false }) });
   }
-  const luoghi = lettura.righe.map(r => riconosciDestinazione(r.destinazione, provinciaSede, localita));
+  /* la destinazione multipla si riconosce rispetto alla provincia del conducente, come il calcolo */
+  const luoghi = lettura.righe.map(r => {
+    const p = parametriDelGiorno(parametri as ParametriNcc[], r.data);
+    return riconosciDestinazione(r.destinazione, p ? provinciaDiRiferimento(conducenti.get(r.operatoreChiave), p) : "", localita);
+  });
   const servizi: ServizioNcc[] = lettura.righe.map((r, i) => ({
     id: `${r.foglio}!${r.riga}`, data: r.data, conducenteId: r.operatoreChiave,
     provinciaDestinazione: luoghi[i].provincia,

@@ -2,9 +2,10 @@
  * ═══════════════════════════════════════════════════════════════════════════
  * NCC — dalla destinazione scritta a mano al comune e alla sua provincia
  * ───────────────────────────────────────────────────────────────────────────
- * La provincia decide l'inoperoso (15% in provincia della sede, 40% fuori):
- * una destinazione non riconosciuta finiva fuori provincia senza che nessuno
- * se ne accorgesse (una frazione della provincia della sede contata fuori).
+ * La provincia decide l'inoperoso (15% nella provincia della residenza di
+ * servizio del conducente, 40% fuori): una destinazione non riconosciuta
+ * finiva fuori provincia senza che nessuno se ne accorgesse (una frazione
+ * della stessa provincia contata fuori).
  *
  * Le fonti:
  *   · comuni-istat.json: l'elenco nazionale dei comuni (nome, sigla della
@@ -88,12 +89,13 @@ export function trovaLuogo(testo: string, localita: Localita = NESSUNA): Luogo |
 }
 
 /**
- * La destinazione di un servizio, anche multipla («A + B», «A+B»). `provinciaSede` serve a decidere la provincia di
- * una destinazione multipla: la sede se tutte le parti sono lì, altrimenti la
- * prima parte fuori sede.
+ * La destinazione di un servizio, anche multipla («A + B», «A+B»).
+ * `provinciaRiferimento` (quella della residenza del conducente) decide la
+ * provincia di una destinazione multipla: la stessa se tutte le parti sono
+ * lì, altrimenti la prima parte fuori.
  */
 export function riconosciDestinazione(
-  testo: string | null | undefined, provinciaSede: string, localita: Localita = NESSUNA,
+  testo: string | null | undefined, provinciaRiferimento: string, localita: Localita = NESSUNA,
 ): Riconoscimento {
   const intero = (testo ?? "").trim();
   if (!intero) return { luoghi: [], ignote: [""], provincia: null, multipla: false };
@@ -108,7 +110,7 @@ export function riconosciDestinazione(
   const multipla = parti.length > 1;
   const provincia = ignote.length > 0 || luoghi.length === 0
     ? null
-    : (luoghi.find(l => l.provincia !== provinciaSede)?.provincia ?? provinciaSede);
+    : (luoghi.find(l => l.provincia !== provinciaRiferimento)?.provincia ?? provinciaRiferimento);
   return { luoghi, ignote, provincia, multipla };
 }
 

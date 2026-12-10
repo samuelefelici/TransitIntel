@@ -46,7 +46,12 @@ export interface ServizioNcc {
   origineRif: string | null;
   costoFoglio: number | null;
   verificato: boolean;
+  /** il viaggio di più giorni di cui è una giornata; null = servizio singolo */
+  viaggioId: string | null;
 }
+
+/** Un viaggio di più giorni: un servizio per giorno, dalla partenza al rientro compresi. */
+export interface ViaggioNcc { id: string; dal: string; al: string; giorni: number }
 
 export interface RigaMese { servizio: ServizioNcc; luogo: Riconoscimento; costo: CostoServizio }
 
@@ -63,6 +68,8 @@ export interface RiepilogoConducente {
 export interface MeseNcc {
   mese: string;
   chiuso: boolean;
+  /** i viaggi che hanno giorni nel mese, con le date intere */
+  viaggi: ViaggioNcc[];
   parametri: string[];
   righe: RigaMese[];
   riepilogo: RiepilogoConducente[];
@@ -73,14 +80,32 @@ export interface MeseInElenco { mese: string; servizi: number; daVerificare: num
 
 export interface ConducenteNcc {
   id: string;
+  /** «Cognome Nome» */
   nome: string;
+  cognome: string;
+  nomeProprio: string;
   chiave: string;
   driverId: string | null;
-  partTime: boolean;
-  minutiGiornalieri: number | null;
+  /** la percentuale del tempo pieno (6h40 al giorno); null = tempo pieno */
+  percentualePartTime: number | null;
+  residenzaId: string | null;
+  /** il nome della residenza di servizio */
+  residenza: string | null;
+  provinciaResidenza: string | null;
+  /** ha la trasferta (residenza diversa dalla sede) */
   residenzaFuoriSede: boolean;
   attivo: boolean;
   servizi: number;
+}
+
+export interface ResidenzaNcc {
+  id: string;
+  nome: string;
+  comune: string;
+  provincia: string;
+  /** la sede: chi ha un'altra residenza ha la trasferta */
+  sede: boolean;
+  conducenti: number;
 }
 
 export interface LocalitaNcc { chiave: string; testo: string; comune: string; provincia: string; nota: string }
@@ -136,6 +161,23 @@ export interface EsitoImport { conducentiNuovi: number; serviziNuovi: number; gi
 /* ── Orari, durate, importi ───────────────────────────────────────────────── */
 
 const due = (n: number) => String(n).padStart(2, "0");
+
+/** La giornata del tempo pieno: 40 ore su 6 giorni (la stessa di api-server/src/lib/ncc/regole.ts). */
+export const GIORNATA_TEMPO_PIENO = 400;
+
+/** «67,5% · 4:30 al giorno», o «tempo pieno». */
+export function partTimeLeggibile(percentuale: number | null): string {
+  if (percentuale === null) return "tempo pieno";
+  return `${String(percentuale).replace(".", ",")}% · ${durata(Math.round((percentuale * GIORNATA_TEMPO_PIENO) / 100))} al giorno`;
+}
+
+/** «67,5» o «67.5%» → 67.5; vuoto → null (tempo pieno); illeggibile, 0 o da 100 in su → undefined. */
+export function leggiPercentualePartTime(testo: string): number | null | undefined {
+  const t = testo.replace(/%/g, "").trim();
+  if (!t) return null;
+  const n = Number(t.replace(",", "."));
+  return Number.isFinite(n) && n >= 0.01 && n < 100 ? Math.round(n * 100) / 100 : undefined;
+}
 
 /** Minuti dalla mezzanotte → «07:05». */
 export function hhmm(min: number | null | undefined): string {
@@ -213,6 +255,18 @@ export function mesiDaMostrare(elenco: readonly MeseInElenco[], oggi: Date): Mes
   return tutti.sort((a, b) => b.mese.localeCompare(a.mese));
 }
 
+/** I giorni da `dal` ad `al`, compresi (0 se al è prima di dal). */
+export function giorniTra(dal: string, al: string): number {
+  const t = (d: string) => Date.parse(`${d}T00:00:00Z`);
+  const n = Math.round((t(al) - t(dal)) / 86_400_000) + 1;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** «Viaggio · giorno 2 di 4», per una giornata di un viaggio. */
+export function giornoDelViaggio(data: string, v: ViaggioNcc): string {
+  return `Viaggio · giorno ${giorniTra(v.dal, data)} di ${v.giorni}`;
+}
+
 /** L'orario di un servizio come si legge: «07:00–13:00», con «+1» se finisce il giorno dopo. */
 export function orario(s: Pick<ServizioNcc, "inizio" | "fine" | "giornataViaggio">): string {
   if (s.giornataViaggio || s.inizio === null || s.fine === null) return "giornata di viaggio";
@@ -230,6 +284,8 @@ export function luogoLeggibile(l: Riconoscimento): string {
 /** Il servizio come si scrive nel modulo: tutto testo. */
 export interface BozzaServizio {
   data: string;
+  /** il giorno del rientro, per un viaggio di più giorni; vuoto = un giorno solo */
+  fino: string;
   conducenteId: string;
   destinazione: string;
   giornataViaggio: boolean;
@@ -251,7 +307,7 @@ export interface BozzaServizio {
 export function bozzaNuova(mese: string, oggi: Date, conducenteId = ""): BozzaServizio {
   const d = meseDi(oggi) === mese ? `${mese}-${due(oggi.getDate())}` : `${mese}-01`;
   return {
-    data: d, conducenteId, destinazione: "", giornataViaggio: false, inizio: "", fine: "",
+    data: d, fino: "", conducenteId, destinazione: "", giornataViaggio: false, inizio: "", fine: "",
     preTurno: "0:15", guida: "", altreMansioni: "", postTurno: "0:05", pasti: "0", pastoRicevuta: "",
     speseConRicevuta: "", speseSenzaRicevuta: "", aziendaFatturatrice: "", nota: "",
   };
@@ -261,7 +317,7 @@ const testoEuro = (x: number | null) => (x === null || x === 0 ? "" : String(x).
 
 export function bozzaDi(s: ServizioNcc): BozzaServizio {
   return {
-    data: s.data, conducenteId: s.conducenteId, destinazione: s.destinazione, giornataViaggio: s.giornataViaggio,
+    data: s.data, fino: "", conducenteId: s.conducenteId, destinazione: s.destinazione, giornataViaggio: s.giornataViaggio,
     inizio: s.inizio === null ? "" : hhmm(s.inizio), fine: s.fine === null ? "" : hhmm(s.fine),
     preTurno: durata(s.preTurno), guida: durata(s.guida), altreMansioni: durata(s.altreMansioni), postTurno: durata(s.postTurno),
     pasti: String(s.pasti), pastoRicevuta: testoEuro(s.pastoRicevuta),
@@ -271,7 +327,37 @@ export function bozzaDi(s: ServizioNcc): BozzaServizio {
 }
 
 /** Quello che l'API riceve (DatiServizio), o il primo errore da mostrare. */
-export type DatiServizio = Omit<ServizioNcc, "id" | "conducente" | "origine" | "origineRif" | "costoFoglio" | "verificato">;
+export type DatiServizio = Omit<ServizioNcc, "id" | "conducente" | "origine" | "origineRif" | "costoFoglio" | "verificato" | "viaggioId">;
+
+/** Quello che l'API riceve per un viaggio di più giorni (DatiViaggio). */
+export interface DatiViaggio {
+  data: string;
+  fino: string;
+  conducenteId: string;
+  destinazione: string;
+  aziendaFatturatrice: string | null;
+  nota: string;
+}
+
+/** Il viaggio di più giorni più lungo che l'API accetta. */
+export const GIORNI_MASSIMI_VIAGGIO = 31;
+
+/** Il modulo descrive un viaggio di più giorni: c'è un rientro dopo la partenza. */
+export const eViaggio = (b: Pick<BozzaServizio, "data" | "fino">): boolean => !!b.fino && b.fino > b.data;
+
+export function viaggioDaBozza(b: BozzaServizio): { ok: true; viaggio: DatiViaggio } | { ok: false; errore: string } {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.data)) return { ok: false, errore: "Manca la data di partenza" };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.fino) || b.fino <= b.data) return { ok: false, errore: "Il rientro è dopo la partenza" };
+  if (giorniTra(b.data, b.fino) > GIORNI_MASSIMI_VIAGGIO) return { ok: false, errore: `Un viaggio dura al più ${GIORNI_MASSIMI_VIAGGIO} giorni` };
+  if (!b.conducenteId) return { ok: false, errore: "Scegli il conducente" };
+  return {
+    ok: true,
+    viaggio: {
+      data: b.data, fino: b.fino, conducenteId: b.conducenteId, destinazione: b.destinazione.trim(),
+      aziendaFatturatrice: b.aziendaFatturatrice.trim() || null, nota: b.nota.trim(),
+    },
+  };
+}
 
 export function datiDaBozza(b: BozzaServizio): { ok: true; dati: DatiServizio } | { ok: false; errore: string } {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(b.data)) return { ok: false, errore: "Manca la data" };
