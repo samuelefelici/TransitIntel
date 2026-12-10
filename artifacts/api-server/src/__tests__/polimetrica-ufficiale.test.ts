@@ -129,14 +129,11 @@ describe("il file della polimetrica", () => {
 describe("lo script per Windows che prepara i due file (tappa 7.42)", () => {
   const script = readFileSync(join(__dirname, "../../../transitintel/public/strumenti/estrai-polimetrica.ps1"));
   const testo = script.toString("utf8");
-  const colonneDi = (file: string) => {
-    const m = testo.match(new RegExp(`Scrivi \\$${file} @\\(([^)]*)\\)`));
-    return m ? m[1]!.split(",").map((c) => c.trim().replace(/^'|'$/g, "")) : null;
-  };
+  const colonne = (m: RegExpMatchArray | null) => (m ? m[1]!.split(",").map((c) => c.trim().replace(/^'|'$/g, "")) : null);
 
   it("scrive le colonne che Cerbero legge, nello stesso ordine", () => {
-    expect(colonneDi("filePunti")).toEqual([...COLONNE_PUNTI]);
-    expect(colonneDi("fileRighe")).toEqual([...COLONNE_RIGHE]);
+    expect(colonne(testo.match(/Scrivi \$filePunti @\(([^)]*)\)/))).toEqual([...COLONNE_PUNTI]);
+    expect(colonne(testo.match(/Scrivi \$fileRighe @\(([^)]*)\)/))).toEqual([...COLONNE_RIGHE]);
   });
 
   it("comincia col BOM: senza, Windows PowerShell legge male le lettere accentate", () => {
