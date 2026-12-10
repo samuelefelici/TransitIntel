@@ -49,7 +49,11 @@ overrides:
   'linkify-it@>=5 <5.0.2': 5.0.2
   'brace-expansion@>=2 <2.1.7': 2.1.7
   'picomatch@>=4 <4.0.4': 4.0.4
-  'protobufjs@>=8 <8.6.6': 8.6.6
+  'protobufjs@>=8 <8.8.0': 8.8.0
+  # protobufjs-cli serve ai binding GTFS-realtime solo per rigenerare il loro
+  # codice (script buildProto): a runtime nessuno lo importa, e portava glob 8
+  # vulnerabile (GHSA-c6wh-w8c3-cv3g, corretto solo nella 14)
+  'gtfs-realtime-bindings>protobufjs-cli': '-'
   'protocol-buffers-schema@<3.6.1': 3.6.1
   'source-map-js@<1.2.2': 1.2.2
   'fast-copy@>=4 <4.1.0': 4.1.0
