@@ -1809,7 +1809,8 @@ vecchio e **lascia gli abbinamenti** delle linee.
 
 Per Conerobus i due file escono dal database della bigliettazione regionale
 con queste due query (le colonne sono quelle degli export del 20/11/2026; le
-query non sono state provate sul database):
+query non sono state provate sul database). Dalla 7.42 le lancia lo script
+per Windows che si scarica dal pannello, più sotto:
 
 ```sql
 USE AtmaTelemaco;
@@ -2359,6 +2360,47 @@ nessuna Watch Path.
 nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
+
+### La polimetrica della bigliettazione: lo script che prepara i due file (tappa 7.42)
+
+Il confronto con la bigliettazione (6.34) vuole due CSV, ma le query per
+ricavarli (qui sopra, nella 6.34a) andavano lanciate a mano e i file salvati
+con l'intestazione e senza la parola `NULL`: un passo che non si riusciva a
+fare. Ora c'è uno script per Windows che lo fa da solo.
+
+**Dove**: pagina Polimetriche, un import, «Confronto con la bigliettazione»,
+riquadro «Come si preparano i due file» (aperto finché non c'è niente di
+caricato). Il link scarica `estrai-polimetrica.ps1`, che sta in
+`artifacts/transitintel/public/strumenti/`.
+
+**Come si usa**: sul computer da cui si entra nel database con SQL Server
+Management Studio, tasto destro sul file › «Esegui con PowerShell». Chiede il
+server, il database e il tipo di accesso (utente di Windows, oppure utente e
+password di SQL Server in una finestra). Poi:
+- legge da `INFORMATION_SCHEMA` dove stanno le tre tabelle (`TM_WFermate`,
+  `TM_WLocalita`, `PercorsiGlobaleTeste`) e come si chiamano davvero le
+  colonne. Se ne manca una si ferma e scrive `struttura.txt` coi soli nomi
+  delle tabelle e delle colonne che sembrano della polimetrica, nessun dato,
+  da mandare a chi segue Cerbero;
+- fa le due letture e scrive sul Desktop, in «Polimetrica per Cerbero»,
+  `punti.csv` e `polimetrica.csv` nel formato di Cerbero: UTF-8,
+  intestazione, virgola, punto per i decimali, vuoto al posto di NULL, 1/0
+  per «forzata». Il nodo uguale alla località stessa resta vuoto;
+- le righe ripetute (stessa linea, percorso, direzione e ordine; stessa
+  coppia di nodi nello stesso percorso) le tiene una volta e le conta.
+
+Fa solo letture (`ApplicationIntent=ReadOnly`, nessuna scrittura nel testo:
+c'è un test) e non contiene indirizzi né password. Provato su un SQL Server
+2022 con tabelle e dati inventati: i due file passano dal lettore di Cerbero.
+
+**Anche a mano**: il caricamento ora accetta la tabulazione come separatore
+e legge la parola `NULL` come vuoto, così passa anche un export fatto da
+Management Studio.
+
+**Dopo il deploy**: niente da fare. Nessuna migrazione, variabile o Watch
+Path nuova.
+
+**Rollback**: immagine precedente.
 
 ### Unità di progettazione: si torna alla logica di Cerbero (tappa 7.41)
 

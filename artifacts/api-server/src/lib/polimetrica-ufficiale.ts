@@ -14,8 +14,13 @@
  *               riga vale per ogni percorso e direzione della linea
  *
  * Intestazione obbligatoria; colonne in qualunque ordine, quelle in più si
- * ignorano; separatore virgola o punto e virgola; i decimali col punto o con
- * la virgola. Solo rete e tariffe: nessun dato di persone.
+ * ignorano; separatore virgola, punto e virgola o tabulazione; i decimali col
+ * punto o con la virgola; la parola NULL (come la scrive un export fatto a
+ * mano dal database) vale vuoto. Solo rete e tariffe: nessun dato di persone.
+ *
+ * Per il sistema regionale i due file li prepara lo script per Windows
+ * artifacts/transitintel/public/strumenti/estrai-polimetrica.ps1, che si
+ * scarica dal pannello (tappa 7.42).
  *
  * Qui stanno la lettura dei file e la proposta di abbinamento fra le linee
  * della bigliettazione e quelle dell'azienda. Niente database: si collauda
@@ -60,19 +65,26 @@ function numero(v: string): number | null {
 const VERO = new Set(["true", "1", "si", "sì", "vero", "y", "yes", "s"]);
 const FALSO = new Set(["", "false", "0", "no", "falso", "n"]);
 
+/** I separatori che si riconoscono; a parità vale il primo. */
+const SEPARATORI = [",", ";", "\t"] as const;
+
 /**
  * Le righe di un CSV come oggetti, con i nomi delle colonne in minuscolo.
- * Il separatore è quello che compare di più nell'intestazione.
+ * Il separatore è quello che compare di più nell'intestazione. Un valore
+ * NULL diventa vuoto: un export fatto a mano dal database scrive così i campi
+ * senza valore.
  */
 function righeCsv(testo: string): { colonne: string[]; righe: Record<string, string>[] } | { errore: string } {
   const senzaBom = testo.replace(/^\uFEFF/, "");
   const intestazione = senzaBom.split(/\r?\n/, 1)[0] ?? "";
-  const separatore = (intestazione.match(/;/g)?.length ?? 0) > (intestazione.match(/,/g)?.length ?? 0) ? ";" : ",";
+  const quanti = (s: string) => intestazione.split(s).length - 1;
+  const separatore = SEPARATORI.reduce<string>((scelto, s) => (quanti(s) > quanti(scelto) ? s : scelto), SEPARATORI[0]);
   let colonne: string[] = [];
   try {
     const righe = parse(senzaBom, {
       columns: (h: string[]) => (colonne = h.map((c) => pulito(c).toLowerCase())),
       delimiter: separatore, skip_empty_lines: true, trim: true, relax_column_count: true,
+      cast: (v: string) => (/^null$/i.test(v.trim()) ? "" : v),
     }) as Record<string, string>[];
     return { colonne, righe };
   } catch {
