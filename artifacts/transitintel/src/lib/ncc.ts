@@ -1,0 +1,498 @@
+/**
+ * NCC — noleggio con conducente: i tipi delle risposte di /api/ncc e i conti
+ * della pagina (orari, durate, importi, moduli, esportazione). Il costo lo
+ * calcola sempre l'API, secondo il CCNL e le tariffe in vigore: qui niente
+ * regole di calcolo, solo come si scrive e come si legge.
+ */
+
+/* ── Le risposte dell'API ─────────────────────────────────────────────────── */
+
+export type VoceEuro = "ordinario" | "maggiorazioni" | "supplementari" | "quoteViaggio" | "indennitaNoleggio" | "trasferta" | "pasto" | "spese" | "totale";
+
+export interface CostoServizio {
+  servizioId: string;
+  parametriDal: string | null;
+  minuti: {
+    nastro: number; effettivo: number; pasti: number; inoperoso: number; lavoro: number;
+    notturno: number; festivo: number; festivoNotturno: number; supplementari: number;
+  };
+  euro: Record<VoceEuro, number>;
+  avvisi: string[];
+}
+
+export interface Luogo { comune: string; provincia: string; nota?: string }
+export interface Riconoscimento { luoghi: Luogo[]; ignote: string[]; provincia: string | null; multipla: boolean }
+
+export interface ServizioNcc {
+  id: string;
+  data: string;
+  conducenteId: string;
+  conducente: string;
+  destinazione: string;
+  inizio: number | null;
+  fine: number | null;
+  preTurno: number;
+  guida: number;
+  altreMansioni: number;
+  postTurno: number;
+  pasti: number;
+  pastoRicevuta: number | null;
+  speseConRicevuta: number;
+  speseSenzaRicevuta: number;
+  giornataViaggio: boolean;
+  aziendaFatturatrice: string | null;
+  nota: string;
+  origine: "manuale" | "import";
+  origineRif: string | null;
+  costoFoglio: number | null;
+  verificato: boolean;
+}
+
+export interface RigaMese { servizio: ServizioNcc; luogo: Riconoscimento; costo: CostoServizio }
+
+export interface RiepilogoConducente {
+  conducenteId: string;
+  conducente: string;
+  servizi: number;
+  minutiLavoro: number;
+  minutiNotturno: number;
+  minutiFestivo: number;
+  euro: Record<VoceEuro, number>;
+}
+
+export interface MeseNcc {
+  mese: string;
+  chiuso: boolean;
+  parametri: string[];
+  righe: RigaMese[];
+  riepilogo: RiepilogoConducente[];
+  totale: number;
+}
+
+export interface MeseInElenco { mese: string; servizi: number; daVerificare: number; chiusoIl: string | null }
+
+export interface ConducenteNcc {
+  id: string;
+  nome: string;
+  chiave: string;
+  driverId: string | null;
+  partTime: boolean;
+  minutiGiornalieri: number | null;
+  residenzaFuoriSede: boolean;
+  attivo: boolean;
+  servizi: number;
+}
+
+export interface LocalitaNcc { chiave: string; testo: string; comune: string; provincia: string; nota: string }
+
+export interface FasciaNoleggio { finoOre: number | null; euro: number }
+export interface ParametriNcc {
+  validoDal: string;
+  tariffaOraria: number;
+  maggiorazioneFestivo: number;
+  maggiorazioneNotturno: number;
+  maggiorazioneSupplementare: number;
+  inoperosoInProvincia: number;
+  inoperosoFuoriProvincia: number;
+  provinciaSede: string;
+  notturnoDalle: number;
+  notturnoAlle: number;
+  patrono: string[];
+  trasferta: number;
+  indennitaNoleggio: FasciaNoleggio[];
+  pastoMassimo: number;
+  minutiPerPasto: number;
+  giornataViaggio: { minutiConvenzionali: number; quoteOrarie: number; maggiorazioneQuote: number; indennitaNoleggio: number };
+  /** i controlli del motore sull'insieme salvato */
+  problemi?: string[];
+}
+
+export interface MeseRapporto {
+  mese: string;
+  servizi: number;
+  costiMancanti: number;
+  costoFoglio: number;
+  costoFoglioNetto: number;
+  costo: number;
+  differenza: number;
+}
+
+export interface ProvaImport {
+  servizi: number;
+  scartate: { foglio: string; riga: number; motivo: string }[];
+  saltati: { foglio: string; motivo: string }[];
+  conducenti: { chiave: string; varianti: string[]; servizi: number; inArchivio: boolean }[];
+  simili: { a: string; b: string }[];
+  mesi: MeseRapporto[];
+  destinazioniIgnote: { testo: string; volte: number }[];
+  avvisi: { testo: string; volte: number }[];
+  giaImportati: number;
+  mesiChiusi: string[];
+  senzaTariffe: boolean;
+}
+
+export interface EsitoImport { conducentiNuovi: number; serviziNuovi: number; giaPresenti: number; neiMesiChiusi: number }
+
+/* ── Orari, durate, importi ───────────────────────────────────────────────── */
+
+const due = (n: number) => String(n).padStart(2, "0");
+
+/** Minuti dalla mezzanotte → «07:05». */
+export function hhmm(min: number | null | undefined): string {
+  if (min === null || min === undefined || !Number.isFinite(min)) return "";
+  const m = ((Math.round(min) % 1440) + 1440) % 1440;
+  return `${due(Math.floor(m / 60))}:${due(m % 60)}`;
+}
+
+/** «07:05», «7:5», «7.30», «7» → minuti dalla mezzanotte (0–1439); altrimenti null. */
+export function leggiOra(testo: string): number | null {
+  const t = testo.trim();
+  const m = /^(\d{1,2})(?:[:.,](\d{1,2}))?$/.exec(t);
+  if (!m) return null;
+  const h = Number(m[1]), mi = m[2] === undefined ? 0 : Number(m[2]);
+  if (h > 23 || mi > 59) return null;
+  return h * 60 + mi;
+}
+
+/** Una durata in minuti → «5:20» (le ore possono passare le 24). */
+export function durata(min: number | null | undefined): string {
+  if (min === null || min === undefined || !Number.isFinite(min)) return "";
+  const m = Math.round(min);
+  return `${Math.floor(m / 60)}:${due(m % 60)}`;
+}
+
+/** «1:30» o «90» (minuti) → 90; vuoto → 0; illeggibile o oltre 24 ore → null. */
+export function leggiDurata(testo: string): number | null {
+  const t = testo.trim();
+  if (!t) return 0;
+  let m: number;
+  const hm = /^(\d{1,2})[:.](\d{1,2})$/.exec(t);
+  if (hm) {
+    if (Number(hm[2]) > 59) return null;
+    m = Number(hm[1]) * 60 + Number(hm[2]);
+  } else if (/^\d{1,4}$/.test(t)) m = Number(t);
+  else return null;
+  return m <= 1440 ? m : null;
+}
+
+const formatoEuro = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" });
+export const euro = (x: number | null | undefined): string => (x === null || x === undefined || !Number.isFinite(x) ? "" : formatoEuro.format(x));
+
+/** «12,50», «12.5», «€ 12,50» → 12.5; vuoto → 0; illeggibile o negativo → null. */
+export function leggiEuro(testo: string): number | null {
+  const t = testo.replace(/[€\s]/g, "");
+  if (!t) return 0;
+  /* il punto delle migliaia solo se c'è anche la virgola dei decimali */
+  const n = Number(t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t);
+  return Number.isFinite(n) && n >= 0 && n <= 100_000 ? Math.round(n * 100) / 100 : null;
+}
+
+const MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+const GIORNI = ["dom", "lun", "mar", "mer", "gio", "ven", "sab"];
+
+/** «2026-11» → «novembre 2026». */
+export function nomeMese(mese: string): string {
+  const [a, m] = mese.split("-").map(Number);
+  return MESI[m - 1] ? `${MESI[m - 1]} ${a}` : mese;
+}
+
+/** «2026-11-02» → «lun 02/11». */
+export function giorno(data: string): string {
+  const [a, m, g] = data.split("-").map(Number);
+  const d = new Date(Date.UTC(a, m - 1, g));
+  return `${GIORNI[d.getUTCDay()]} ${due(g)}/${due(m)}`;
+}
+
+/** Il mese di una data, «YYYY-MM», nel fuso del browser. */
+export const meseDi = (d: Date): string => `${d.getFullYear()}-${due(d.getMonth() + 1)}`;
+
+/** I mesi da offrire: quelli con servizi o chiusi, più quello di oggi, dal più recente. */
+export function mesiDaMostrare(elenco: readonly MeseInElenco[], oggi: Date): MeseInElenco[] {
+  const corrente = meseDi(oggi);
+  const tutti = elenco.some(m => m.mese === corrente) ? [...elenco] : [...elenco, { mese: corrente, servizi: 0, daVerificare: 0, chiusoIl: null }];
+  return tutti.sort((a, b) => b.mese.localeCompare(a.mese));
+}
+
+/** L'orario di un servizio come si legge: «07:00–13:00», con «+1» se finisce il giorno dopo. */
+export function orario(s: Pick<ServizioNcc, "inizio" | "fine" | "giornataViaggio">): string {
+  if (s.giornataViaggio || s.inizio === null || s.fine === null) return "giornata di viaggio";
+  return `${hhmm(s.inizio)}–${hhmm(s.fine)}${s.fine <= s.inizio ? " +1" : ""}`;
+}
+
+/** Il luogo come si legge: il comune (e la provincia), o quello che manca. */
+export function luogoLeggibile(l: Riconoscimento): string {
+  if (!l.luoghi.length) return "";
+  return l.luoghi.map(x => `${x.comune} (${x.provincia})`).join(" + ");
+}
+
+/* ── Il modulo del servizio ───────────────────────────────────────────────── */
+
+/** Il servizio come si scrive nel modulo: tutto testo. */
+export interface BozzaServizio {
+  data: string;
+  conducenteId: string;
+  destinazione: string;
+  giornataViaggio: boolean;
+  inizio: string;
+  fine: string;
+  preTurno: string;
+  guida: string;
+  altreMansioni: string;
+  postTurno: string;
+  pasti: string;
+  pastoRicevuta: string;
+  speseConRicevuta: string;
+  speseSenzaRicevuta: string;
+  aziendaFatturatrice: string;
+  nota: string;
+}
+
+/** Un servizio nuovo nel mese: il primo giorno, o oggi se è di quel mese. */
+export function bozzaNuova(mese: string, oggi: Date, conducenteId = ""): BozzaServizio {
+  const d = meseDi(oggi) === mese ? `${mese}-${due(oggi.getDate())}` : `${mese}-01`;
+  return {
+    data: d, conducenteId, destinazione: "", giornataViaggio: false, inizio: "", fine: "",
+    preTurno: "0:15", guida: "", altreMansioni: "", postTurno: "0:05", pasti: "0", pastoRicevuta: "",
+    speseConRicevuta: "", speseSenzaRicevuta: "", aziendaFatturatrice: "", nota: "",
+  };
+}
+
+const testoEuro = (x: number | null) => (x === null || x === 0 ? "" : String(x).replace(".", ","));
+
+export function bozzaDi(s: ServizioNcc): BozzaServizio {
+  return {
+    data: s.data, conducenteId: s.conducenteId, destinazione: s.destinazione, giornataViaggio: s.giornataViaggio,
+    inizio: s.inizio === null ? "" : hhmm(s.inizio), fine: s.fine === null ? "" : hhmm(s.fine),
+    preTurno: durata(s.preTurno), guida: durata(s.guida), altreMansioni: durata(s.altreMansioni), postTurno: durata(s.postTurno),
+    pasti: String(s.pasti), pastoRicevuta: testoEuro(s.pastoRicevuta),
+    speseConRicevuta: testoEuro(s.speseConRicevuta), speseSenzaRicevuta: testoEuro(s.speseSenzaRicevuta),
+    aziendaFatturatrice: s.aziendaFatturatrice ?? "", nota: s.nota,
+  };
+}
+
+/** Quello che l'API riceve (DatiServizio), o il primo errore da mostrare. */
+export type DatiServizio = Omit<ServizioNcc, "id" | "conducente" | "origine" | "origineRif" | "costoFoglio" | "verificato">;
+
+export function datiDaBozza(b: BozzaServizio): { ok: true; dati: DatiServizio } | { ok: false; errore: string } {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.data)) return { ok: false, errore: "Manca la data" };
+  if (!b.conducenteId) return { ok: false, errore: "Scegli il conducente" };
+  let inizio: number | null = null, fine: number | null = null;
+  if (!b.giornataViaggio) {
+    inizio = leggiOra(b.inizio);
+    fine = leggiOra(b.fine);
+    if (inizio === null) return { ok: false, errore: "Ora di inizio non valida (per esempio 07:30)" };
+    if (fine === null) return { ok: false, errore: "Ora di fine non valida (per esempio 13:00)" };
+    if (inizio === fine) return { ok: false, errore: "Inizio e fine coincidono" };
+  }
+  const tempi = { preTurno: b.preTurno, guida: b.guida, altreMansioni: b.altreMansioni, postTurno: b.postTurno };
+  const nomi: Record<keyof typeof tempi, string> = { preTurno: "pre turno", guida: "guida", altreMansioni: "altre mansioni", postTurno: "post turno" };
+  const minuti = {} as Record<keyof typeof tempi, number>;
+  for (const k of Object.keys(tempi) as (keyof typeof tempi)[]) {
+    const v = leggiDurata(tempi[k]);
+    if (v === null) return { ok: false, errore: `Tempo di ${nomi[k]} non valido (ore:minuti, per esempio 1:30)` };
+    minuti[k] = v;
+  }
+  const pasti = Number(b.pasti || "0");
+  if (!Number.isInteger(pasti) || pasti < 0 || pasti > 5) return { ok: false, errore: "Pasti: da 0 a 5" };
+  const soldi = { pastoRicevuta: b.pastoRicevuta, speseConRicevuta: b.speseConRicevuta, speseSenzaRicevuta: b.speseSenzaRicevuta };
+  const nomiSoldi: Record<keyof typeof soldi, string> = { pastoRicevuta: "ricevuta del pasto", speseConRicevuta: "spese con ricevuta", speseSenzaRicevuta: "spese senza ricevuta" };
+  const importi = {} as Record<keyof typeof soldi, number>;
+  for (const k of Object.keys(soldi) as (keyof typeof soldi)[]) {
+    const v = leggiEuro(soldi[k]);
+    if (v === null) return { ok: false, errore: `Importo di ${nomiSoldi[k]} non valido` };
+    importi[k] = v;
+  }
+  return {
+    ok: true,
+    dati: {
+      data: b.data, conducenteId: b.conducenteId, destinazione: b.destinazione.trim(), giornataViaggio: b.giornataViaggio,
+      inizio, fine, ...minuti, pasti,
+      pastoRicevuta: importi.pastoRicevuta > 0 ? importi.pastoRicevuta : null,
+      speseConRicevuta: importi.speseConRicevuta, speseSenzaRicevuta: importi.speseSenzaRicevuta,
+      aziendaFatturatrice: b.aziendaFatturatrice.trim() || null, nota: b.nota.trim(),
+    },
+  };
+}
+
+/* ── Le tariffe nel modulo ────────────────────────────────────────────────── */
+
+/** Le frazioni (0,25) si scrivono in percentuale (25). */
+export const inPercentuale = (x: number): string => String(Math.round(x * 10_000) / 100).replace(".", ",");
+export function daPercentuale(testo: string): number | null {
+  const n = Number(testo.replace("%", "").trim().replace(",", "."));
+  return testo.trim() && Number.isFinite(n) && n >= 0 && n <= 500 ? Math.round(n * 100) / 10_000 : null;
+}
+
+/** Il patrono si scrive «GG/MM» (l'API vuole «MM-GG»). */
+export const patronoLeggibile = (mmgg: string): string => { const [m, g] = mmgg.split("-"); return `${g}/${m}`; };
+export function leggiPatrono(testo: string): string[] | null {
+  const parti = testo.split(/[,;\s]+/).map(x => x.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const p of parti) {
+    const m = /^(\d{1,2})[/.-](\d{1,2})$/.exec(p);
+    if (!m) return null;
+    const g = Number(m[1]), me = Number(m[2]);
+    if (me < 1 || me > 12 || g < 1 || g > 31) return null;
+    out.push(`${due(me)}-${due(g)}`);
+  }
+  return out.length <= 3 ? out : null;
+}
+
+/** I parametri senza i campi che l'API non accetta indietro. */
+export function perSalvare(p: ParametriNcc): Omit<ParametriNcc, "validoDal" | "problemi"> {
+  const { validoDal: _v, problemi: _p, ...resto } = p;
+  return resto;
+}
+
+/** Le tariffe come si scrivono nel modulo: tutto testo, percentuali e ore come le legge una persona. */
+export interface BozzaTariffe {
+  validoDal: string;
+  tariffaOraria: string;
+  maggiorazioneFestivo: string;
+  maggiorazioneNotturno: string;
+  maggiorazioneSupplementare: string;
+  inoperosoInProvincia: string;
+  inoperosoFuoriProvincia: string;
+  provinciaSede: string;
+  notturnoDalle: string;
+  notturnoAlle: string;
+  patrono: string;
+  trasferta: string;
+  fasce: { finoOre: string; euro: string }[];
+  pastoMassimo: string;
+  minutiPerPasto: string;
+  viaggioMinuti: string;
+  viaggioQuote: string;
+  viaggioMaggiorazione: string;
+  viaggioIndennita: string;
+}
+
+const numero = (x: number) => String(x).replace(".", ",");
+
+export function bozzaTariffe(p: ParametriNcc): BozzaTariffe {
+  return {
+    validoDal: p.validoDal, tariffaOraria: numero(p.tariffaOraria),
+    maggiorazioneFestivo: inPercentuale(p.maggiorazioneFestivo), maggiorazioneNotturno: inPercentuale(p.maggiorazioneNotturno),
+    maggiorazioneSupplementare: inPercentuale(p.maggiorazioneSupplementare),
+    inoperosoInProvincia: inPercentuale(p.inoperosoInProvincia), inoperosoFuoriProvincia: inPercentuale(p.inoperosoFuoriProvincia),
+    provinciaSede: p.provinciaSede, notturnoDalle: hhmm(p.notturnoDalle), notturnoAlle: hhmm(p.notturnoAlle),
+    patrono: p.patrono.map(patronoLeggibile).join(", "), trasferta: numero(p.trasferta),
+    fasce: p.indennitaNoleggio.map(f => ({ finoOre: f.finoOre === null ? "" : numero(f.finoOre), euro: numero(f.euro) })),
+    pastoMassimo: numero(p.pastoMassimo), minutiPerPasto: durata(p.minutiPerPasto),
+    viaggioMinuti: durata(p.giornataViaggio.minutiConvenzionali), viaggioQuote: numero(p.giornataViaggio.quoteOrarie),
+    viaggioMaggiorazione: inPercentuale(p.giornataViaggio.maggiorazioneQuote), viaggioIndennita: numero(p.giornataViaggio.indennitaNoleggio),
+  };
+}
+
+/** Dal modulo ai parametri da salvare, o il primo errore con le parole del modulo. */
+export function tariffeDaBozza(b: BozzaTariffe): { ok: true; parametri: ParametriNcc } | { ok: false; errore: string } {
+  const no = (errore: string) => ({ ok: false as const, errore });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.validoDal)) return no("Manca la data da cui valgono");
+  const soldi = (t: string, nome: string) => { const v = t.trim() ? leggiEuro(t) : null; if (v === null) throw no(`${nome}: un importo in euro`); return v; };
+  const perc = (t: string, nome: string) => { const v = daPercentuale(t); if (v === null) throw no(`${nome}: una percentuale`); return v; };
+  const ora = (t: string, nome: string) => { const v = leggiOra(t); if (v === null) throw no(`${nome}: un orario (22:00)`); return v; };
+  const dur = (t: string, nome: string) => { const v = t.trim() ? leggiDurata(t) : null; if (v === null || v === 0) throw no(`${nome}: ore:minuti`); return v; };
+  const num = (t: string, nome: string) => { const v = Number(t.trim().replace(",", ".")); if (!t.trim() || !Number.isFinite(v) || v < 0) throw no(`${nome}: un numero`); return v; };
+  try {
+    const patrono = leggiPatrono(b.patrono);
+    if (patrono === null) throw no("Patrono: giorno/mese, per esempio 04/05");
+    const provincia = b.provinciaSede.trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(provincia)) throw no("Provincia della sede: la sigla di due lettere");
+    if (!b.fasce.length) throw no("Indennità di noleggio: serve almeno una fascia");
+    const fasce = b.fasce.map((f, i) => {
+      const ultima = i === b.fasce.length - 1;
+      const fino = f.finoOre.trim() ? num(f.finoOre, `Fascia ${i + 1}, fino a ore`) : null;
+      if (fino === null && !ultima) throw no(`Fascia ${i + 1}: solo l'ultima può essere «oltre»`);
+      return { finoOre: fino, euro: soldi(f.euro, `Fascia ${i + 1}`) };
+    });
+    return {
+      ok: true,
+      parametri: {
+        validoDal: b.validoDal,
+        tariffaOraria: soldi(b.tariffaOraria, "Tariffa oraria"),
+        maggiorazioneFestivo: perc(b.maggiorazioneFestivo, "Maggiorazione festiva"),
+        maggiorazioneNotturno: perc(b.maggiorazioneNotturno, "Maggiorazione notturna"),
+        maggiorazioneSupplementare: perc(b.maggiorazioneSupplementare, "Maggiorazione supplementari"),
+        inoperosoInProvincia: perc(b.inoperosoInProvincia, "Inoperoso in provincia"),
+        inoperosoFuoriProvincia: perc(b.inoperosoFuoriProvincia, "Inoperoso fuori provincia"),
+        provinciaSede: provincia,
+        notturnoDalle: ora(b.notturnoDalle, "Notturno dalle"),
+        notturnoAlle: ora(b.notturnoAlle, "Notturno alle"),
+        patrono,
+        trasferta: soldi(b.trasferta, "Trasferta"),
+        indennitaNoleggio: fasce,
+        pastoMassimo: soldi(b.pastoMassimo, "Pasto, massimo rimborsato"),
+        minutiPerPasto: dur(b.minutiPerPasto, "Durata del pasto"),
+        giornataViaggio: {
+          minutiConvenzionali: dur(b.viaggioMinuti, "Giornata di viaggio, lavoro convenzionale"),
+          quoteOrarie: num(b.viaggioQuote, "Giornata di viaggio, quote orarie"),
+          maggiorazioneQuote: perc(b.viaggioMaggiorazione, "Giornata di viaggio, maggiorazione delle quote"),
+          indennitaNoleggio: soldi(b.viaggioIndennita, "Giornata di viaggio, indennità di noleggio"),
+        },
+      },
+    };
+  } catch (e) {
+    if (e && typeof e === "object" && "errore" in e) return e as { ok: false; errore: string };
+    throw e;
+  }
+}
+
+/* ── L'import: le unioni scelte ───────────────────────────────────────────── */
+
+/**
+ * Le coppie di nomi simili scelte per l'unione → «chiave da unire → chiave che
+ * resta». Resta il nome con più servizi (a parità, il primo della coppia).
+ */
+export function unioniScelte(prova: Pick<ProvaImport, "conducenti" | "simili">, scelte: ReadonlySet<number>): Record<string, string> {
+  const chiaveDi = (nome: string) => prova.conducenti.find(c => c.varianti.includes(nome));
+  const out: Record<string, string> = {};
+  prova.simili.forEach((s, i) => {
+    if (!scelte.has(i)) return;
+    const a = chiaveDi(s.a), b = chiaveDi(s.b);
+    if (!a || !b || a.chiave === b.chiave) return;
+    const [resta, va] = b.servizi > a.servizi ? [b, a] : [a, b];
+    if (out[resta.chiave]) return; // niente catene: chi è già unito a un altro resta com'è
+    out[va.chiave] = resta.chiave;
+  });
+  return out;
+}
+
+/* ── Esportazione (CSV per il foglio di calcolo, separato da «;») ─────────── */
+
+/** Una cella: i numeri con la virgola; il testo (destinazioni, note, nomi: li scrive chi usa l'app) con un
+ *  apostrofo davanti se comincia come una formula, perché il foglio di calcolo non la esegua (OWASP, «CSV injection»). */
+export const cellaCsv = (v: string | number): string => {
+  const t = typeof v === "number" ? String(Math.round(v * 100) / 100).replace(".", ",") : /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  return /[;"\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+const csv = (righe: (string | number)[][]) => "﻿" + righe.map(r => r.map(cellaCsv).join(";")).join("\r\n") + "\r\n";
+
+export const VOCI: { voce: VoceEuro; nome: string }[] = [
+  { voce: "ordinario", nome: "Ordinario" },
+  { voce: "maggiorazioni", nome: "Maggiorazioni" },
+  { voce: "supplementari", nome: "Supplementari" },
+  { voce: "quoteViaggio", nome: "Quote di viaggio" },
+  { voce: "indennitaNoleggio", nome: "Indennità di noleggio" },
+  { voce: "trasferta", nome: "Trasferta" },
+  { voce: "pasto", nome: "Pasto" },
+  { voce: "spese", nome: "Spese" },
+  { voce: "totale", nome: "Totale" },
+];
+
+/** Il riepilogo per conducente del mese, una riga per conducente e il totale. */
+export function csvRiepilogo(m: MeseNcc): string {
+  const testata = ["Conducente", "Servizi", "Ore di lavoro", "Ore notturne", "Ore festive", ...VOCI.map(v => v.nome)];
+  const righe = m.riepilogo.map(r => [r.conducente, r.servizi, durata(r.minutiLavoro), durata(r.minutiNotturno), durata(r.minutiFestivo), ...VOCI.map(v => r.euro[v.voce])]);
+  const somma = (v: VoceEuro) => Math.round(m.riepilogo.reduce((t, r) => t + r.euro[v], 0) * 100) / 100;
+  return csv([testata, ...righe, ["Totale", m.riepilogo.reduce((t, r) => t + r.servizi, 0), "", "", "", ...VOCI.map(v => somma(v.voce))]]);
+}
+
+/** I servizi del mese, uno per riga, col costo voce per voce. */
+export function csvServizi(m: MeseNcc): string {
+  const testata = ["Data", "Conducente", "Destinazione", "Comune", "Orario", "Lavoro", "Notturno", "Festivo", ...VOCI.map(v => v.nome), "Verificato", "Avvisi"];
+  return csv([testata, ...m.righe.map(({ servizio: s, luogo, costo: c }) => [
+    s.data, s.conducente, s.destinazione, luogoLeggibile(luogo), orario(s), durata(c.minuti.lavoro),
+    durata(c.minuti.notturno + c.minuti.festivoNotturno), durata(c.minuti.festivo + c.minuti.festivoNotturno),
+    ...VOCI.map(v => c.euro[v.voce]), s.verificato ? "sì" : "no", c.avvisi.join(" · "),
+  ])]);
+}
