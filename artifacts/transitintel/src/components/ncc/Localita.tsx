@@ -1,7 +1,8 @@
 /**
  * NCC: le destinazioni come le scrive l'azienda (frazioni, nomi brevi, comuni
  * soppressi, luoghi all'estero) e il comune a cui corrispondono. La provincia
- * decide l'inoperoso: in provincia della sede o fuori. I comuni italiani si
+ * decide l'inoperoso: nella provincia della residenza di servizio del
+ * conducente o fuori. I comuni italiani si
  * riconoscono da soli; qui si aggiunge quello che l'elenco non conosce.
  */
 import { useEffect, useState } from "react";

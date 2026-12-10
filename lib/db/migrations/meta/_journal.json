@@ -491,6 +491,13 @@
       "when": 1799100000000,
       "tag": "0069_noleggio_con_conducente",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1799200000000,
+      "tag": "0070_ncc_residenze_e_viaggi",
+      "breakpoints": true
     }
   ]
 }

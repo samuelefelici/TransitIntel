@@ -1,8 +1,9 @@
 /**
- * NCC sul database (migrazione 0069; TEST_DATABASE_URL, in CI come cerbero_app):
- * chi può fare cosa, il costo di un servizio con tariffe e contratto
- * dell'archivio, le località, la verifica, il mese chiuso e l'import dello
- * storico in due passi.
+ * NCC sul database (migrazioni 0069 e 0070; TEST_DATABASE_URL, in CI come
+ * cerbero_app): chi può fare cosa, le residenze di servizio, il costo di un
+ * servizio con tariffe e contratto dell'archivio, le località, la verifica,
+ * il mese chiuso, l'import dello storico in due passi e i viaggi di più
+ * giorni.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import request from "supertest";
@@ -52,6 +53,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
     await db.execute(sql`DELETE FROM ncc_mesi`);
     await db.execute(sql`DELETE FROM ncc_servizi`);
     await db.execute(sql`DELETE FROM ncc_conducenti`);
+    await db.execute(sql`DELETE FROM ncc_residenze`);
     await db.execute(sql`DELETE FROM ncc_localita`);
     await db.execute(sql`DELETE FROM ncc_parametri`);
   };
@@ -60,10 +62,12 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
 
   let rossi = "";
   let servizio = "";
+  let residenzaSede = "", residenzaNord = "";
 
   it("chi non ha l'area non entra, e nessuno da un servizio per conto suo", async () => {
     expect((await altro.get("/api/ncc/mesi")).status).toBe(403);
-    expect((await altro.post("/api/ncc/conducenti").send({ nome: "Prova" })).status).toBe(403);
+    expect((await altro.post("/api/ncc/conducenti").send({ cognome: "Prova" })).status).toBe(403);
+    expect((await altro.post("/api/ncc/viaggi").send({})).status).toBe(403);
     const a = await argos.get("/api/ncc/mesi");
     expect(a.status).toBe(403);
     expect(a.body.error).toMatch(/canale/);
@@ -84,26 +88,67 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
     expect(g.body.modello.provinciaSede).toBe("");
   });
 
-  it("i conducenti: chiunque scrive l'area li aggiunge, il contratto lo decide l'amministratore", async () => {
-    const r = await ufficio.post("/api/ncc/conducenti").send({ nome: " Rossi  Mario " });
+  it("le residenze di servizio: solo l'amministratore, e una sola è la sede", async () => {
+    const SEDE = { nome: "Sede", comune: "Ancona", provincia: "AN", sede: true };
+    expect((await ufficio.post("/api/ncc/residenze").send(SEDE)).status).toBe(403);
+    const sede = await admin.post("/api/ncc/residenze").send(SEDE);
+    expect(sede.status, JSON.stringify(sede.body)).toBe(201);
+    residenzaSede = sede.body.residenza.id;
+    const nord = await admin.post("/api/ncc/residenze").send({ nome: "Deposito nord", comune: "Pesaro", provincia: "PU" });
+    expect(nord.body.residenza).toMatchObject({ nome: "Deposito nord", provincia: "PU", sede: false, conducenti: 0 });
+    residenzaNord = nord.body.residenza.id;
+    expect((await admin.post("/api/ncc/residenze").send({ nome: " SEDE ", comune: "Ancona", provincia: "AN" })).status).toBe(409);
+    expect((await admin.post("/api/ncc/residenze").send({ nome: "Altra", comune: "Ancona", provincia: "an" })).status).toBe(400);
+    expect((await admin.put(`/api/ncc/residenze/${u(97)}`).send(SEDE)).status).toBe(404);
+    const g = await ufficio.get("/api/ncc/residenze");
+    expect(g.body.residenze.map((r: any) => [r.nome, r.sede])).toEqual([["Sede", true], ["Deposito nord", false]]);
+    expect(g.body.problemi).toEqual([]);
+  });
+
+  it("i conducenti: cognome e nome; il contratto (part-time, residenza) lo decide l'amministratore", async () => {
+    const r = await ufficio.post("/api/ncc/conducenti").send({ cognome: " Rossi ", nomeProprio: "Mario" });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
-    expect(r.body.conducente).toMatchObject({ nome: "Rossi Mario", chiave: "rossi mario", partTime: false, residenzaFuoriSede: true, servizi: 0 });
+    expect(r.body.conducente).toMatchObject({
+      nome: "Rossi Mario", cognome: "Rossi", nomeProprio: "Mario", chiave: "rossi mario",
+      percentualePartTime: null, residenzaId: null, residenzaFuoriSede: true, servizi: 0,
+    });
     rossi = r.body.conducente.id;
-    expect((await ufficio.post("/api/ncc/conducenti").send({ nome: "ROSSI MARIO" })).status).toBe(409);
-    expect((await ufficio.post("/api/ncc/conducenti").send({ nome: "Verdi", partTime: true })).status).toBe(403);
-    expect((await ufficio.patch(`/api/ncc/conducenti/${rossi}`).send({ minutiGiornalieri: 240 })).status).toBe(403);
+    expect((await ufficio.post("/api/ncc/conducenti").send({ cognome: "ROSSI", nomeProprio: "MARIO" })).status).toBe(409);
+    expect((await ufficio.post("/api/ncc/conducenti").send({ nomeProprio: "Mario" })).status).toBe(400);
+    expect((await ufficio.post("/api/ncc/conducenti").send({ cognome: "Verdi", percentualePartTime: 50 })).status).toBe(403);
+    expect((await ufficio.patch(`/api/ncc/conducenti/${rossi}`).send({ residenzaId: residenzaSede })).status).toBe(403);
     expect((await ufficio.patch(`/api/ncc/conducenti/${rossi}`).send({ stipendio: 1 })).status).toBe(400);
-    const p = await admin.patch(`/api/ncc/conducenti/${rossi}`).send({ partTime: true, minutiGiornalieri: 240 });
+    expect((await admin.patch(`/api/ncc/conducenti/${rossi}`).send({ percentualePartTime: 100 })).status).toBe(400);
+    const senza = await admin.patch(`/api/ncc/conducenti/${rossi}`).send({ residenzaId: u(98) });
+    expect([senza.status, senza.body.error]).toEqual([400, "La residenza di servizio non esiste"]);
+
+    /* 60% di 6h40 = 4 ore al giorno; residenza nella sede: niente trasferta */
+    const p = await admin.patch(`/api/ncc/conducenti/${rossi}`).send({ percentualePartTime: 60, residenzaId: residenzaSede });
     expect(p.status, JSON.stringify(p.body)).toBe(200);
-    expect(p.body.conducente).toMatchObject({ partTime: true, minutiGiornalieri: 240 });
-    expect((await ufficio.patch(`/api/ncc/conducenti/${u(99)}`).send({ nome: "X" })).status).toBe(404);
+    expect(p.body.conducente).toMatchObject({
+      percentualePartTime: 60, residenzaId: residenzaSede, residenza: "Sede", provinciaResidenza: "AN", residenzaFuoriSede: false,
+    });
+    /* le colonne di prima della 0070, che il codice in esercizio legge ancora durante un rilascio, seguono */
+    const vecchie = (await db.execute<any>(sql`
+      SELECT part_time, minuti_giornalieri, residenza_fuori_sede FROM ncc_conducenti WHERE id = ${rossi}::uuid`)).rows[0];
+    expect(vecchie).toEqual({ part_time: true, minuti_giornalieri: 240, residenza_fuori_sede: false });
+
+    /* il nome si cambia a pezzi, e la chiave dell'import segue */
+    const n = await ufficio.patch(`/api/ncc/conducenti/${rossi}`).send({ nomeProprio: "Mario Luigi" });
+    expect(n.body.conducente).toMatchObject({ nome: "Rossi Mario Luigi", cognome: "Rossi", chiave: "rossi mario luigi" });
+    expect((await ufficio.patch(`/api/ncc/conducenti/${rossi}`).send({ nomeProprio: "Mario" })).body.conducente.nome).toBe("Rossi Mario");
+    expect((await ufficio.patch(`/api/ncc/conducenti/${u(99)}`).send({ cognome: "X" })).status).toBe(404);
+
+    /* una residenza che un conducente ha non si cancella */
+    expect((await admin.delete(`/api/ncc/residenze/${residenzaSede}`)).status).toBe(409);
+    expect((await ufficio.get("/api/ncc/residenze")).body.residenze[0]).toMatchObject({ nome: "Sede", conducenti: 1 });
   });
 
   it("un servizio: il costo dalle tariffe e dal contratto in archivio, e il riepilogo del mese", async () => {
     const senzaOrari = await ufficio.post("/api/ncc/servizi").send({ data: "2026-11-02", conducenteId: rossi, destinazione: "Osimo" });
     expect(senzaOrari.status).toBe(400);
     expect(senzaOrari.body.error).toMatch(/inizio/);
-    /* lunedì 2 novembre, 7–13: 5h20 di lavoro per un part-time da 4 ore */
+    /* lunedì 2 novembre, 7–13: 5h20 di lavoro per un part-time al 60% (4 ore) */
     const r = await ufficio.post("/api/ncc/servizi").send({
       data: "2026-11-02", conducenteId: rossi, destinazione: "Osimo", inizio: 7 * 60, fine: 13 * 60,
       preTurno: 15, guida: 300, postTurno: 5, pasti: 1, pastoRicevuta: 25,
@@ -118,12 +163,38 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
     const [riga] = m.body.righe;
     expect(riga.luogo.provincia).toBe("AN");
     expect(riga.costo.euro.supplementari).toBeGreaterThan(0);
-    expect(riga.costo.euro.trasferta).toBe(6);
+    expect(riga.costo.euro.trasferta).toBe(0);
     expect(riga.costo.euro.pasto).toBe(20);
     expect(riga.costo.euro.totale).toBeGreaterThan(100);
     expect(m.body.riepilogo).toEqual([expect.objectContaining({ conducente: "Rossi Mario", servizi: 1 })]);
     expect(m.body.totale).toBe(riga.costo.euro.totale);
     expect((await ufficio.get("/api/ncc/servizi?mese=2026-13")).status).toBe(400);
+  });
+
+  it("la residenza decide trasferta e inoperoso, e la sede si può spostare", async () => {
+    const s = await ufficio.post("/api/ncc/servizi").send({
+      data: "2026-11-04", conducenteId: rossi, destinazione: "Osimo", inizio: 8 * 60, fine: 14 * 60, guida: 200,
+    });
+    expect(s.status).toBe(201);
+    const costo = async () => (await ufficio.get("/api/ncc/servizi?mese=2026-11")).body.righe
+      .find((x: any) => x.servizio.id === s.body.servizio.id).costo;
+    const inSede = await costo();
+    expect([inSede.minuti.inoperoso, inSede.euro.trasferta]).toEqual([24, 0]);   // 15% di 160′
+    /* Osimo è nella provincia di chi risiede ad Ancona, fuori per chi risiede a Pesaro */
+    expect((await admin.patch(`/api/ncc/conducenti/${rossi}`).send({ residenzaId: residenzaNord })).status).toBe(200);
+    const aNord = await costo();
+    expect([aNord.minuti.inoperoso, aNord.euro.trasferta]).toEqual([64, 6]);     // 40% di 160′
+    /* la sede passa al deposito nord: chi ci risiede non ha più la trasferta */
+    const sposta = await admin.put(`/api/ncc/residenze/${residenzaNord}`).send({ nome: "Deposito nord", comune: "Pesaro", provincia: "PU", sede: true });
+    expect(sposta.status, JSON.stringify(sposta.body)).toBe(200);
+    expect((await costo()).euro.trasferta).toBe(0);
+    const residenze = (await ufficio.get("/api/ncc/residenze")).body.residenze;
+    expect(residenze.filter((r: any) => r.sede).map((r: any) => r.id)).toEqual([residenzaNord]);
+    /* com'era */
+    expect((await admin.put(`/api/ncc/residenze/${residenzaSede}`).send({ nome: "Sede", comune: "Ancona", provincia: "AN", sede: true })).status).toBe(200);
+    expect((await admin.patch(`/api/ncc/conducenti/${rossi}`).send({ residenzaId: residenzaSede })).status).toBe(200);
+    expect(await costo()).toEqual(inSede);
+    expect((await ufficio.delete(`/api/ncc/servizi/${s.body.servizio.id}`)).status).toBe(200);
   });
 
   it("una destinazione che l'elenco dei comuni non conosce si riconosce dopo averla scelta", async () => {
@@ -219,9 +290,12 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
     const ottobre = (await ufficio.get("/api/ncc/servizi?mese=2026-10")).body;
     expect(ottobre.righe.map((r: any) => [r.servizio.conducente, r.servizio.origine, r.servizio.origineRif, r.servizio.costoFoglio]))
       .toEqual([["Rossi Mario", "import", "ottobre26!2", 120], ["Bianchi Luca", "import", "ottobre26!3", 300]]);
-    /* il conducente nuovo: a tempo pieno e in trasferta, finché l'amministratore non decide */
+    /* il conducente nuovo: a tempo pieno, senza residenza (trasferta), finché l'amministratore non decide */
     const bianchi = (await ufficio.get("/api/ncc/conducenti")).body.conducenti.find((c: any) => c.chiave === "bianchi luca");
-    expect(bianchi).toMatchObject({ nome: "Bianchi Luca", partTime: false, residenzaFuoriSede: true, servizi: 1 });
+    expect(bianchi).toMatchObject({
+      nome: "Bianchi Luca", cognome: "Bianchi", nomeProprio: "Luca", percentualePartTime: null, residenzaId: null,
+      residenzaFuoriSede: true, servizi: 1,
+    });
 
     const di = await ufficio.post("/api/ncc/import/applica").attach("file", storico(), "storico.xlsx");
     expect(di.body).toEqual({ conducentiNuovi: 0, serviziNuovi: 0, giaPresenti: 2, neiMesiChiusi: 1 });
@@ -242,6 +316,69 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
     expect((await ufficio.post("/api/ncc/import/prova").field("scelte", "{rotto").attach("file", file, "dic.xlsx")).status).toBe(400);
     const a = await ufficio.post("/api/ncc/import/applica").field("scelte", scelte).attach("file", file, "dic.xlsx");
     expect(a.body).toMatchObject({ conducentiNuovi: 0, serviziNuovi: 2 });
+  });
+
+  it("un viaggio di più giorni: una giornata convenzionale per giorno, ognuna nel suo mese", async () => {
+    const base = { conducenteId: rossi, destinazione: "Parigi", nota: "gita" };
+    expect((await ufficio.post("/api/ncc/viaggi").send({ ...base, data: "2027-01-30", fino: "2027-01-30" })).status).toBe(400);
+    expect((await ufficio.post("/api/ncc/viaggi").send({ ...base, data: "2027-01-01", fino: "2027-03-01" })).body.error).toMatch(/al più 31/);
+    expect((await ufficio.post("/api/ncc/viaggi").send({ ...base, data: "2027-02-30", fino: "2027-03-02" })).status).toBe(400);
+    expect((await ufficio.post("/api/ncc/viaggi").send({ ...base, conducenteId: u(96), data: "2027-01-30", fino: "2027-02-01" })).status).toBe(400);
+    const v = await ufficio.post("/api/ncc/viaggi").send({ ...base, data: "2027-01-30", fino: "2027-02-02" });
+    expect(v.status, JSON.stringify(v.body)).toBe(201);
+    expect(v.body.viaggio).toMatchObject({ dal: "2027-01-30", al: "2027-02-02", giorni: 4 });
+    const viaggio = v.body.viaggio.id;
+
+    const giorni = async () => {
+      const mesi = await Promise.all(["2027-01", "2027-02"].map(async m => (await ufficio.get(`/api/ncc/servizi?mese=${m}`)).body));
+      return { mesi, righe: mesi.flatMap(m => m.righe).filter((r: any) => r.servizio.viaggioId === viaggio) };
+    };
+    const prima = await giorni();
+    expect(prima.righe.map((r: any) => r.servizio.data)).toEqual(["2027-01-30", "2027-01-31", "2027-02-01", "2027-02-02"]);
+    expect(prima.mesi[1].viaggi).toEqual([{ id: viaggio, dal: "2027-01-30", al: "2027-02-02", giorni: 4 }]);
+    for (const r of prima.righe) {
+      expect(r.servizio).toMatchObject({ giornataViaggio: true, inizio: null, nota: "gita", conducente: "Rossi Mario" });
+      /* 6h40 convenzionali, le quote orarie, niente supplementari anche per un part-time */
+      expect(r.costo.minuti).toMatchObject({ lavoro: 400, supplementari: 0 });
+      expect(r.costo.euro.quoteViaggio).toBeGreaterThan(0);
+      expect(r.costo.euro.indennitaNoleggio).toBe(58);
+    }
+    /* domenica 31 gennaio: festiva */
+    expect(prima.righe[1].costo.minuti.festivo).toBe(400);
+
+    /* un giorno: pasto, spese e nota sì; date, conducente e destinazione no */
+    const g = prima.righe[2].servizio;
+    const giorno = { ...g, pastoRicevuta: 18, nota: "museo" };
+    for (const k of ["id", "conducente", "origine", "origineRif", "costoFoglio", "verificato", "viaggioId"]) delete (giorno as any)[k];
+    const ok = await ufficio.put(`/api/ncc/servizi/${g.id}`).send(giorno);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.servizio).toMatchObject({ pastoRicevuta: 18, nota: "museo", viaggioId: viaggio });
+    expect((await ufficio.put(`/api/ncc/servizi/${g.id}`).send({ ...giorno, data: "2027-02-05" })).status).toBe(409);
+    expect((await ufficio.put(`/api/ncc/servizi/${g.id}`).send({ ...giorno, destinazione: "Lione" })).body.error).toMatch(/viaggio intero/);
+    expect((await ufficio.delete(`/api/ncc/servizi/${g.id}`)).status).toBe(409);
+    expect((await ufficio.post(`/api/ncc/servizi/${g.id}/verifica`).send({ verificato: true })).status).toBe(200);
+
+    /* le date nuove: un giorno via in testa, uno in più in coda; i giorni che restano tengono pasto, nota e verifica */
+    const m = await ufficio.put(`/api/ncc/viaggi/${viaggio}`).send({ ...base, data: "2027-01-31", fino: "2027-02-03", nota: "aggiunto" });
+    expect(m.status, JSON.stringify(m.body)).toBe(200);
+    const dopo = await giorni();
+    expect(dopo.righe.map((r: any) => [r.servizio.data, r.servizio.nota])).toEqual([
+      ["2027-01-31", "gita"], ["2027-02-01", "museo"], ["2027-02-02", "gita"], ["2027-02-03", "aggiunto"]]);
+    expect(dopo.righe[1].servizio).toMatchObject({ pastoRicevuta: 18, verificato: true });
+    /* cambia la destinazione: la verifica si toglie */
+    expect((await ufficio.put(`/api/ncc/viaggi/${viaggio}`).send({ ...base, destinazione: "Lione", data: "2027-01-31", fino: "2027-02-03" })).status).toBe(200);
+    expect((await giorni()).righe.every((r: any) => r.servizio.destinazione === "Lione" && !r.servizio.verificato)).toBe(true);
+
+    /* un mese chiuso ferma il viaggio intero */
+    expect((await admin.post("/api/ncc/mesi/2027-02/chiusura")).status).toBe(200);
+    expect((await ufficio.put(`/api/ncc/viaggi/${viaggio}`).send({ ...base, data: "2027-01-31", fino: "2027-02-01" })).status).toBe(409);
+    expect((await ufficio.delete(`/api/ncc/viaggi/${viaggio}`)).status).toBe(409);
+    expect((await admin.delete("/api/ncc/mesi/2027-02/chiusura")).status).toBe(200);
+
+    expect((await ufficio.put(`/api/ncc/viaggi/${u(95)}`).send({ ...base, data: "2027-01-31", fino: "2027-02-01" })).status).toBe(404);
+    expect((await ufficio.delete(`/api/ncc/viaggi/${viaggio}`)).status).toBe(200);
+    expect((await giorni()).righe).toEqual([]);
+    expect((await ufficio.delete(`/api/ncc/viaggi/${viaggio}`)).status).toBe(404);
   });
 
   it("le tariffe si tolgono, e solo l'amministratore", async () => {

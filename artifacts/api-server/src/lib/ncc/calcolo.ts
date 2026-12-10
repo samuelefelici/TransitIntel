@@ -17,34 +17,42 @@
  *      errore di inserimento, si mette a zero e si avvisa (il foglio lo
  *      lasciava negativo e il lavoro scendeva sotto la guida);
  *   4. inoperoso = residuo × 15% se la destinazione è nella provincia della
- *      sede, × 40% fuori (art. 26 A c). Destinazione sconosciuta: 40% e un
- *      avviso;
+ *      residenza di servizio del conducente, × 40% fuori (art. 26 A c).
+ *      Destinazione sconosciuta: 40% e un avviso; conducente senza residenza
+ *      scelta: la provincia della sede, e un avviso;
  *   5. lavoro = effettivo + inoperoso, pagato alla tariffa oraria;
  *   6. maggiorazioni (art. 28): notturno 22–6, festivo nei giorni dell'art.
  *      29. Non si sommano: vale la più alta (art. 28 c. 6). Il lavoro si
  *      distribuisce sulle fasce in proporzione al nastro che vi cade, minuto
  *      per minuto, anche a cavallo della mezzanotte e di un giorno festivo;
- *   7. part-time: il lavoro della GIORNATA oltre l'orario giornaliero del
- *      contratto è supplementare, +10% (art. 20 c. 6), attribuito ai servizi
- *      dell'ultimo in poi. Anche il 10% non si somma: dove c'è già una
- *      maggiorazione più alta, è assorbito;
+ *   7. part-time: il lavoro della GIORNATA oltre la sua quota della giornata
+ *      a tempo pieno (percentuale × 6h40, 40 ore su 6 giorni) è
+ *      supplementare, +10% (art. 20 c. 6), attribuito ai servizi dall'ultimo
+ *      in poi. Anche il 10% non si somma: dove c'è già una maggiorazione più
+ *      alta, è assorbito;
  *   8. indennità di noleggio a fasce di nastro, trasferta a chi ha la
  *      residenza di servizio fuori sede, pasto con ricevuta fino al massimo,
  *      altre spese con ricevuta: regole aziendali, per servizio.
  *
- * Le giornate di un viaggio di più giorni (senza orari) seguono l'art. 26 A:
- * 6h40 convenzionali di lavoro, più 4 quote orarie al +20% a compenso di
- * tutto l'eccedente; festivo se il giorno lo è.
+ * Le giornate di un viaggio di più giorni (senza orari, la partenza e il
+ * rientro compresi) seguono l'art. 26 A: 6h40 convenzionali di lavoro, più 4
+ * quote orarie al +20% a compenso di tutto l'eccedente; festivo se il giorno
+ * lo è. Indennità di noleggio della giornata, trasferta e pasto come per un
+ * servizio; niente inoperoso né ore supplementari.
  * ═══════════════════════════════════════════════════════════════════════════
  */
-import { giornoDopo, giornoFestivo, parametriDelGiorno, type ConducenteNcc, type ParametriNcc } from "./regole";
+import { giornoDopo, giornoFestivo, minutiPartTime, parametriDelGiorno, type ConducenteNcc, type ParametriNcc } from "./regole";
 
 export interface ServizioNcc {
   id: string;
   /** giorno di inizio, «YYYY-MM-DD» */
   data: string;
   conducenteId: string;
-  /** sigla della provincia della destinazione; null = non riconosciuta */
+  /**
+   * sigla della provincia della destinazione; null = non riconosciuta. Per
+   * una destinazione multipla, quella riconosciuta rispetto alla provincia
+   * della residenza del conducente (luoghi.ts)
+   */
   provinciaDestinazione: string | null;
   /** minuti dalla mezzanotte; una fine ≤ inizio è il giorno dopo */
   inizio: number;
@@ -118,6 +126,11 @@ function fasce(s: ServizioNcc, p: ParametriNcc, nastro: number) {
   return out;
 }
 
+/** La provincia che vale «in provincia» per l'inoperoso del conducente: la sua residenza di servizio, o la sede. */
+export function provinciaDiRiferimento(c: ConducenteNcc | undefined, p: ParametriNcc): string {
+  return c?.provinciaResidenza || p.provinciaSede;
+}
+
 function indennitaNoleggio(p: ParametriNcc, nastroMin: number): number {
   const ore = nastroMin / 60;
   for (const f of p.indennitaNoleggio) if (f.finoOre === null || ore <= f.finoOre + 1e-9) return f.euro;
@@ -150,7 +163,6 @@ export function calcolaServizi(
       const lavoro = p.giornataViaggio.minutiConvenzionali;
       const fest = giornoFestivo(s.data, p.patrono);
       r.minuti = { nastro: 0, effettivo: lavoro, pasti: 0, inoperoso: 0, lavoro, notturno: 0, festivo: fest ? lavoro : 0, festivoNotturno: 0, supplementari: 0 };
-      avvisi.push("giornata di viaggio senza orari: lavoro convenzionale 6h40 più le quote orarie (CCNL art. 26)");
       return { s, p, c, r, fr: null };
     }
     const nastro = s.fine === s.inizio ? 0 : s.fine > s.inizio ? s.fine - s.inizio : s.fine + 1440 - s.inizio;
@@ -162,9 +174,12 @@ export function calcolaServizi(
       avvisi.push(`i tempi (${Math.round(effettivo + pasti)}′) superano il nastro (${nastro}′): da controllare`);
       residuo = 0;
     }
+    /* «in provincia»: quella della residenza di servizio del conducente (art. 26 A c) */
+    const riferimento = provinciaDiRiferimento(c, p);
+    if (c && !c.provinciaResidenza) avvisi.push("residenza di servizio da scegliere: inoperoso sulla provincia della sede");
     let quota = p.inoperosoFuoriProvincia;
     if (!s.provinciaDestinazione) avvisi.push("provincia della destinazione sconosciuta: inoperoso come fuori provincia");
-    else if (s.provinciaDestinazione === p.provinciaSede) quota = p.inoperosoInProvincia;
+    else if (s.provinciaDestinazione === riferimento) quota = p.inoperosoInProvincia;
     const inoperoso = residuo * quota;
     const lavoro = effettivo + inoperoso;
     const fr = nastro > 0 ? fasce(s, p, nastro) : null;
@@ -182,18 +197,14 @@ export function calcolaServizi(
   /* ore supplementari: per conducente part-time e giorno, dall'ultimo servizio indietro */
   const perGiornata = new Map<string, Parziale[]>();
   for (const x of parziali) {
-    if (!x.p || !x.c?.partTime || x.s.giornataViaggio) continue;
+    if (!x.p || !x.c?.percentualePartTime || x.s.giornataViaggio) continue;
     const k = `${x.s.conducenteId}|${x.s.data}`;
     (perGiornata.get(k) ?? perGiornata.set(k, []).get(k)!).push(x);
   }
   for (const giornata of perGiornata.values()) {
-    const c = giornata[0].c!;
-    if (c.minutiGiornalieri === null || !(c.minutiGiornalieri > 0)) {
-      for (const x of giornata) x.r.avvisi.push("part-time senza orario giornaliero: ore supplementari non calcolate");
-      continue;
-    }
+    const soglia = minutiPartTime(giornata[0].c!.percentualePartTime!);
     const totale = giornata.reduce((t, x) => t + x.r.minuti.lavoro, 0);
-    let eccedenza = Math.max(0, totale - c.minutiGiornalieri);
+    let eccedenza = Math.max(0, totale - soglia);
     for (const x of [...giornata].sort((a, b) => b.s.inizio - a.s.inizio)) {
       if (eccedenza <= 0) break;
       const qui = Math.min(eccedenza, x.r.minuti.lavoro);

@@ -92,7 +92,7 @@ describe("lo storico dal foglio aziendale", () => {
   });
   it("il rapporto confronta il costo ricalcolato con quello del foglio senza il suo +10%", () => {
     const r = rapportoStorico(l, [{ ...PARAMETRI_INIZIALI, provinciaSede: "AN" }],
-      new Map([["pisa riccardo", { partTime: false, minutiGiornalieri: null, residenzaFuoriSede: true }]]), LOC);
+      new Map([["pisa riccardo", { percentualePartTime: null, provinciaResidenza: "AN", residenzaFuoriSede: true }]]), LOC);
     expect(r.mesi.map(m => [m.mese, m.servizi, m.costiMancanti])).toEqual([["2024-06", 2, 1], ["2026-11", 2, 2]]);
     const giugno = r.mesi[0];
     expect(giugno.costoFoglio).toBe(250.5);

@@ -12,8 +12,10 @@
  *
  * La scelta che l'import non fa da solo: unire due nomi simili («Pisa
  * Riccardo» e «Pisa Ruccardo»). Arriva in `unisci`, chiave → chiave.
- * I conducenti nuovi entrano a tempo pieno e con la residenza di servizio
- * fuori sede (trasferta): il contratto lo sistema l'amministratore.
+ * I conducenti nuovi entrano a tempo pieno, senza residenza di servizio
+ * scelta (trasferta, inoperoso sulla provincia della sede) e col nome del
+ * foglio diviso in cognome e nome (l'ultima parola è il nome): il resto lo
+ * sistema l'amministratore.
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { db } from "@workspace/db";
@@ -22,7 +24,7 @@ import { leggiXlsxFogli } from "../xlsx-leggi";
 import { leggiStorico, type LetturaStorico, type RigaStorico } from "./import-storico";
 import { localitaDa, type Luogo } from "./luoghi";
 import { rapportoStorico, type MeseRapporto } from "./rapporto";
-import { leggiConducenti, leggiLocalita, leggiParametri, mesiChiusi, RifiutoNcc } from "./archivio";
+import { dividiNome, leggiConducenti, leggiLocalita, leggiParametri, mesiChiusi, RifiutoNcc } from "./archivio";
 import type { ConducenteNcc } from "./regole";
 
 const righe = (r: any): any[] => r?.rows ?? r ?? [];
@@ -88,8 +90,8 @@ export async function provaImport(buf: Buffer, scelte: unknown): Promise<Prova> 
   const perChiave = new Map(archivio.map(c => [c.chiave, c]));
   const contratti = new Map<string, Omit<ConducenteNcc, "id">>(lettura.operatori.map(o => {
     const c = perChiave.get(o.chiave);
-    return [o.chiave, c ? { partTime: c.partTime, minutiGiornalieri: c.minutiGiornalieri, residenzaFuoriSede: c.residenzaFuoriSede }
-      : { partTime: false, minutiGiornalieri: null, residenzaFuoriSede: true }];
+    return [o.chiave, c ? { percentualePartTime: c.percentualePartTime, provinciaResidenza: c.provinciaResidenza, residenzaFuoriSede: c.residenzaFuoriSede }
+      : { percentualePartTime: null, provinciaResidenza: null, residenzaFuoriSede: true }];
   }));
   const loc = localitaDa(localita.map(x => [x.testo, { comune: x.comune, provincia: x.provincia, ...(x.nota ? { nota: x.nota } : {}) } as Luogo] as const));
   const r = rapportoStorico(lettura, parametri, contratti, loc);
@@ -124,8 +126,11 @@ export async function applicaImport(buf: Buffer, scelte: unknown): Promise<Esito
       const conta = new Map<string, number>();
       for (const r of lettura.righe) if (r.operatoreChiave === o.chiave) conta.set(r.operatore, (conta.get(r.operatore) ?? 0) + 1);
       const nome = [...conta].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? o.varianti[0];
+      const intero = nome.replace(/\s+/g, " ").trim().slice(0, 120);
+      const { cognome, nomeProprio } = dividiNome(intero);
       const r = righe(await tx.execute(sql`
-        INSERT INTO ncc_conducenti (nome, chiave) VALUES (${nome.slice(0, 120)}, ${o.chiave.slice(0, 120)})
+        INSERT INTO ncc_conducenti (nome, chiave, cognome, nome_proprio)
+        VALUES (${intero}, ${o.chiave.slice(0, 120)}, ${cognome}, ${nomeProprio})
         ON CONFLICT (chiave) DO NOTHING RETURNING id`));
       conducentiNuovi += r.length;
     }
