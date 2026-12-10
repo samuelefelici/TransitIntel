@@ -74,7 +74,7 @@ function rispondi(res: Response, e: any, contesto: string): void {
   if (code === "23514") { res.status(400).json({ error: "Valori fuori dai limiti ammessi" }); return; }
   if (code === "40P01" || code === "55P03") { res.status(409).json({ error: "Qualcun altro sta modificando gli stessi dati: riprova" }); return; }
   /* solo codice e vincolo: il messaggio di drizzle contiene i parametri, cioè nomi e orari */
-  console.error(`[ncc] ${contesto}:`, code ?? e?.name ?? "errore", e?.cause?.constraint ?? "");
+  console.error("[ncc] %s:", contesto, code ?? e?.name ?? "errore", e?.cause?.constraint ?? "");
   erroreLeggibile(res, 500, "Errore interno del noleggio con conducente");
 }
 
