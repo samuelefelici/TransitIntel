@@ -496,6 +496,9 @@ BEGIN
     'NCC (migrazione 0072): il contenuto dei documenti non entra nel registro';
   ASSERT EXISTS (SELECT 1 FROM registro.sorvegliate WHERE tabella = 'public.users' AND 'ncc' = ANY (valori_di)),
     'i ruoli NCC degli utenti (migrazione 0072): coi valori, come i ruoli aziendali';
+  ASSERT EXISTS (SELECT 1 FROM registro.sorvegliate WHERE tabella = 'public.ncc_servizi' AND NOT con_valori
+                   AND valori_di @> ARRAY['data', 'giornata_viaggio', 'origine', 'verificato_il', 'incarico_id']),
+    'il consuntivo NCC (migrazione 0073): di quale incarico è il servizio, coi valori di prima';
   ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(st -> 'tabelle') t WHERE t ->> 'tabella' = 'public.ncc_residenze' AND (t ->> 'con_valori')::boolean),
     'le residenze di servizio NCC (migrazione 0070): con i valori';
   ASSERT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(st -> 'tabelle') t WHERE t ->> 'tabella' = 'public.agenzia_gtfs'),

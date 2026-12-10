@@ -8,8 +8,11 @@
  *   Sales       il calendario: le prenotazioni, coi prezzi di vendita;
  *   Operations  gli incarichi (conducente e vettura) e i documenti;
  *   Accounting  il consuntivo: servizi, viaggi, conducenti, località, mesi,
- *               import; chiude un mese e allega documenti; vede i prezzi.
- * Il calendario lo leggono tutti e tre; i prezzi solo Sales e Accounting.
+ *               import; il consuntivo di ogni incarico del calendario (un
+ *               servizio o un viaggio con incaricoId); chiude un mese e allega
+ *               documenti; vede i prezzi, i costi e il margine.
+ * Il calendario lo leggono tutti e tre; i prezzi solo Sales e Accounting; il
+ * costo dei conducenti e il margine solo Accounting.
  * In più, solo l'amministratore di sistema:
  *   - le tariffe e le regole (costi unitari, inoperoso, indennità…);
  *   - le residenze di servizio (e quale è la sede);
@@ -35,11 +38,11 @@
  *   GET    /api/ncc/comuni?q=                 ricerca nell'elenco dei comuni
  *   GET    /api/ncc/mesi                      i mesi con servizi, e quali sono chiusi
  *   GET    /api/ncc/servizi?mese=AAAA-MM      servizi del mese, costi, riepilogo per conducente
- *   POST   /api/ncc/servizi
+ *   POST   /api/ncc/servizi                   anche {incaricoId}: il consuntivo di un incarico
  *   PUT    /api/ncc/servizi/:id
  *   DELETE /api/ncc/servizi/:id
  *   POST   /api/ncc/servizi/:id/verifica      {verificato}
- *   POST   /api/ncc/viaggi                    {data, fino, conducenteId, destinazione, …}: un giorno per giorno
+ *   POST   /api/ncc/viaggi                    {data, fino, conducenteId, destinazione, …, incaricoId}: un giorno per giorno
  *   PUT    /api/ncc/viaggi/:id                nuove date, conducente, destinazione, azienda
  *   DELETE /api/ncc/viaggi/:id                tutti i giorni del viaggio
  *   POST   /api/ncc/mesi/:mese/chiusura       congela i costi del mese
@@ -48,7 +51,8 @@
  *   POST   /api/ncc/import/applica            file .xlsx (+ scelte) → scrive, ripetibile
  *  Tutte quelle sopra: Accounting (o l'amministratore dove è scritto).
  *
- *   GET    /api/ncc/prenotazioni?dal=&al=     (tutti) il calendario, con incarichi e documenti
+ *   GET    /api/ncc/prenotazioni?dal=&al=     (tutti) il calendario, con incarichi, consuntivi e documenti;
+ *                                              per Accounting anche costo e margine
  *   POST   /api/ncc/prenotazioni              (Sales)
  *   PUT    /api/ncc/prenotazioni/:id          (Sales) anche {annullata}
  *   DELETE /api/ncc/prenotazioni/:id          (Sales) solo senza incarichi né documenti
@@ -138,6 +142,8 @@ const conDocumenti = conRuolo("operations", "accounting");
 const qualunque = conRuolo("sales", "operations", "accounting");
 /** I prezzi di vendita: Sales li scrive, Accounting li confronta coi costi. */
 const vedePrezzi = (req: Request) => ruoliDi(req).some(r => r === "sales" || r === "accounting");
+/** Il costo dei conducenti e il margine: dati del personale, solo Accounting. */
+const vedeCosti = (req: Request) => ruoliDi(req).includes("accounting");
 
 /* ── Tariffe e regole ─────────────────────────────────────────────────────── */
 
@@ -411,7 +417,11 @@ router.post("/ncc/import/applica", contabile, limiteImport, unFile, async (req, 
 
 /* ── Calendario: prenotazioni, incarichi, documenti ───────────────────────── */
 
-const perChi = (req: Request) => (p: PrenotazioneNcc): PrenotazioneNcc => (vedePrezzi(req) ? p : { ...p, prezzo: null });
+/** Quello che chi chiede può vedere: il prezzo a Sales e Accounting, costo e margine solo ad Accounting. */
+const perChi = (req: Request) => (p: PrenotazioneNcc): PrenotazioneNcc => {
+  const { economia, ...resto } = p;
+  return { ...resto, prezzo: vedePrezzi(req) ? p.prezzo : null, ...(vedeCosti(req) && economia ? { economia } : {}) };
+};
 const GIORNO = /^\d{4}-\d{2}-\d{2}$/;
 
 router.get("/ncc/prenotazioni", qualunque, async (req, res): Promise<void> => {
@@ -420,7 +430,8 @@ router.get("/ncc/prenotazioni", qualunque, async (req, res): Promise<void> => {
     if (typeof dal !== "string" || typeof al !== "string" || !GIORNO.test(dal) || !GIORNO.test(al)) {
       throw new RifiutoNcc(400, "dal e al: servono due date AAAA-MM-GG");
     }
-    res.json({ prenotazioni: (await leggiPrenotazioni(dal, al)).map(perChi(req)), vedePrezzi: vedePrezzi(req) });
+    const prenotazioni = await leggiPrenotazioni(dal, al, db, { economia: vedeCosti(req) });
+    res.json({ prenotazioni: prenotazioni.map(perChi(req)), vedePrezzi: vedePrezzi(req), vedeCosti: vedeCosti(req) });
   } catch (e) { rispondi(res, e, "prenotazioni"); }
 });
 

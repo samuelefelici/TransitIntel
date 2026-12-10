@@ -3,7 +3,9 @@
  * domenica; ogni servizio nei giorni che tocca, colorato per stato (da
  * assegnare, assegnato, annullato). Sales ne mette di nuovi; Operations li
  * apre per assegnare conducenti e vetture; tutti allegano o scaricano i
- * documenti secondo il ruolo (PrenotazioneDialog).
+ * documenti secondo il ruolo (PrenotazioneDialog). Accounting scrive da qui il
+ * consuntivo di ogni incarico (ServizioDialog, già compilato) e nell'elenco
+ * vede il costo dei conducenti e il margine (NCC 6/6).
  * Sotto la griglia lo stesso mese in elenco: si legge anche da telefono e con
  * un lettore di schermo.
  */
@@ -13,11 +15,12 @@ import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
 import {
-  NOMI_STATI, euro, giorno, hhmm, meseDi, meseVicino, nomeMese, oggiISO, orarioNelGiorno, orarioPrenotazione, prenotazioniDelGiorno,
-  ruoliNccUtente, settimaneDelMese,
-  type CalendarioNcc, type NomeConducente, type PrenotazioneNcc, type VetturaNcc,
+  NOMI_STATI, bozzaDaIncarico, daConsuntivare, euro, giorno, hhmm, meseDi, meseVicino, nomeMese, oggiISO, orarioNelGiorno,
+  orarioPrenotazione, prenotazioniDelGiorno, ruoliNccUtente, senzaMargine, settimaneDelMese, totaliEconomia,
+  type CalendarioNcc, type IncaricoNcc, type NomeConducente, type PrenotazioneNcc, type VetturaNcc,
 } from "@/lib/ncc";
 import { PrenotazioneDialog, CHIAVE_CALENDARIO } from "./PrenotazioneDialog";
+import { ServizioDialog, type ConsuntivoDaScrivere } from "./ServizioDialog";
 import { CHIAVE, btn, btnPrimario, tabella, td, th } from "./comune";
 
 const GIORNI_SETTIMANA = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"];
@@ -25,6 +28,7 @@ const GIORNI_SETTIMANA = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"];
 const coloreStato: Record<PrenotazioneNcc["stato"], string> = {
   da_assegnare: "border-amber-500/50 bg-amber-500/10 text-amber-100",
   assegnata: "border-emerald-500/50 bg-emerald-500/10 text-emerald-100",
+  consuntivata: "border-sky-500/50 bg-sky-500/10 text-sky-100",
   annullata: "border-border/40 text-muted-foreground line-through",
 };
 
@@ -33,8 +37,11 @@ export function Calendario() {
   const ruoli = ruoliNccUtente(user);
   const vende = ruoli.includes("sales");
   const opera = ruoli.includes("operations");
+  const contabile = ruoli.includes("accounting");
   const [mese, setMese] = useState(() => meseDi(new Date()));
   const [aperta, setAperta] = useState<{ id: string | null; giorno: string } | null>(null);
+  /* il consuntivo di un incarico: il modulo del servizio prende il posto della prenotazione, poi lei torna */
+  const [consuntivo, setConsuntivo] = useState<(ConsuntivoDaScrivere & { mese: string }) | null>(null);
 
   const settimane = useMemo(() => settimaneDelMese(mese), [mese]);
   const dal = settimane[0][0], al = settimane[settimane.length - 1][6];
@@ -55,13 +62,20 @@ export function Calendario() {
 
   const elenco = dati.data?.prenotazioni ?? [];
   const vedePrezzi = dati.data?.vedePrezzi ?? false;
+  const vedeCosti = dati.data?.vedeCosti ?? false;
   const oggi = oggiISO(new Date());
   const delMese = elenco.filter(p => p.dal.slice(0, 7) <= mese && p.al.slice(0, 7) >= mese);
   const daAssegnare = delMese.filter(p => p.stato === "da_assegnare").length;
+  const daFare = contabile ? delMese.filter(p => daConsuntivare(p, oggi)).length : 0;
+  const totali = vedeCosti ? totaliEconomia(delMese) : null;
   const prenotazione = aperta?.id ? elenco.find(p => p.id === aperta.id) ?? null : null;
 
   const apri = (p: PrenotazioneNcc) => setAperta({ id: p.id, giorno: p.dal });
   const nuova = (g: string) => setAperta({ id: null, giorno: g });
+  const scriviConsuntivo = (p: PrenotazioneNcc, i: IncaricoNcc) => setConsuntivo({
+    incaricoId: i.id, bozza: bozzaDaIncarico(p, i), mese: p.dal.slice(0, 7),
+    descrizione: `${i.conducente} · ${p.destinazione}, ${orarioPrenotazione(p)}${p.dal === p.al ? ` del ${giorno(p.dal)}` : ""}`,
+  });
 
   return (
     <div className="space-y-3">
@@ -71,7 +85,7 @@ export function Calendario() {
         <button className={btn} onClick={() => setMese(m => meseVicino(m, 1))} aria-label="Mese dopo"><ChevronRight className="w-3.5 h-3.5" /></button>
         <button className={btn} onClick={() => setMese(meseDi(new Date()))}>Oggi</button>
         <span className="text-[12px] text-muted-foreground">
-          {delMese.length} servizi{daAssegnare ? ` · ${daAssegnare} da assegnare` : ""}
+          {delMese.length} servizi{daAssegnare ? ` · ${daAssegnare} da assegnare` : ""}{daFare ? ` · ${daFare} da consuntivare` : ""}
         </span>
         {vende && (
           <button className={`${btnPrimario} ml-auto`} onClick={() => nuova(mese === oggi.slice(0, 7) ? oggi : `${mese}-01`)}>
@@ -130,12 +144,14 @@ export function Calendario() {
               <th className={th} scope="col">Conducenti</th>
               <th className={th} scope="col">Stato</th>
               {vedePrezzi && <th className={`${th} text-right`} scope="col">Prezzo</th>}
+              {vedeCosti && <th className={`${th} text-right`} scope="col">Costo conducenti</th>}
+              {vedeCosti && <th className={`${th} text-right`} scope="col">Margine</th>}
               <th className={th} scope="col"><span className="sr-only">Apri</span></th>
             </tr>
           </thead>
           <tbody>
             {delMese.length === 0 && !dati.isLoading && (
-              <tr><td className={`${td} text-muted-foreground`} colSpan={7}>Nessun servizio in {nomeMese(mese)}.</td></tr>
+              <tr><td className={`${td} text-muted-foreground`} colSpan={9}>Nessun servizio in {nomeMese(mese)}.</td></tr>
             )}
             {delMese.map(p => (
               <tr key={p.id} className={`border-b border-border/20 ${p.stato === "annullata" ? "text-muted-foreground" : ""}`}>
@@ -150,19 +166,41 @@ export function Calendario() {
                     : <span className="text-muted-foreground">{p.conducentiConsigliati.length ? `consigliati: ${p.conducentiConsigliati.map(c => c.nome).join(", ")}` : ""}</span>}
                   {p.incarichi.some(i => i.sovrapposizioni.length) && <span className="text-amber-300"> · sovrapposizioni</span>}
                 </td>
-                <td className={`${td} whitespace-nowrap`}>{NOMI_STATI[p.stato]}</td>
+                <td className={`${td} whitespace-nowrap`}>
+                  {NOMI_STATI[p.stato]}
+                  {contabile && daConsuntivare(p, oggi) && <span className="block text-[10px] text-amber-300">da consuntivare</span>}
+                </td>
                 {vedePrezzi && <td className={`${td} text-right tabular-nums`}>{p.prezzo === null ? "—" : euro(p.prezzo)}</td>}
+                {vedeCosti && <td className={`${td} text-right tabular-nums`}>{p.economia?.consuntivati ? euro(p.economia.costo) : "—"}</td>}
+                {vedeCosti && (
+                  <td className={`${td} text-right tabular-nums ${p.economia?.margine !== null && p.economia?.margine !== undefined && p.economia.margine < 0 ? "text-rose-300" : ""}`}>
+                    {p.economia?.margine !== null && p.economia?.margine !== undefined
+                      ? euro(p.economia.margine)
+                      : <span className="text-[11px] text-muted-foreground">{senzaMargine(p) || "—"}</span>}
+                  </td>
+                )}
                 <td className={td}>
                   <button className={btn} onClick={() => apri(p)} aria-label={`Apri ${p.destinazione} del ${giorno(p.dal)}`}>Apri</button>
                 </td>
               </tr>
             ))}
           </tbody>
+          {totali && totali.servizi > 0 && (
+            <tfoot>
+              <tr className="border-t border-border/40 font-medium">
+                <td className={td} colSpan={5}>Con il margine: {totali.servizi} {totali.servizi === 1 ? "servizio" : "servizi"}</td>
+                <td className={`${td} text-right tabular-nums`}>{euro(totali.prezzo)}</td>
+                <td className={`${td} text-right tabular-nums`}>{euro(totali.costo)}</td>
+                <td className={`${td} text-right tabular-nums ${totali.margine < 0 ? "text-rose-300" : ""}`}>{euro(totali.margine)}</td>
+                <td className={td} />
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 
       <PrenotazioneDialog
-        aperto={!!aperta && (aperta.id === null || !!prenotazione)}
+        aperto={!!aperta && !consuntivo && (aperta.id === null || !!prenotazione)}
         prenotazione={prenotazione}
         giornoNuova={aperta?.giorno ?? oggi}
         ruoli={ruoli}
@@ -171,7 +209,12 @@ export function Calendario() {
         vetture={vetture.data ?? []}
         onClose={() => setAperta(null)}
         onCreata={p => { setMese(p.dal.slice(0, 7)); setAperta({ id: p.id, giorno: p.dal }); }}
+        onConsuntivo={i => { if (prenotazione) scriviConsuntivo(prenotazione, i); }}
       />
+      {contabile && (
+        <ServizioDialog aperto={!!consuntivo} mese={consuntivo?.mese ?? mese} servizio={null} viaggio={null}
+          conducenti={conducenti.data ?? []} consuntivo={consuntivo} onClose={() => setConsuntivo(null)} />
+      )}
     </div>
   );
 }
