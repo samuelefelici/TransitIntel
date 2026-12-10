@@ -35,6 +35,8 @@ export const LIMITI_XLSX = {
   /** byte decompressi del singolo XML letto */
   byteVoce: 40 * 1024 * 1024,
   righe: 20_000,
+  /** fogli di una cartella di lavoro letta per intero (leggiXlsxFogli) */
+  fogli: 120,
   colonne: 400,
   /** caratteri di una cella: un'anagrafica non ha celle più lunghe, e una
    *  stringa condivisa enorme ripetuta in migliaia di celle costerebbe minuti */
@@ -174,11 +176,8 @@ function percorsoPrimoFoglio(zip: AdmZip): string {
   return ripiego;
 }
 
-/**
- * Il primo foglio di un .xlsx come matrice di testi. Le celle vuote sono
- * null; le righe vuote in mezzo restano (righe di null), quelle in coda no.
- */
-export function leggiXlsx(buf: Buffer): Array<Array<string | null>> {
+/** Apre lo zip con i tetti contro i file costruiti male, e legge le stringhe condivise. */
+function apri(buf: Buffer): { zip: AdmZip; condivise: string[] } {
   let zip: AdmZip;
   try {
     zip = new AdmZip(buf);
@@ -189,14 +188,14 @@ export function leggiXlsx(buf: Buffer): Array<Array<string | null>> {
   if (voci.length > LIMITI_XLSX.voci) throw new ErroreXlsx("Il file contiene troppe parti.");
   const totale = voci.reduce((s, v) => s + (v.header.size || 0), 0);
   if (totale > LIMITI_XLSX.byteTotali) throw new ErroreXlsx("Il file decompresso è troppo grande.");
-
   const condivise: string[] = [];
   const ss = leggiVoce(zip, "xl/sharedStrings.xml");
   if (ss) for (const si of elementi(ss, "si")) condivise.push(testoRicco(si.corpo ?? ""));
+  return { zip, condivise };
+}
 
-  const foglio = leggiVoce(zip, percorsoPrimoFoglio(zip));
-  if (!foglio) throw new ErroreXlsx("Il file non ha fogli.");
-
+/** Un foglio (il suo XML) come matrice di testi. */
+function righeDelFoglio(foglio: string, condivise: string[]): Array<Array<string | null>> {
   const righe: Array<Array<string | null>> = [];
   let righeLette = 0;
   for (const r of elementi(foglio, "row")) {
@@ -234,4 +233,53 @@ export function leggiXlsx(buf: Buffer): Array<Array<string | null>> {
   }
   while (righe.length && righe[righe.length - 1].every(x => x === null)) righe.pop();
   return righe;
+}
+
+/**
+ * Il primo foglio di un .xlsx come matrice di testi. Le celle vuote sono
+ * null; le righe vuote in mezzo restano (righe di null), quelle in coda no.
+ */
+export function leggiXlsx(buf: Buffer): Array<Array<string | null>> {
+  const { zip, condivise } = apri(buf);
+  const foglio = leggiVoce(zip, percorsoPrimoFoglio(zip));
+  if (!foglio) throw new ErroreXlsx("Il file non ha fogli.");
+  return righeDelFoglio(foglio, condivise);
+}
+
+/** Un foglio letto da leggiXlsxFogli. `nascosto` vale anche per «veryHidden». */
+export interface FoglioLetto {
+  nome: string;
+  nascosto: boolean;
+  righe: Array<Array<string | null>>;
+}
+
+/**
+ * Tutti i fogli di un .xlsx, nell'ordine della cartella di lavoro. Serve ai
+ * file con un foglio per mese (l'import NCC). Stessi tetti di leggiXlsx,
+ * più uno sul numero di fogli.
+ */
+export function leggiXlsxFogli(buf: Buffer): FoglioLetto[] {
+  const { zip, condivise } = apri(buf);
+  const wb = leggiVoce(zip, "xl/workbook.xml");
+  const rels = leggiVoce(zip, "xl/_rels/workbook.xml.rels");
+  if (!wb || !rels) throw new ErroreXlsx("Il file non ha fogli.");
+  const destinazioni = new Map<string, string>();
+  for (const r of elementi(rels, "Relationship")) {
+    const id = attributo(r.attr, "Id"), target = attributo(r.attr, "Target");
+    if (!id || !target) continue;
+    const t = decodifica(target);
+    destinazioni.set(id, t.startsWith("/") ? t.slice(1) : `xl/${t.replace(/^\.\//, "")}`);
+  }
+  const out: FoglioLetto[] = [];
+  for (const f of elementi(wb, "sheet")) {
+    if (out.length >= LIMITI_XLSX.fogli) throw new ErroreXlsx(`Il file ha più di ${LIMITI_XLSX.fogli} fogli.`);
+    const id = attributo(f.attr, "r:id") ?? attributo(f.attr, "id");
+    const percorso = id ? destinazioni.get(id) : undefined;
+    if (!percorso) continue;
+    const xml = leggiVoce(zip, percorso);
+    if (!xml) continue;
+    const stato = attributo(f.attr, "state") ?? "visible";
+    out.push({ nome: decodifica(attributo(f.attr, "name") ?? ""), nascosto: stato !== "visible", righe: righeDelFoglio(xml, condivise) });
+  }
+  return out;
 }
