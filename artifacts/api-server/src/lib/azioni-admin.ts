@@ -22,6 +22,8 @@ export interface StatoUtente {
   depositi?: readonly string[] | null;
   /** i depositi di cui vede i conducenti */
   depositi_visibili?: readonly string[] | null;
+  /** i ruoli del Noleggio con conducente */
+  ncc?: readonly string[] | null;
   fleetcare_role?: string | null;
   full_name?: string | null;
   active?: boolean | null;
@@ -38,6 +40,7 @@ const accesi = (p: StatoUtente["accesso_di_prima"]): Set<string> =>
 const ruoliDi = (u: StatoUtente): Set<string> => new Set((u.ruoli ?? []).filter((r) => typeof r === "string"));
 const depositiDi = (u: StatoUtente): Set<string> => new Set((u.depositi ?? []).filter((d) => typeof d === "string"));
 const visibiliDi = (u: StatoUtente): Set<string> => new Set((u.depositi_visibili ?? []).filter((d) => typeof d === "string"));
+const nccDi = (u: StatoUtente): Set<string> => new Set((u.ncc ?? []).filter((r) => typeof r === "string"));
 const differenze = (prima: Set<string>, dopo: Set<string>): string[] => [
   ...[...dopo].filter((m) => !prima.has(m)).sort().map((m) => `+${m}`),
   ...[...prima].filter((m) => !dopo.has(m)).sort().map((m) => `-${m}`),
@@ -51,6 +54,7 @@ export function azioniAdmin(prima: StatoUtente | null, dopo: StatoUtente | null,
     if (dopo.analisi === true) dati.push("+analisi");
     for (const d of [...depositiDi(dopo)].sort()) dati.push(`deposito:${d}`);
     for (const d of [...visibiliDi(dopo)].sort()) dati.push(`vede:${d}`);
+    for (const r of [...nccDi(dopo)].sort()) dati.push(`ncc:${r}`);
     return [`utente_creato ${dopo.role === "admin" ? "admin" : "user"}${dati.length ? ` ${dati.join(",")}` : ""}`];
   }
   if (prima && !dopo) return ["utente_eliminato"];
@@ -69,6 +73,8 @@ export function azioniAdmin(prima: StatoUtente | null, dopo: StatoUtente | null,
   if (depositi.length) azioni.push(`depositi_cambiati ${depositi.join(" ")}`);
   const visibili = differenze(visibiliDi(prima), visibiliDi(dopo));
   if (visibili.length) azioni.push(`depositi_visibili_cambiati ${visibili.join(" ")}`);
+  const ncc = differenze(nccDi(prima), nccDi(dopo));
+  if (ncc.length) azioni.push(`ruoli_ncc_cambiati ${ncc.join(" ")}`);
   if ((prima.fleetcare_role ?? null) !== (dopo.fleetcare_role ?? null)) {
     azioni.push(`ruolo_fleetcare_cambiato ${prima.fleetcare_role ?? "-"}→${dopo.fleetcare_role ?? "-"}`);
   }

@@ -12,13 +12,16 @@
  *   depositi_visibili i depositi di cui vede i conducenti (migrazione 0016);
  *                     la regola dei due elenchi è in @workspace/permessi
  *                     (limitiSuiDepositi)
+ *   ncc               i ruoli del Noleggio con conducente: sales, operations,
+ *                     accounting (migrazione 0071). Uno basta per l'area ncc;
+ *                     che cosa si fa dentro lo decidono le rotte (routes/ncc.ts)
  *   permissions       NON è una fonte: è la vista che leggono FleetCare e la
  *                     colonna calcolata mfa_obbligatoria. La scrive l'API da
  *                     quello che c'è sopra (interruttoriCompatibili).
  */
 import {
-  accessoDiPrimaPulito, accessoDiPrimaRidotto, depositiPuliti, dirittiDi, interruttoriCompatibili, puo, ruoliValidi,
-  type Diritti, type Interruttore, type InterruttoreDiPrima, type ProfiloPermessi, type RuoloAziendale,
+  accessoDiPrimaPulito, accessoDiPrimaRidotto, depositiPuliti, dirittiDi, interruttoriCompatibili, puo, ruoliNccValidi, ruoliValidi,
+  type Diritti, type Interruttore, type InterruttoreDiPrima, type ProfiloPermessi, type RuoloAziendale, type RuoloNcc,
 } from "@workspace/permessi";
 
 import { matriceInVigore } from "./matrice-in-vigore";
@@ -37,10 +40,11 @@ export interface RigaPermessi {
   analisi?: unknown;
   depositi?: unknown;
   depositi_visibili?: unknown;
+  ncc?: unknown;
 }
 
 /** Il profilo di un utente dalla sua riga: quello che non è scritto bene non vale. */
-export function profiloDaRiga(r: RigaPermessi): ProfiloPermessi & { ruoli: RuoloAziendale[]; accessoDiPrima: Partial<Record<InterruttoreDiPrima, true>>; depositi: string[]; depositiVisibili: string[] } {
+export function profiloDaRiga(r: RigaPermessi): ProfiloPermessi & { ruoli: RuoloAziendale[]; accessoDiPrima: Partial<Record<InterruttoreDiPrima, true>>; depositi: string[]; depositiVisibili: string[]; ncc: RuoloNcc[] } {
   return {
     admin: r.role === "admin",
     ruoli: ruoliValidi(r.ruoli),
@@ -49,6 +53,7 @@ export function profiloDaRiga(r: RigaPermessi): ProfiloPermessi & { ruoli: Ruolo
     analisi: r.analisi === true,
     depositi: depositiPuliti(r.depositi),
     depositiVisibili: depositiPuliti(r.depositi_visibili),
+    ncc: ruoliNccValidi(r.ncc),
   };
 }
 
@@ -76,6 +81,8 @@ export interface RichiestaPermessi {
   depositi?: string[];
   /** i depositi di cui vede i conducenti (vuoto = tutti) */
   depositiVisibili?: string[];
+  /** i ruoli del Noleggio con conducente */
+  ncc?: RuoloNcc[];
 }
 
 /**
@@ -100,6 +107,7 @@ export function permessiDopo(prima: RigaPermessi, richiesta: RichiestaPermessi) 
     analisi: richiesta.analisi ?? corrente.analisi,
     depositi: richiesta.depositi !== undefined ? depositiPuliti(richiesta.depositi) : corrente.depositi,
     depositi_visibili: richiesta.depositiVisibili !== undefined ? depositiPuliti(richiesta.depositiVisibili) : corrente.depositiVisibili,
+    ncc: richiesta.ncc !== undefined ? ruoliNccValidi(richiesta.ncc) : corrente.ncc,
   };
   /* dove si è scelto che cosa far vedere, quello che si modifica sta fra quello che si vede:
    * un deposito da modificare che manca fra i visibili ci entra (lib/permessi, limitiSuiDepositi) */

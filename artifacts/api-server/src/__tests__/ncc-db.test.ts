@@ -3,7 +3,8 @@
  * cerbero_app): chi può fare cosa, le residenze di servizio, il costo di un
  * servizio con tariffe e contratto dell'archivio, le località, la verifica,
  * il mese chiuso, l'import dello storico in due passi e i viaggi di più
- * giorni.
+ * giorni. Con la 0071: i ruoli NCC (Sales, Operations, Accounting), il
+ * calendario delle prenotazioni, gli incarichi e i documenti PDF.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import request from "supertest";
@@ -28,8 +29,12 @@ perArgos.use(router);
 
 const ADMIN = utenteDiProva(u(1), [], "admin");
 const admin = request(appDiProva(router, ADMIN));
-const ufficio = request(appDiProva(router, utenteDiProva(u(2), [], "user", { ruoli: ["amministrazione"] })));
+/* Accounting: il consuntivo. Il ruolo aziendale Amministrazione da solo non apre più l'area (0071) */
+const ufficio = request(appDiProva(router, utenteDiProva(u(2), [], "user", { ruoli: ["amministrazione"], ncc: ["accounting"] })));
 const altro = request(appDiProva(router, utenteDiProva(u(3), [], "user", { ruoli: ["pianificatore"] })));
+const soloAmministrazione = request(appDiProva(router, utenteDiProva(u(4), [], "user", { ruoli: ["amministrazione"] })));
+const vendite = request(appDiProva(router, utenteDiProva(u(5), [], "user", { ncc: ["sales"] })));
+const operativo = request(appDiProva(router, utenteDiProva(u(6), [], "user", { ncc: ["operations"] })));
 const argos = request(appDiProva(perArgos, ADMIN));
 
 const TARIFFE = { ...PARAMETRI_INIZIALI, validoDal: undefined, provinciaSede: "AN", patrono: ["05-04"] };
@@ -50,6 +55,9 @@ const storico = () => scriviXlsx([
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
   const pulisci = async () => {
+    await db.execute(sql`DELETE FROM ncc_documenti`);
+    await db.execute(sql`DELETE FROM ncc_incarichi`);
+    await db.execute(sql`DELETE FROM ncc_prenotazioni`);
     await db.execute(sql`DELETE FROM ncc_mesi`);
     await db.execute(sql`DELETE FROM ncc_servizi`);
     await db.execute(sql`DELETE FROM ncc_conducenti`);
@@ -72,6 +80,25 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
     expect(a.status).toBe(403);
     expect(a.body.error).toMatch(/canale/);
     expect((await ufficio.get("/api/ncc/mesi")).status).toBe(200);
+    /* l'area non viene più dai ruoli aziendali */
+    expect((await soloAmministrazione.get("/api/ncc/mesi")).status).toBe(403);
+  });
+
+  it("dentro l'area decide il ruolo NCC: il consuntivo è di Accounting", async () => {
+    for (const chi of [vendite, operativo]) {
+      const r = await chi.get("/api/ncc/mesi");
+      expect(r.status).toBe(403);
+      expect(r.body.error).toBe("Serve il ruolo NCC Accounting");
+      expect((await chi.get("/api/ncc/servizi?mese=2026-11")).status).toBe(403);
+      expect((await chi.get("/api/ncc/conducenti")).status).toBe(403);
+      expect((await chi.get("/api/ncc/parametri")).status).toBe(403);
+      expect((await chi.post("/api/ncc/servizi").send({})).status).toBe(403);
+      expect((await chi.post("/api/ncc/import/prova")).status).toBe(403);
+      /* il calendario e i nomi dei conducenti li vedono tutti */
+      expect((await chi.get("/api/ncc/nomi-conducenti")).status).toBe(200);
+      expect((await chi.get("/api/ncc/prenotazioni?dal=2026-11-01&al=2026-11-30")).status).toBe(200);
+    }
+    expect((await ufficio.get("/api/ncc/prenotazioni?dal=2026-11-01&al=2026-11-30")).status).toBe(200);
   });
 
   it("le tariffe le scrive solo l'amministratore, controllate dal motore", async () => {
@@ -229,10 +256,10 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
     expect((await leggi())).toMatchObject({ verificato: false, fine: 13 * 60 + 30 });
   });
 
-  it("il mese chiuso: costi congelati e niente modifiche finché l'amministratore non lo riapre", async () => {
-    expect((await ufficio.post("/api/ncc/mesi/2026-11/chiusura")).status).toBe(403);
+  it("il mese chiuso: lo chiude Accounting, costi congelati e niente modifiche finché l'amministratore non lo riapre", async () => {
+    expect((await vendite.post("/api/ncc/mesi/2026-11/chiusura")).status).toBe(403);
     const prima = (await ufficio.get("/api/ncc/servizi?mese=2026-11")).body.totale;
-    const c = await admin.post("/api/ncc/mesi/2026-11/chiusura");
+    const c = await ufficio.post("/api/ncc/mesi/2026-11/chiusura");
     expect(c.status, JSON.stringify(c.body)).toBe(200);
     expect(c.body).toEqual({ servizi: 1, totale: prima });
     expect((await admin.post("/api/ncc/mesi/2026-11/chiusura")).status).toBe(409);
@@ -379,6 +406,195 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("NCC sul database", () => {
     expect((await ufficio.delete(`/api/ncc/viaggi/${viaggio}`)).status).toBe(200);
     expect((await giorni()).righe).toEqual([]);
     expect((await ufficio.delete(`/api/ncc/viaggi/${viaggio}`)).status).toBe(404);
+  });
+
+  describe("il calendario: prenotazioni (Sales), incarichi (Operations), documenti", () => {
+    let verdi = "", neri = "", gita = "", incaricoRossi = "";
+    const vendita = {
+      dal: "2027-03-10", oraInizio: 8 * 60, al: "2027-03-10", oraFine: 18 * 60,
+      cliente: "Scuola di prova", destinazione: "Gita al lago", descrizione: "Andata e ritorno\ncon sosta", prezzo: 480.456,
+    };
+    const PDF = Buffer.from("%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n");
+    const leggi = (chi: typeof admin) => chi.get("/api/ncc/prenotazioni?dal=2027-03-01&al=2027-03-31");
+
+    beforeAll(async () => {
+      verdi = (await ufficio.post("/api/ncc/conducenti").send({ cognome: "Verdi", nomeProprio: "Anna" })).body.conducente.id;
+      neri = (await ufficio.post("/api/ncc/conducenti").send({ cognome: "Neri", nomeProprio: "Paolo", attivo: false })).body.conducente.id;
+      expect([verdi, neri].every(Boolean)).toBe(true);
+    });
+
+    it("i nomi dei conducenti per i menu: nome e se è attivo, niente contratto", async () => {
+      const r = await vendite.get("/api/ncc/nomi-conducenti");
+      expect(r.status).toBe(200);
+      const neriR = r.body.conducenti.find((c: any) => c.id === neri);
+      expect(neriR).toEqual({ id: neri, nome: "Neri Paolo", attivo: false });
+      expect(Object.keys(r.body.conducenti[0]).sort()).toEqual(["attivo", "id", "nome"]);
+    });
+
+    it("Sales mette in calendario il servizio venduto", async () => {
+      expect((await operativo.post("/api/ncc/prenotazioni").send(vendita)).status).toBe(403);
+      expect((await ufficio.post("/api/ncc/prenotazioni").send(vendita)).status).toBe(403);
+      const r = await vendite.post("/api/ncc/prenotazioni").send({ ...vendita, conducentiConsigliati: [rossi, verdi.toUpperCase(), verdi] });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      expect(r.body.prenotazione).toMatchObject({
+        dal: "2027-03-10", oraInizio: 480, al: "2027-03-10", oraFine: 1080, cliente: "Scuola di prova",
+        destinazione: "Gita al lago", descrizione: "Andata e ritorno\ncon sosta", note: null, prezzo: 480.46,
+        stato: "da_assegnare", annullataIl: null, incarichi: [], documenti: [],
+      });
+      expect(r.body.prenotazione.conducentiConsigliati.map((c: any) => c.nome)).toEqual(["Rossi Mario", "Verdi Anna"]);
+      gita = r.body.prenotazione.id;
+      const creata = (await db.execute<any>(sql`SELECT creata_da FROM ncc_prenotazioni WHERE id = ${gita}::uuid`)).rows[0];
+      expect(creata.creata_da).toBe(u(5));
+    });
+
+    it("una prenotazione scritta male non entra", async () => {
+      const prova = async (extra: object) => (await vendite.post("/api/ncc/prenotazioni").send({ ...vendita, ...extra }));
+      expect((await prova({ oraFine: 8 * 60 })).status).toBe(400);
+      expect((await prova({ al: "2027-03-09" })).status).toBe(400);
+      /* passa la mezzanotte: finisce il giorno dopo */
+      expect((await prova({ oraInizio: 22 * 60, al: "2027-03-11", oraFine: 2 * 60 })).status).toBe(201);
+      const lunga = await prova({ al: "2027-04-10" });
+      expect([lunga.status, lunga.body.error]).toEqual([400, expect.stringContaining("al più 31 giorni")]);
+      expect((await prova({ al: "2027-04-09", oraInizio: 9 * 60 })).status).toBe(201);
+      expect((await prova({ dal: "2027-02-30" })).status).toBe(400);
+      expect((await prova({ oraInizio: 1440 })).status).toBe(400);
+      expect((await prova({ destinazione: "   " })).status).toBe(400);
+      expect((await prova({ cliente: "a\u0000b" })).status).toBe(400);
+      expect((await prova({ prezzo: -1 })).status).toBe(400);
+      expect((await prova({ costo: 1 })).status).toBe(400);
+      expect((await prova({ conducentiConsigliati: Array.from({ length: 11 }, (_, i) => u(200 + i)) })).status).toBe(400);
+      const ignoto = await prova({ conducentiConsigliati: [u(97)] });
+      expect([ignoto.status, ignoto.body.error]).toEqual([400, "Fra i conducenti consigliati ce n'è uno che non esiste più: ricarica la pagina"]);
+      expect((await vendite.put(`/api/ncc/prenotazioni/${u(96)}`).send(vendita)).status).toBe(404);
+      expect((await vendite.put("/api/ncc/prenotazioni/x").send(vendita)).status).toBe(404);
+      expect((await vendite.get("/api/ncc/prenotazioni?dal=2027-03-01&al=2027-05-31")).status).toBe(400);
+      expect((await vendite.get("/api/ncc/prenotazioni?dal=2027-03-31&al=2027-03-01")).status).toBe(400);
+      expect((await vendite.get("/api/ncc/prenotazioni?dal=marzo")).status).toBe(400);
+    });
+
+    it("il calendario: le prenotazioni che toccano i giorni chiesti; il prezzo lo vedono Sales e Accounting", async () => {
+      const v = (await leggi(vendite)).body;
+      expect(v.vedePrezzi).toBe(true);
+      expect(v.prenotazioni.map((p: any) => [p.dal, p.al])).toEqual([["2027-03-10", "2027-03-10"], ["2027-03-10", "2027-04-09"], ["2027-03-10", "2027-03-11"]]);
+      expect(v.prenotazioni[0].prezzo).toBe(480.46);
+      expect((await leggi(ufficio)).body.prenotazioni[0].prezzo).toBe(480.46);
+      const o = (await leggi(operativo)).body;
+      expect(o.vedePrezzi).toBe(false);
+      expect(o.prenotazioni.every((p: any) => p.prezzo === null)).toBe(true);
+      /* una prenotazione di più giorni si vede anche dai giorni di dopo */
+      const aprile = (await vendite.get("/api/ncc/prenotazioni?dal=2027-04-01&al=2027-04-30")).body.prenotazioni;
+      expect(aprile.map((p: any) => p.al)).toEqual(["2027-04-09"]);
+      /* le due di prova si tolgono: senza incarichi né documenti si può */
+      for (const p of v.prenotazioni.slice(1)) expect((await vendite.delete(`/api/ncc/prenotazioni/${p.id}`)).status).toBe(200);
+      expect((await vendite.delete(`/api/ncc/prenotazioni/${v.prenotazioni[1].id}`)).status).toBe(404);
+    });
+
+    it("Operations assegna il servizio: un incarico per conducente, con la vettura", async () => {
+      const inc = { conducenteId: rossi, vettura: " 512 ", nota: "Ritiro al deposito" };
+      expect((await vendite.post(`/api/ncc/prenotazioni/${gita}/incarichi`).send(inc)).status).toBe(403);
+      expect((await ufficio.post(`/api/ncc/prenotazioni/${gita}/incarichi`).send(inc)).status).toBe(403);
+      const r = await operativo.post(`/api/ncc/prenotazioni/${gita}/incarichi`).send(inc);
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      expect(r.body.prenotazione).toMatchObject({ stato: "assegnata", prezzo: null });
+      expect(r.body.prenotazione.incarichi).toEqual([expect.objectContaining({
+        conducenteId: rossi, conducente: "Rossi Mario", vettura: "512", nota: "Ritiro al deposito", sovrapposizioni: [],
+      })]);
+      incaricoRossi = r.body.prenotazione.incarichi[0].id;
+
+      const doppio = await operativo.post(`/api/ncc/prenotazioni/${gita}/incarichi`).send({ ...inc, vettura: "513" });
+      expect([doppio.status, doppio.body.error]).toEqual([409, "Il conducente ha già un incarico in questo servizio"]);
+      const spento = await operativo.post(`/api/ncc/prenotazioni/${gita}/incarichi`).send({ conducenteId: neri, vettura: "513" });
+      expect([spento.status, spento.body.error]).toEqual([409, "Il conducente non è attivo"]);
+      expect((await operativo.post(`/api/ncc/prenotazioni/${gita}/incarichi`).send({ conducenteId: u(97), vettura: "513" })).status).toBe(400);
+      expect((await operativo.post(`/api/ncc/prenotazioni/${gita}/incarichi`).send({ conducenteId: verdi })).status).toBe(400);
+      expect((await operativo.post(`/api/ncc/prenotazioni/${u(96)}/incarichi`).send({ conducenteId: verdi, vettura: "1" })).status).toBe(404);
+
+      /* il secondo conducente; poi gli si cambia la vettura, e uno scambio di conducente non può raddoppiarne uno */
+      const due = await operativo.post(`/api/ncc/prenotazioni/${gita}/incarichi`).send({ conducenteId: verdi, vettura: "AB123CD" });
+      expect(due.status).toBe(201);
+      const diVerdi = due.body.prenotazione.incarichi.find((i: any) => i.conducenteId === verdi).id;
+      const m = await operativo.put(`/api/ncc/incarichi/${diVerdi}`).send({ conducenteId: verdi, vettura: "514", nota: null });
+      expect(m.status).toBe(200);
+      expect(m.body.prenotazione.incarichi.map((i: any) => [i.conducente, i.vettura])).toEqual([["Rossi Mario", "512"], ["Verdi Anna", "514"]]);
+      expect((await operativo.put(`/api/ncc/incarichi/${diVerdi}`).send({ conducenteId: rossi, vettura: "514" })).status).toBe(409);
+      expect((await operativo.put(`/api/ncc/incarichi/${u(95)}`).send({ conducenteId: verdi, vettura: "1" })).status).toBe(404);
+      expect((await operativo.delete(`/api/ncc/incarichi/${diVerdi}`)).status).toBe(200);
+      expect((await operativo.delete(`/api/ncc/incarichi/${diVerdi}`)).status).toBe(404);
+    });
+
+    it("lo stesso conducente in due servizi che si accavallano: un avviso, non un blocco", async () => {
+      const altra = await vendite.post("/api/ncc/prenotazioni").send({ ...vendita, oraInizio: 17 * 60, oraFine: 20 * 60, destinazione: "Concerto" });
+      const idAltra = altra.body.prenotazione.id;
+      const r = await operativo.post(`/api/ncc/prenotazioni/${idAltra}/incarichi`).send({ conducenteId: rossi, vettura: "600" });
+      expect(r.status).toBe(201);
+      expect(r.body.prenotazione.incarichi[0].sovrapposizioni).toEqual(["anche il 10/03 alle 08:00 (Gita al lago)"]);
+      const gitaOra = (await leggi(operativo)).body.prenotazioni.find((p: any) => p.id === gita);
+      expect(gitaOra.incarichi[0].sovrapposizioni).toEqual(["anche il 10/03 alle 17:00 (Concerto)"]);
+
+      /* annullata: niente più avviso, niente nuovi incarichi; resta in calendario */
+      const ann = await vendite.put(`/api/ncc/prenotazioni/${idAltra}`).send({ ...vendita, oraInizio: 17 * 60, oraFine: 20 * 60, destinazione: "Concerto", annullata: true });
+      expect(ann.status).toBe(200);
+      expect(ann.body.prenotazione).toMatchObject({ stato: "annullata", annullataIl: expect.any(String) });
+      expect((await leggi(operativo)).body.prenotazioni.find((p: any) => p.id === gita).incarichi[0].sovrapposizioni).toEqual([]);
+      const chiusa = await operativo.post(`/api/ncc/prenotazioni/${idAltra}/incarichi`).send({ conducenteId: verdi, vettura: "1" });
+      expect([chiusa.status, chiusa.body.error]).toEqual([409, "La prenotazione è annullata: riattivala prima di assegnarla"]);
+      /* con un incarico non si toglie, si annulla */
+      const via = await vendite.delete(`/api/ncc/prenotazioni/${idAltra}`);
+      expect([via.status, via.body.error]).toEqual([409, "Ha già incarichi o documenti: si può annullare, non togliere"]);
+      /* la si riattiva, senza mandare «annullata» resta com'è */
+      const ancora = await vendite.put(`/api/ncc/prenotazioni/${idAltra}`).send({ ...vendita, destinazione: "Concerto", oraInizio: 17 * 60, oraFine: 20 * 60 });
+      expect(ancora.body.prenotazione.stato).toBe("annullata");
+      const riattivata = await vendite.put(`/api/ncc/prenotazioni/${idAltra}`).send({ ...vendita, destinazione: "Concerto", oraInizio: 17 * 60, oraFine: 20 * 60, annullata: false });
+      expect(riattivata.body.prenotazione.stato).toBe("assegnata");
+    });
+
+    it("i documenti: PDF fino a 10 MB, li allegano Operations e Accounting, li scaricano tutti", async () => {
+      const allega = (chi: typeof admin, buf: Buffer, nome: string, incaricoId?: string) => {
+        const r = chi.post(`/api/ncc/prenotazioni/${gita}/documenti`).attach("file", buf, { filename: nome, contentType: "application/pdf" });
+        return incaricoId ? r.field("incaricoId", incaricoId) : r;
+      };
+      expect((await allega(vendite, PDF, "contratto.pdf")).status).toBe(403);
+      const nonPdf = await allega(operativo, Buffer.from("<html>ciao</html>"), "finto.pdf");
+      expect([nonPdf.status, nonPdf.body.error]).toEqual([400, "Serve un PDF"]);
+      const grande = await allega(operativo, Buffer.concat([PDF, Buffer.alloc(10 * 1024 * 1024)]), "grande.pdf");
+      expect(grande.status).toBe(413);
+      expect((await allega(operativo, PDF, "x.pdf", u(94))).status).toBe(400);
+      expect((await allega(operativo, PDF, "x.pdf", "non-un-id")).status).toBe(400);
+
+      const r = await allega(operativo, PDF, "cartella/Foglio di viaggio è.pdf", incaricoRossi);
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      const d = r.body.prenotazione.documenti[0];
+      expect(d).toMatchObject({ nome: "Foglio di viaggio è.pdf", byte: PDF.length, incaricoId: incaricoRossi });
+      expect((await allega(ufficio, PDF, "ricevuta.pdf")).status).toBe(201);
+
+      const g = await vendite.get(`/api/ncc/documenti/${d.id}`).buffer(true).parse((res, cb) => {
+        const parti: Buffer[] = [];
+        res.on("data", (c: Buffer) => parti.push(c));
+        res.on("end", () => cb(null, Buffer.concat(parti)));
+      });
+      expect(g.status).toBe(200);
+      expect(Buffer.compare(g.body as Buffer, PDF)).toBe(0);
+      expect(g.headers["content-type"]).toBe("application/pdf");
+      expect(g.headers["content-disposition"]).toBe(`attachment; filename="Foglio-di-viaggio-e.pdf"; filename*=UTF-8''Foglio%20di%20viaggio%20%C3%A8.pdf`);
+      expect(g.headers["cache-control"]).toBe("private, no-store");
+      expect(g.headers["x-content-type-options"]).toBe("nosniff");
+      expect((await vendite.get(`/api/ncc/documenti/${u(93)}`)).status).toBe(404);
+      expect((await altro.get(`/api/ncc/documenti/${d.id}`)).status).toBe(403);
+
+      /* con un documento la prenotazione non si toglie; l'incarico sì, e il documento resta della prenotazione */
+      expect((await vendite.delete(`/api/ncc/prenotazioni/${gita}`)).status).toBe(409);
+      expect((await vendite.delete(`/api/ncc/documenti/${d.id}`)).status).toBe(403);
+      const tolto = await operativo.delete(`/api/ncc/incarichi/${incaricoRossi}`);
+      expect(tolto.status).toBe(200);
+      expect(tolto.body.prenotazione.documenti.map((x: any) => x.incaricoId)).toEqual([null, null]);
+      for (const x of tolto.body.prenotazione.documenti) expect((await ufficio.delete(`/api/ncc/documenti/${x.id}`)).status).toBe(200);
+      expect((await ufficio.delete(`/api/ncc/documenti/${d.id}`)).status).toBe(404);
+      expect((await vendite.delete(`/api/ncc/prenotazioni/${gita}`)).status).toBe(200);
+    });
+
+    it("dal connettore di Argos il calendario non si legge", async () => {
+      expect((await argos.get("/api/ncc/prenotazioni?dal=2027-03-01&al=2027-03-31")).status).toBe(403);
+    });
   });
 
   it("le tariffe si tolgono, e solo l'amministratore", async () => {

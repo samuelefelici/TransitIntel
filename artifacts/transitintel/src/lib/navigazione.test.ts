@@ -164,18 +164,21 @@ describe("il menu dei ruoli aziendali", () => {
     expect(m["Esercizio"]).toEqual(["Mappa live", "AVM", "Tempi osservati"]);
   });
 
-  it("Amministrazione: tutto tranne l'Analisi", () => {
+  it("Amministrazione: tutto tranne l'Analisi e il Noleggio con conducente", () => {
     const m = menu(conRuoli("amministrazione"));
-    expect(Object.keys(m)).toEqual(["Oggi", "Rete e orari", "Turni", "Pubblicazione", "Personale", "Esercizio", "Flotta", "Tariffe", "NCC", "Amministrazione"]);
-    expect(m["NCC"]).toEqual(["Noleggio con conducente"]);
+    expect(Object.keys(m)).toEqual(["Oggi", "Rete e orari", "Turni", "Pubblicazione", "Personale", "Esercizio", "Flotta", "Tariffe", "Amministrazione"]);
     expect(m["Amministrazione"]).not.toContain("Utenti e accessi");
   });
 
-  it("il noleggio con conducente è solo dell'Amministrazione", () => {
-    for (const r of ["pianificatore", "ufficio_turni", "capo_deposito", "centrale_operativa", "officina"] as const) {
+  it("il noleggio con conducente non viene da nessun ruolo aziendale: si attiva utente per utente (NCC 5/6)", () => {
+    for (const r of ["pianificatore", "ufficio_turni", "capo_deposito", "centrale_operativa", "officina", "amministrazione"] as const) {
       expect(menu(conRuoli(r))["NCC"], r).toBeUndefined();
     }
     expect(menu(con(...TUTTI))["NCC"]).toBeUndefined();
+    for (const r of ["sales", "operations", "accounting"] as const) {
+      const d = dirittiDi({ admin: false, ruoli: [], accessoDiPrima: {}, analisi: false, datiSanitari: false, ncc: [r] });
+      expect(menu(a => puo(d, a, "L"))["NCC"], r).toEqual(["Noleggio con conducente"]);
+    }
     expect(voceAttiva("/ncc", sezioniVisibili(() => true, true))).toBe("/ncc");
   });
 

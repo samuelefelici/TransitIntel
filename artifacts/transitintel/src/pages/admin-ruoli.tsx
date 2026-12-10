@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Info, RotateCcw, Save, ShieldCheck, Users } from "lucide-react";
-import { AREE, DESCRIZIONI_AREE, DESCRIZIONI_RUOLI, NOMI_AREE, NOMI_RUOLI, type Area, type Diritti, type RuoloAziendale } from "@workspace/permessi";
+import { AREE_DEI_RUOLI as AREE, DESCRIZIONI_AREE, DESCRIZIONI_RUOLI, NOMI_AREE, NOMI_RUOLI, type Area, type Diritti, type RuoloAziendale } from "@workspace/permessi";
 import { apiFetch } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";

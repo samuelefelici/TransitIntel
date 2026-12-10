@@ -3,7 +3,9 @@ import {
   bozzaDi, bozzaNuova, cellaCsv, csvRiepilogo, csvServizi, daPercentuale, datiDaBozza, durata, euro, giorno, hhmm, inPercentuale,
   leggiDurata, leggiEuro, leggiOra, leggiPatrono, mesiDaMostrare, nomeMese, orario, patronoLeggibile, perSalvare, unioniScelte,
   bozzaTariffe, tariffeDaBozza, eViaggio, giorniTra, giornoDelViaggio, leggiPercentualePartTime, partTimeLeggibile, viaggioDaBozza,
-  type MeseNcc, type ParametriNcc, type ServizioNcc,
+  bozzaDiPrenotazione, bozzaPrenotazioneNuova, byteLeggibili, datiDaBozzaPrenotazione, meseVicino, orarioNelGiorno, orarioPrenotazione,
+  prenotazioniDelGiorno, ruoliNccUtente, settimaneDelMese, vetturaLeggibile,
+  type MeseNcc, type ParametriNcc, type PrenotazioneNcc, type ServizioNcc,
 } from "./ncc";
 
 const servizio: ServizioNcc = {
@@ -228,5 +230,104 @@ describe("cellaCsv", () => {
   });
   it("il punto e virgola e le virgolette si racchiudono", () => {
     expect(cellaCsv("a; b")).toBe(`"a; b"`);
+  });
+});
+
+/* ── Il calendario (NCC 5/6) ──────────────────────────────────────────────── */
+
+describe("il calendario delle prenotazioni", () => {
+  const p = (x: Partial<PrenotazioneNcc>): PrenotazioneNcc => ({
+    id: "a", dal: "2027-03-10", oraInizio: 480, al: "2027-03-10", oraFine: 1080, cliente: null, destinazione: "Lago", descrizione: null,
+    note: null, prezzo: null, conducentiConsigliati: [], annullataIl: null, stato: "da_assegnare", creatoIl: "", aggiornatoIl: "",
+    incarichi: [], documenti: [], ...x,
+  });
+
+  it("i ruoli NCC di chi guarda: l'amministratore li ha tutti", () => {
+    expect(ruoliNccUtente({ role: "admin" })).toEqual(["sales", "operations", "accounting"]);
+    expect(ruoliNccUtente({ role: "user", ncc: ["accounting", "x", "sales"] })).toEqual(["sales", "accounting"]);
+    expect(ruoliNccUtente({ role: "user" })).toEqual([]);
+    expect(ruoliNccUtente(null)).toEqual([]);
+  });
+
+  it("le settimane del mese: da lunedì a domenica, con i giorni dei mesi accanto", () => {
+    const marzo = settimaneDelMese("2027-03");
+    expect(marzo[0]).toEqual(["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-04", "2027-03-05", "2027-03-06", "2027-03-07"]);
+    expect(marzo).toHaveLength(5);
+    expect(marzo[4][6]).toBe("2027-04-04");
+    /* un mese che comincia di domenica: sei righe */
+    const agosto = settimaneDelMese("2027-08");
+    expect(agosto[0][0]).toBe("2027-07-26");
+    expect(agosto[0][6]).toBe("2027-08-01");
+    expect(agosto).toHaveLength(6);
+    expect(agosto[5][6]).toBe("2027-09-05");
+    /* febbraio di 28 giorni che comincia di lunedì: quattro righe */
+    expect(settimaneDelMese("2027-02")).toHaveLength(4);
+    for (const s of [...marzo, ...agosto]) expect(s).toHaveLength(7);
+  });
+
+  it("i mesi vicini, anche a cavallo dell'anno", () => {
+    expect(meseVicino("2027-01", -1)).toBe("2026-12");
+    expect(meseVicino("2026-12", 1)).toBe("2027-01");
+    expect(meseVicino("2027-03", 0)).toBe("2027-03");
+  });
+
+  it("le prenotazioni di un giorno: quelle che lo toccano, prima le attive", () => {
+    const elenco = [
+      p({ id: "tardi", oraInizio: 900, oraFine: 960 }),
+      p({ id: "annullata", oraInizio: 300, oraFine: 400, stato: "annullata" }),
+      p({ id: "presto", oraInizio: 360, oraFine: 400 }),
+      p({ id: "lungo", dal: "2027-03-08", al: "2027-03-12", oraInizio: 1200 }),
+      p({ id: "altro", dal: "2027-03-11", al: "2027-03-11" }),
+    ];
+    expect(prenotazioniDelGiorno(elenco, "2027-03-10").map(x => x.id)).toEqual(["lungo", "presto", "tardi", "annullata"]);
+    expect(prenotazioniDelGiorno(elenco, "2027-03-11").map(x => x.id)).toEqual(["lungo", "altro"]);
+    expect(prenotazioniDelGiorno(elenco, "2027-03-13")).toEqual([]);
+  });
+
+  it("l'orario: in un giorno, su più giorni, e dentro ogni giorno del calendario", () => {
+    expect(orarioPrenotazione(p({}))).toBe("08:00–18:00");
+    const notte = p({ oraInizio: 1320, al: "2027-03-11", oraFine: 120 });
+    expect(orarioPrenotazione(notte)).toBe("10/03 22:00 → 11/03 02:00");
+    expect(orarioNelGiorno(notte, "2027-03-10")).toBe("22:00 →");
+    expect(orarioNelGiorno(notte, "2027-03-11")).toBe("→ 02:00");
+    expect(orarioNelGiorno(p({ al: "2027-03-12" }), "2027-03-11")).toBe("tutto il giorno");
+    expect(orarioNelGiorno(p({}), "2027-03-10")).toBe("08:00–18:00");
+  });
+
+  it("le dimensioni di un file", () => {
+    expect(byteLeggibili(512)).toBe("512 byte");
+    expect(byteLeggibili(350 * 1024)).toBe("350 kB");
+    expect(byteLeggibili(1.25 * 1024 * 1024)).toBe("1,3 MB");
+    expect(byteLeggibili(-1)).toBe("");
+  });
+
+  it("il modulo: una prenotazione nuova, da correggere, e controllata come la controlla l'API", () => {
+    const b = { ...bozzaPrenotazioneNuova("2027-03-10"), oraInizio: "08:00", oraFine: "18:00", destinazione: "  Gita   al lago ", prezzo: "480,456" };
+    const r = datiDaBozzaPrenotazione(b);
+    expect(r).toEqual({ ok: true, dati: {
+      dal: "2027-03-10", oraInizio: 480, al: "2027-03-10", oraFine: 1080, cliente: null, destinazione: "Gita al lago",
+      descrizione: null, note: null, prezzo: 480.46, conducentiConsigliati: [],
+    } });
+    const errore = (x: Partial<typeof b>) => { const e = datiDaBozzaPrenotazione({ ...b, ...x }); return e.ok ? "" : e.errore; };
+    expect(errore({ oraFine: "08:00" })).toMatch(/fine viene prima/);
+    expect(errore({ al: "2027-03-09" })).toMatch(/fine viene prima/);
+    expect(errore({ al: "2027-03-11", oraFine: "02:00" })).toBe("");
+    expect(errore({ al: "2027-04-10" })).toBe("Al più 31 giorni");
+    expect(errore({ al: "2027-04-09" })).toBe("");
+    expect(errore({ oraInizio: "" })).toMatch(/ora di inizio/);
+    expect(errore({ destinazione: "  " })).toBe("Manca la destinazione");
+    expect(errore({ prezzo: "tanto" })).toMatch(/prezzo/);
+    expect(errore({ prezzo: "" })).toBe("");
+    expect(errore({ consigliati: Array.from({ length: 11 }, (_, i) => `c${i}`) })).toMatch(/Al più 10/);
+    /* da correggere: torna uguale */
+    const salvata = p({ cliente: "Scuola", prezzo: 1200.5, conducentiConsigliati: [{ id: "c1", nome: "Rossi" }] });
+    const di = bozzaDiPrenotazione(salvata);
+    expect(di).toMatchObject({ al: "", oraInizio: "08:00", prezzo: "1200,5", consigliati: ["c1"] });
+    expect(datiDaBozzaPrenotazione(di)).toMatchObject({ ok: true, dati: { prezzo: 1200.5, cliente: "Scuola", conducentiConsigliati: ["c1"] } });
+  });
+
+  it("la vettura dell'Officina come si sceglie", () => {
+    expect(vetturaLeggibile({ numero: "512", modello: "Bus 12 m", targa: "AB123CD", stato: "attivo" })).toBe("512 · Bus 12 m · AB123CD");
+    expect(vetturaLeggibile({ numero: "7", modello: null, targa: null, stato: "attivo" })).toBe("7");
   });
 });

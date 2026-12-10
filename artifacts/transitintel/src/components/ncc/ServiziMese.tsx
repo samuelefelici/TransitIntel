@@ -18,7 +18,7 @@ import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
 import { SeScrive } from "@/hooks/use-sola-lettura";
 import {
-  VOCI, csvRiepilogo, csvServizi, durata, euro, giorno, giornoDelViaggio, luogoLeggibile, mesiDaMostrare, meseDi, nomeMese, orario,
+  VOCI, csvRiepilogo, csvServizi, durata, euro, giorno, giornoDelViaggio, luogoLeggibile, mesiDaMostrare, meseDi, nomeMese, orario, ruoliNccUtente,
   type ConducenteNcc, type MeseInElenco, type MeseNcc, type ServizioNcc, type ViaggioNcc,
 } from "@/lib/ncc";
 import { ServizioDialog } from "./ServizioDialog";
@@ -26,7 +26,9 @@ import { CHIAVE, btn, btnPericolo, btnPrimario, campoStretto, rileggi, scarica, 
 
 export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => void }) {
   const qc = useQueryClient();
-  const { isAdmin } = useAuth();
+  const { isAdmin, user } = useAuth();
+  /* il mese lo chiude Accounting (l'amministratore ha tutti i ruoli NCC); lo riapre solo l'amministratore */
+  const chiude = ruoliNccUtente(user).includes("accounting");
   const [mese, setMese] = useState(() => meseDi(new Date()));
   const [aperta, setAperta] = useState<string | null>(null);
   const [modulo, setModulo] = useState<{ aperto: boolean; servizio: ServizioNcc | null }>({ aperto: false, servizio: null });
@@ -102,14 +104,14 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
         <button className={btn} disabled={!m?.righe.length} onClick={() => m && scarica(`ncc-servizi-${mese}.csv`, csvServizi(m))}>
           <Download className="w-3.5 h-3.5" /> Servizi CSV
         </button>
-        {isAdmin && m && (chiuso ? (
+        {m && (chiuso ? isAdmin && (
           <button className={btn} disabled={riapri.isPending}
             onClick={() => { if (confirm(`Riaprire ${nomeMese(mese)}? I costi tornano a ricalcolarsi con le tariffe e i contratti di oggi, e il mese accetta di nuovo modifiche.`)) riapri.mutate(); }}>
             <LockOpen className="w-3.5 h-3.5" /> Riapri il mese
           </button>
-        ) : (
+        ) : chiude && (
           <button className={btnPericolo} disabled={chiudi.isPending || !m.righe.length}
-            onClick={() => { if (confirm(`Chiudere ${nomeMese(mese)}? I costi si congelano (${m.righe.length} servizi, ${euro(m.totale)}) e il mese non accetta più modifiche finché non lo riapri.${daVerificare ? `\n\nAttenzione: ${daVerificare} servizi non sono verificati.` : ""}`)) chiudi.mutate(); }}>
+            onClick={() => { if (confirm(`Chiudere ${nomeMese(mese)}? I costi si congelano (${m.righe.length} servizi, ${euro(m.totale)}) e il mese non accetta più modifiche finché ${isAdmin ? "non lo riapri" : "l'amministratore non lo riapre"}.${daVerificare ? `\n\nAttenzione: ${daVerificare} servizi non sono verificati.` : ""}`)) chiudi.mutate(); }}>
             <Lock className="w-3.5 h-3.5" /> Chiudi il mese
           </button>
         ))}

@@ -4,6 +4,9 @@
  * calcola sempre l'API, secondo il CCNL e le tariffe in vigore: qui niente
  * regole di calcolo, solo come si scrive e come si legge.
  */
+import { ruoliNccDi, type RuoloNcc } from "@workspace/permessi";
+
+export type { RuoloNcc };
 
 /* ── Le risposte dell'API ─────────────────────────────────────────────────── */
 
@@ -581,4 +584,184 @@ export function csvServizi(m: MeseNcc): string {
     durata(c.minuti.notturno + c.minuti.festivoNotturno), durata(c.minuti.festivo + c.minuti.festivoNotturno),
     ...VOCI.map(v => c.euro[v.voce]), s.verificato ? "sì" : "no", c.avvisi.join(" · "),
   ])]);
+}
+
+/* ── Il calendario: prenotazioni, incarichi, documenti (NCC 5/6) ──────────── */
+
+/** I ruoli NCC di chi guarda: l'amministratore li ha tutti. Chi può davvero fare una cosa lo decide l'API. */
+export function ruoliNccUtente(u: { role?: string; ncc?: readonly string[] } | null | undefined): RuoloNcc[] {
+  return ruoliNccDi({ admin: u?.role === "admin", ncc: u?.ncc ?? [] });
+}
+
+export type StatoPrenotazione = "da_assegnare" | "assegnata" | "annullata";
+export const NOMI_STATI: Record<StatoPrenotazione, string> = { da_assegnare: "Da assegnare", assegnata: "Assegnata", annullata: "Annullata" };
+
+export interface IncaricoNcc {
+  id: string;
+  conducenteId: string;
+  conducente: string;
+  vettura: string;
+  nota: string | null;
+  assegnatoIl: string;
+  /** gli altri servizi dello stesso conducente nello stesso tempo, già scritti dall'API */
+  sovrapposizioni: string[];
+}
+
+export interface DocumentoNcc { id: string; nome: string; byte: number; incaricoId: string | null; caricatoIl: string }
+
+export interface PrenotazioneNcc {
+  id: string;
+  dal: string;
+  oraInizio: number;
+  al: string;
+  oraFine: number;
+  cliente: string | null;
+  destinazione: string;
+  descrizione: string | null;
+  note: string | null;
+  /** null: da definire, o chi guarda non vede i prezzi */
+  prezzo: number | null;
+  conducentiConsigliati: { id: string; nome: string }[];
+  annullataIl: string | null;
+  stato: StatoPrenotazione;
+  creatoIl: string;
+  aggiornatoIl: string;
+  incarichi: IncaricoNcc[];
+  documenti: DocumentoNcc[];
+}
+
+export interface CalendarioNcc { prenotazioni: PrenotazioneNcc[]; vedePrezzi: boolean }
+export interface NomeConducente { id: string; nome: string; attivo: boolean }
+export interface VetturaNcc { numero: string; targa: string | null; modello: string | null; stato: string }
+
+/** «2026-11» spostato di `delta` mesi. */
+export function meseVicino(mese: string, delta: number): string {
+  const [a, m] = mese.split("-").map(Number);
+  const d = new Date(Date.UTC(a, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${due(d.getUTCMonth() + 1)}`;
+}
+
+const isoUTC = (d: Date) => d.toISOString().slice(0, 10);
+
+/** Le settimane del mese come le mostra il calendario: da lunedì a domenica, con i giorni dei mesi accanto. */
+export function settimaneDelMese(mese: string): string[][] {
+  const [a, m] = mese.split("-").map(Number);
+  const prima = (new Date(Date.UTC(a, m - 1, 1)).getUTCDay() + 6) % 7;
+  const giorniNelMese = new Date(Date.UTC(a, m, 0)).getUTCDate();
+  const celle = Math.ceil((prima + giorniNelMese) / 7) * 7;
+  const out: string[][] = [];
+  for (let i = 0; i < celle; i++) {
+    if (i % 7 === 0) out.push([]);
+    out[out.length - 1].push(isoUTC(new Date(Date.UTC(a, m - 1, 1 - prima + i))));
+  }
+  return out;
+}
+
+/** Il giorno di oggi, «AAAA-MM-GG», nel fuso del browser. */
+export const oggiISO = (d: Date): string => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
+
+/** Le prenotazioni che toccano un giorno: prima le attive, per ora di inizio. */
+export function prenotazioniDelGiorno(elenco: readonly PrenotazioneNcc[], g: string): PrenotazioneNcc[] {
+  return elenco.filter(p => p.dal <= g && p.al >= g)
+    .sort((x, y) => Number(x.stato === "annullata") - Number(y.stato === "annullata")
+      || (x.dal === g ? x.oraInizio : 0) - (y.dal === g ? y.oraInizio : 0) || x.destinazione.localeCompare(y.destinazione, "it"));
+}
+
+/** «08:00–18:00», o «10/03 22:00 → 11/03 02:00» per un servizio che finisce un altro giorno. */
+export function orarioPrenotazione(p: Pick<PrenotazioneNcc, "dal" | "oraInizio" | "al" | "oraFine">): string {
+  if (p.dal === p.al) return `${hhmm(p.oraInizio)}–${hhmm(p.oraFine)}`;
+  const gm = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+  return `${gm(p.dal)} ${hhmm(p.oraInizio)} → ${gm(p.al)} ${hhmm(p.oraFine)}`;
+}
+
+/** L'orario dentro un giorno del calendario: «08:00», «→ 18:00» l'ultimo giorno, «tutto il giorno» in mezzo. */
+export function orarioNelGiorno(p: Pick<PrenotazioneNcc, "dal" | "oraInizio" | "al" | "oraFine">, g: string): string {
+  if (p.dal === p.al) return `${hhmm(p.oraInizio)}–${hhmm(p.oraFine)}`;
+  if (g === p.dal) return `${hhmm(p.oraInizio)} →`;
+  if (g === p.al) return `→ ${hhmm(p.oraFine)}`;
+  return "tutto il giorno";
+}
+
+/** «1,2 MB», «350 kB». */
+export function byteLeggibili(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n < 1024) return `${n} byte`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} kB`;
+  return `${String(Math.round((n / (1024 * 1024)) * 10) / 10).replace(".", ",")} MB`;
+}
+
+/** I giorni massimi di una prenotazione, la partenza e il rientro compresi (come l'API). */
+export const GIORNI_MASSIMI_PRENOTAZIONE = 31;
+export const CONSIGLIATI_MASSIMI = 10;
+export const BYTE_MASSIMI_DOCUMENTO = 10 * 1024 * 1024;
+
+/** La prenotazione come si scrive nel modulo: tutto testo. */
+export interface BozzaPrenotazione {
+  dal: string;
+  oraInizio: string;
+  /** vuoto = lo stesso giorno */
+  al: string;
+  oraFine: string;
+  cliente: string;
+  destinazione: string;
+  descrizione: string;
+  note: string;
+  /** vuoto = da definire */
+  prezzo: string;
+  consigliati: string[];
+}
+
+export function bozzaPrenotazioneNuova(g: string): BozzaPrenotazione {
+  return { dal: g, oraInizio: "", al: "", oraFine: "", cliente: "", destinazione: "", descrizione: "", note: "", prezzo: "", consigliati: [] };
+}
+
+export function bozzaDiPrenotazione(p: PrenotazioneNcc): BozzaPrenotazione {
+  return {
+    dal: p.dal, oraInizio: hhmm(p.oraInizio), al: p.al === p.dal ? "" : p.al, oraFine: hhmm(p.oraFine),
+    cliente: p.cliente ?? "", destinazione: p.destinazione, descrizione: p.descrizione ?? "", note: p.note ?? "",
+    prezzo: p.prezzo === null ? "" : String(p.prezzo).replace(".", ","), consigliati: p.conducentiConsigliati.map(c => c.id),
+  };
+}
+
+export interface DatiPrenotazione {
+  dal: string; oraInizio: number; al: string; oraFine: number;
+  cliente: string | null; destinazione: string; descrizione: string | null; note: string | null;
+  prezzo: number | null; conducentiConsigliati: string[];
+}
+
+const DATA = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Il modulo controllato come lo controlla l'API, con il messaggio da mostrare. */
+export function datiDaBozzaPrenotazione(b: BozzaPrenotazione): { ok: true; dati: DatiPrenotazione } | { ok: false; errore: string } {
+  if (!DATA.test(b.dal)) return { ok: false, errore: "Manca il giorno di inizio" };
+  const al = b.al.trim() || b.dal;
+  if (!DATA.test(al)) return { ok: false, errore: "Il giorno di fine non è una data" };
+  const oraInizio = leggiOra(b.oraInizio), oraFine = leggiOra(b.oraFine);
+  if (oraInizio === null) return { ok: false, errore: "Manca l'ora di inizio (ore:minuti)" };
+  if (oraFine === null) return { ok: false, errore: "Manca l'ora di fine (ore:minuti)" };
+  if (al < b.dal || (al === b.dal && oraFine <= oraInizio)) {
+    return { ok: false, errore: "La fine viene prima dell'inizio: un servizio che passa la mezzanotte finisce il giorno dopo" };
+  }
+  if (giorniTra(b.dal, al) > GIORNI_MASSIMI_PRENOTAZIONE) return { ok: false, errore: `Al più ${GIORNI_MASSIMI_PRENOTAZIONE} giorni` };
+  const destinazione = b.destinazione.replace(/\s+/g, " ").trim();
+  if (!destinazione) return { ok: false, errore: "Manca la destinazione" };
+  let prezzo: number | null = null;
+  if (b.prezzo.trim()) {
+    prezzo = leggiEuro(b.prezzo);
+    if (prezzo === null) return { ok: false, errore: "Il prezzo non si legge: un importo in euro, come 480,00" };
+  }
+  if (b.consigliati.length > CONSIGLIATI_MASSIMI) return { ok: false, errore: `Al più ${CONSIGLIATI_MASSIMI} conducenti consigliati` };
+  const opz = (t: string) => t.trim() || null;
+  return {
+    ok: true,
+    dati: {
+      dal: b.dal, oraInizio, al, oraFine, cliente: opz(b.cliente.replace(/\s+/g, " ")), destinazione,
+      descrizione: opz(b.descrizione), note: opz(b.note), prezzo, conducentiConsigliati: [...new Set(b.consigliati)],
+    },
+  };
+}
+
+/** Una vettura dell'Officina come si sceglie: «512 · modello · targa». */
+export function vetturaLeggibile(v: VetturaNcc): string {
+  return [v.numero, v.modello, v.targa].filter(Boolean).join(" · ");
 }

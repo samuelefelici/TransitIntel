@@ -5,10 +5,12 @@
  * @workspace/permessi. Qui la logica della pagina, in funzioni pure.
  *
  * Chi può davvero fare una cosa lo decide l'API con la matrice in vigore:
- * questa pagina la mostra e chiede di cambiarla.
+ * questa pagina la mostra e chiede di cambiarla. Le aree che si danno utente
+ * per utente (il Noleggio con conducente, NCC 5/6) non sono nella matrice:
+ * qui «AREE» sono solo quelle dei ruoli.
  */
 import {
-  AREE, MATRICE, NOMI_AREE, RUOLI, matriceConModifiche, puo,
+  AREE_DEI_RUOLI as AREE, MATRICE, NOMI_AREE, RUOLI, matriceConModifiche, puo,
   type Area, type Diritti, type Livello, type Matrice, type RuoloAziendale,
 } from "@workspace/permessi";
 

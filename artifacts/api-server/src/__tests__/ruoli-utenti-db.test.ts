@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { pool } from "@workspace/db";
 import { LETTORI } from "../../../../lib/db/scripts/ruoli-regole.mjs";
-import { RUOLI, INTERRUTTORI_DI_PRIMA, dirittiDi, interruttoriCompatibili } from "@workspace/permessi";
+import { RUOLI, RUOLI_NCC, INTERRUTTORI_DI_PRIMA, dirittiDi, interruttoriCompatibili } from "@workspace/permessi";
 import { permessiDopo, profiloDaRiga } from "../lib/permessi";
 
 const leggi = (relativo: string) => readFileSync(fileURLToPath(new URL(relativo, import.meta.url)), "utf8");
@@ -71,6 +71,8 @@ describe("le colonne dei ruoli su public.users", () => {
     expect(colonne.accesso_di_prima).toBe("jsonb | not null | '{}'::jsonb |  | ");
     expect(colonne.dati_sanitari).toBe("boolean | not null | false |  | ");
     expect(colonne.analisi).toBe("boolean | not null | false |  | ");
+    /* 0071: i ruoli del Noleggio con conducente, dati utente per utente */
+    expect(colonne.ncc).toBe("text[] | not null | '{}'::text[] |  | ");
   });
 
   it("il default di permissions è tutto spento: una riga senza permessi non ne ha", () => {
@@ -83,11 +85,13 @@ describe("le colonne dei ruoli su public.users", () => {
     const vincolo: string = CATALOGO.vincoli["public.users.users_ruoli_validi"];
     expect([...vincolo.matchAll(/'(\w+)'::text/g)].map(m => m[1]).sort()).toEqual([...RUOLI].sort());
     expect(CATALOGO.vincoli["public.users.users_accesso_di_prima_oggetto"]).toBe("CHECK ((accesso_di_prima @> '{}'::jsonb))");
+    const ncc: string = CATALOGO.vincoli["public.users.users_ncc_validi"];
+    expect([...ncc.matchAll(/'(\w+)'::text/g)].map(m => m[1]).sort()).toEqual([...RUOLI_NCC].sort());
   });
 
   it("FleetCare non legge i campi nuovi: continua con permissions", () => {
     const colonneLette: string[] = [...(LETTORI as any).fleetcare_legge_cerbero["public.users"]];
-    for (const c of ["ruoli", "accesso_di_prima", "dati_sanitari", "analisi"]) expect(colonneLette).not.toContain(c);
+    for (const c of ["ruoli", "accesso_di_prima", "dati_sanitari", "analisi", "ncc"]) expect(colonneLette).not.toContain(c);
     expect(colonneLette).toContain("permissions");
   });
 
@@ -179,10 +183,21 @@ describe("permessiDopo: come Gestione utenti cambia i permessi", () => {
     expect(permessiDopo(prima, { analisi: true })).toMatchObject({ depositi: ["jesi"], depositi_visibili: ["jesi", "ancona"] });
   });
 
+  it("i ruoli NCC si sostituiscono con quelli chiesti, puliti, e aprono l'area ncc (0071)", () => {
+    expect(permessiDopo(prima, {}).ncc).toEqual([]);
+    const d = permessiDopo(prima, { ncc: ["accounting", "sales", "boh" as never, "sales"] });
+    expect(d.ncc).toEqual(["sales", "accounting"]);
+    expect(dirittiDi(profiloDaRiga(d)).ncc).toBe("S");
+    expect(permessiDopo({ ...prima, ncc: ["operations"] }, { analisi: true }).ncc).toEqual(["operations"]);
+    expect(permessiDopo({ ...prima, ncc: ["operations"] }, { ncc: [] }).ncc).toEqual([]);
+    /* non c'è un interruttore di FleetCare per l'NCC: la vista non cambia */
+    expect(d.permissions).toEqual(permessiDopo(prima, {}).permissions);
+  });
+
   it("profiloDaRiga non crede a quello che non è scritto bene", () => {
     const p = profiloDaRiga({ role: "Admin", ruoli: ["officina", "direttore", 7], accesso_di_prima: { roster: "true", fares: true, analytics: true }, dati_sanitari: "true", analisi: 1 });
-    expect(p).toEqual({ admin: false, ruoli: ["officina"], accessoDiPrima: { fares: true }, datiSanitari: false, analisi: false, depositi: [], depositiVisibili: [] });
-    expect(profiloDaRiga({})).toEqual({ admin: false, ruoli: [], accessoDiPrima: {}, datiSanitari: false, analisi: false, depositi: [], depositiVisibili: [] });
+    expect(p).toEqual({ admin: false, ruoli: ["officina"], accessoDiPrima: { fares: true }, datiSanitari: false, analisi: false, depositi: [], depositiVisibili: [], ncc: [] });
+    expect(profiloDaRiga({})).toEqual({ admin: false, ruoli: [], accessoDiPrima: {}, datiSanitari: false, analisi: false, depositi: [], depositiVisibili: [], ncc: [] });
     // i due elenchi di depositi: codici puliti, senza doppi
     expect(profiloDaRiga({ depositi: ["jesi", " jesi ", 3], depositi_visibili: ["ancona", "", "ancona", "jesi"] }))
       .toMatchObject({ depositi: ["jesi"], depositiVisibili: ["ancona", "jesi"] });
@@ -205,6 +220,14 @@ describe.runIf(process.env.TEST_DATABASE_URL)("sul database", () => {
   afterAll(async () => {
     await pool.query("DELETE FROM users WHERE email LIKE $1", [`${PREFISSO}%`]);
     await pool.end();
+  });
+
+  it("un ruolo NCC che non è del codice non si scrive (0071)", async () => {
+    await expect(crea("ncc-1", { ncc: "{admin}" })).rejects.toMatchObject({ code: "23514" });
+    await expect(crea("ncc-2", { ncc: null })).rejects.toMatchObject({ code: "23502" });
+    const id = await crea("ncc-ok", { ncc: "{sales,operations,accounting}" });
+    expect((await pool.query("SELECT ncc FROM users WHERE id = $1", [id])).rows[0].ncc).toEqual(["sales", "operations", "accounting"]);
+    expect((await pool.query("SELECT ncc FROM users WHERE id = $1", [await crea("ncc-vuota", {})])).rows[0].ncc).toEqual([]);
   });
 
   it("un ruolo che non è del codice non si scrive; l'accesso di prima è un oggetto", async () => {
