@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { AREE, MATRICE, RUOLI, dirittiDi, rigaDelRuolo, type Diritti } from "@workspace/permessi";
+import { AREE, AREE_DEI_RUOLI, MATRICE, RUOLI, dirittiDi, rigaDelRuolo, type Diritti } from "@workspace/permessi";
 import {
   avvisiDelCambio, corpoDelSalvataggio, differenzaInParole, differenze, esitoInParole, livelloDi, matriceDaRuoli,
   riassuntoDeiDiritti, ruoliValidi, sceltaDi, uguali, type StatoRuolo,
 } from "./ruoli-admin";
 
-const CAPO = rigaDelRuolo(MATRICE, "capo_deposito");
-const OFFICINA = rigaDelRuolo(MATRICE, "officina");
+/* le righe come le mostra la pagina: senza il Noleggio con conducente, che non è nella matrice */
+const senzaNcc = ({ ncc: _ncc, ...d }: Diritti): Diritti => d as Diritti;
+const CAPO = senzaNcc(rigaDelRuolo(MATRICE, "capo_deposito"));
+const OFFICINA = senzaNcc(rigaDelRuolo(MATRICE, "officina"));
 const stato = (codice: StatoRuolo["codice"], diritti: Diritti, utenti = 0): StatoRuolo =>
   ({ codice, utenti, diritti, diPartenza: rigaDelRuolo(MATRICE, codice), aggiornataIl: null, aggiornataDa: null });
 
@@ -23,7 +25,8 @@ describe("quello che arriva dal server", () => {
     const r = ruoliValidi({ ruoli: [null, { codice: "direttore", diritti: CAPO }, { codice: "officina", utenti: -4, diritti: { flotta: "X", roster: "S", magazzino: "S" }, diPartenza: null }] });
     expect(r).toHaveLength(1);
     expect(r[0]).toMatchObject({ codice: "officina", utenti: 0, diritti: { flotta: null, roster: "S" } });
-    expect(Object.keys(r[0].diritti).sort()).toEqual([...AREE].sort());
+    /* il Noleggio con conducente non è nella matrice: si dà utente per utente */
+    expect(Object.keys(r[0].diritti).sort()).toEqual([...AREE_DEI_RUOLI].sort());
     expect(Object.values(r[0].diPartenza).every(v => v === null)).toBe(true);
   });
 
@@ -33,7 +36,7 @@ describe("quello che arriva dal server", () => {
     expect(dirittiDi(capo, m)).toMatchObject({ flotta: null, tariffe: "L", roster: "S" });
     expect(dirittiDi({ ...capo, ruoli: ["officina"] }, m)).toEqual(dirittiDi({ ...capo, ruoli: ["officina"] }));
     // se il server non ha dato un ruolo, per quello vale la matrice di partenza
-    expect(rigaDelRuolo(matriceDaRuoli([]), "capo_deposito")).toEqual(CAPO);
+    expect(rigaDelRuolo(matriceDaRuoli([]), "capo_deposito")).toEqual(rigaDelRuolo(MATRICE, "capo_deposito"));
   });
 });
 
@@ -59,7 +62,7 @@ describe("le scelte e le differenze", () => {
 
   it("il corpo del salvataggio ha tutte le aree, con null dove non c'è niente", () => {
     const c = corpoDelSalvataggio({ ...OFFICINA, roster: "L" });
-    expect(Object.keys(c.diritti).sort()).toEqual([...AREE].sort());
+    expect(Object.keys(c.diritti).sort()).toEqual([...AREE_DEI_RUOLI].sort());
     expect(c.diritti).toMatchObject({ flotta: "S", esercizio: "L", roster: "L", personale: null });
   });
 });

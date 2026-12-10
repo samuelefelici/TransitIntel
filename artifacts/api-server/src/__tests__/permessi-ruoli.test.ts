@@ -5,6 +5,7 @@ import {
   depositiPuliti, limiteDepositi, livelloDelMetodo, piuAlto, puo, puoSuUna, ruoliSconosciuti, ruoliValidi, scriveSulDeposito, vedeDatiSanitari,
   MAX_DEPOSITI_PER_UTENTE,
   matriceConModifiche, modificheDelRuolo, rigaChiesta, rigaDelRuolo,
+  AREE_DEI_RUOLI, AREE_PER_UTENTE, NOMI_RUOLI_NCC, RUOLI_NCC, ruoliNccDi, ruoliNccSconosciuti, ruoliNccValidi,
   limitiSuiDepositi, limiteVisibilita, vedeIlDeposito,
   type Area, type Livello, type ProfiloPermessi, type RuoloAziendale,
 } from "@workspace/permessi";
@@ -20,7 +21,7 @@ const ATTESA: Record<RuoloAziendale, Partial<Record<Area, Livello>>> = {
   capo_deposito:      { rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L", roster: "S", esercizio: "L", consuntivo: "L", flotta: "L" },
   centrale_operativa: { rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L", roster: "L", esercizio: "S", consuntivo: "S", flotta: "L" },
   officina:           { esercizio: "L", flotta: "S" },
-  amministrazione:    { rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L", personale: "S", roster: "L", esercizio: "L", consuntivo: "S", flotta: "L", tariffe: "S", ncc: "S" },
+  amministrazione:    { rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L", personale: "S", roster: "L", esercizio: "L", consuntivo: "S", flotta: "L", tariffe: "S" },
 };
 
 describe("la matrice dei ruoli", () => {
@@ -52,7 +53,8 @@ describe("la matrice dei ruoli", () => {
     expect(scrivono("esercizio")).toEqual(["centrale_operativa"]);
     expect(scrivono("tariffe")).toEqual(["amministrazione"]);
     expect(scrivono("flotta")).toEqual(["officina"]);
-    expect(scrivono("ncc")).toEqual(["amministrazione"]);
+    /* il Noleggio con conducente non è nella matrice: si dà utente per utente */
+    expect(scrivono("ncc")).toEqual([]);
     expect(scrivono("consuntivo")).toEqual(["centrale_operativa", "amministrazione"]);
   });
 });
@@ -78,7 +80,7 @@ describe("dirittiDi", () => {
     const d = dirittiDi(con({ ruoli: ["pianificatore", "ufficio_turni"] }));
     expect(d).toMatchObject({ rete: "S", turni: "S", pubblicazione_orari: "S", pubblicazione_turni: "S", roster: "L", tariffe: "L", personale: null, flotta: null });
     const tutti = dirittiDi(con({ ruoli: [...RUOLI] }));
-    for (const a of AREE) expect(tutti[a]).toBe(a === "analisi" ? null : "S");
+    for (const a of AREE) expect(tutti[a]).toBe(a === "analisi" || a === "ncc" ? null : "S");
   });
 
   it("l'ordine dei ruoli non conta", () => {
@@ -334,6 +336,62 @@ describe("la matrice in vigore: quella di partenza con le modifiche dell'amminis
     expect(rigaChiesta({ ...buona, roster: undefined })).toHaveProperty("errore");
     expect(rigaChiesta({ ...buona, roster: true })).toHaveProperty("errore");
     expect(rigaChiesta({ ...buona, roster: "N" })).toHaveProperty("errore");
+  });
+});
+
+/* NCC 5/6: il Noleggio con conducente non è nella matrice dei ruoli aziendali, si attiva utente per utente. */
+describe("il Noleggio con conducente: ruoli NCC dati utente per utente", () => {
+  it("l'area NCC non è fra quelle dei ruoli aziendali", () => {
+    expect(AREE_PER_UTENTE).toEqual(["ncc"]);
+    expect(AREE_DEI_RUOLI).not.toContain("ncc");
+    expect([...AREE_DEI_RUOLI, ...AREE_PER_UTENTE].sort()).toEqual([...AREE].sort());
+    for (const r of RUOLI) expect(MATRICE[r].ncc).toBeUndefined();
+  });
+
+  it("i ruoli NCC hanno nomi in inglese", () => {
+    expect(RUOLI_NCC).toEqual(["sales", "operations", "accounting"]);
+    expect(NOMI_RUOLI_NCC).toEqual({ sales: "Sales", operations: "Operations", accounting: "Accounting" });
+  });
+
+  it("un qualunque ruolo NCC apre l'area; dentro decidono le rotte", () => {
+    for (const r of RUOLI_NCC) expect(dirittiDi(con({ ncc: [r] })).ncc).toBe("S");
+    expect(dirittiDi(con({ ncc: [] })).ncc).toBeNull();
+    expect(dirittiDi(con({ ruoli: [...RUOLI] })).ncc).toBeNull();
+    expect(dirittiDi(con({ admin: true })).ncc).toBe("S");
+    /* il resto non cambia */
+    expect(dirittiDi(con({ ncc: ["sales"] }))).toEqual({ ...NESSUN_DIRITTO, ncc: "S" });
+  });
+
+  it("un ruolo NCC scritto male non apre niente", () => {
+    expect(dirittiDi(con({ ncc: ["vendite", "ADMIN", ""] as never }))).toEqual(NESSUN_DIRITTO);
+    expect(ruoliNccValidi(["accounting", "boh", "sales", "sales", 3, null])).toEqual(["sales", "accounting"]);
+    expect(ruoliNccValidi("sales")).toEqual([]);
+    expect(ruoliNccValidi(null)).toEqual([]);
+    expect(ruoliNccSconosciuti(["accounting", "boh", 3])).toEqual(["boh", "3"]);
+    expect(ruoliNccSconosciuti(["sales"])).toEqual([]);
+  });
+
+  it("l'amministratore di sistema ha tutti i ruoli NCC", () => {
+    expect(ruoliNccDi({ admin: true, ncc: [] })).toEqual(["sales", "operations", "accounting"]);
+    expect(ruoliNccDi({ admin: false, ncc: ["operations", "x"] })).toEqual(["operations"]);
+    expect(ruoliNccDi({ admin: false })).toEqual([]);
+  });
+
+  it("una modifica alla matrice sull'area NCC non vale", () => {
+    const m = matriceConModifiche(MATRICE, [{ ruolo: "amministrazione", area: "ncc", livello: "S" }]);
+    expect(m.amministrazione.ncc).toBeUndefined();
+    expect(dirittiDi(con({ ruoli: ["amministrazione"] }), m).ncc).toBeNull();
+    expect(modificheDelRuolo(MATRICE, "amministrazione", { ...rigaDelRuolo(MATRICE, "amministrazione"), ncc: "S" })).toEqual([]);
+  });
+
+  it("l'amministratore non può dare l'area NCC a un ruolo aziendale", () => {
+    const buona = rigaDelRuolo(MATRICE, "amministrazione");
+    expect(rigaChiesta({ ...buona, ncc: "S" })).toEqual({ errore: "«Noleggio con conducente» non si dà con i ruoli aziendali: si attiva utente per utente, in Utenti e accessi" });
+    expect(rigaChiesta({ ...buona, ncc: "L" })).toHaveProperty("errore");
+    /* da una pagina aperta prima del rilascio può arrivare vuota, o mancare */
+    expect(rigaChiesta({ ...buona, ncc: null })).toEqual({ diritti: { ...buona, ncc: null } });
+    const { ncc: _tolta, ...senzaNcc } = buona;
+    expect(rigaChiesta(senzaNcc)).toEqual({ diritti: { ...senzaNcc, ncc: null } });
   });
 });
 

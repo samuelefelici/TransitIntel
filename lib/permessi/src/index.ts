@@ -68,8 +68,19 @@ export const DESCRIZIONI_AREE: Readonly<Record<Area, string>> = {
   flotta: "FleetCare: mezzi, fermi, officina (il ruolo dentro FleetCare si sceglie a parte)",
   tariffe: "Tariffe, polimetriche, simulatore",
   analisi: "Territorio, traffico, domanda, dati GTFS",
-  ncc: "Servizi di noleggio con conducente, costo secondo il CCNL, riepiloghi per conducente",
+  ncc: "Noleggio con conducente: calendario, incarichi, consuntivo e costo secondo il CCNL. Non si dà con i ruoli aziendali: si attiva utente per utente",
 };
+
+/**
+ * Le aree che non stanno nella matrice dei ruoli aziendali: si danno utente per
+ * utente da Utenti e accessi. Il Noleggio con conducente ha ruoli suoi (Sales,
+ * Operations, Accounting, qui sotto): chi ne ha almeno uno scrive nell'area, e
+ * che cosa può fare dentro lo decide il ruolo, rotta per rotta.
+ */
+export const AREE_PER_UTENTE = ["ncc"] as const satisfies readonly Area[];
+const SONO_PER_UTENTE = new Set<string>(AREE_PER_UTENTE);
+/** Le aree della matrice dei ruoli aziendali (Amministrazione › Ruoli). */
+export const AREE_DEI_RUOLI: readonly Area[] = AREE.filter(a => !SONO_PER_UTENTE.has(a));
 
 /** L = lettura, S = scrittura (che comprende la lettura). */
 export type Livello = "L" | "S";
@@ -107,6 +118,43 @@ export const DESCRIZIONI_RUOLI: Readonly<Record<RuoloAziendale, string>> = {
   officina: "Lavora in FleetCare; in Cerbero legge lo stato del parco",
   amministrazione: "Tiene l'anagrafica del personale e le tariffe; legge il resto",
 };
+
+/* ── I ruoli del Noleggio con conducente ──────────────────────────────────── */
+
+export const RUOLI_NCC = ["sales", "operations", "accounting"] as const;
+export type RuoloNcc = typeof RUOLI_NCC[number];
+
+export const NOMI_RUOLI_NCC: Readonly<Record<RuoloNcc, string>> = {
+  sales: "Sales",
+  operations: "Operations",
+  accounting: "Accounting",
+};
+
+export const DESCRIZIONI_RUOLI_NCC: Readonly<Record<RuoloNcc, string>> = {
+  sales: "Mette in calendario i servizi venduti: giorni, orari, conducenti consigliati, note e prezzo di vendita",
+  operations: "Assegna ogni servizio ai conducenti, con la vettura, e allega i documenti",
+  accounting: "Consuntivo: i dati effettivi, il costo secondo il CCNL, la verifica e la chiusura dei mesi",
+};
+
+const SONO_RUOLI_NCC = new Set<string>(RUOLI_NCC);
+
+/** I ruoli NCC validi di un elenco qualunque: senza doppioni, nell'ordine di RUOLI_NCC. */
+export function ruoliNccValidi(input: unknown): RuoloNcc[] {
+  if (!Array.isArray(input)) return [];
+  const chiesti = new Set(input.filter((r): r is string => typeof r === "string" && SONO_RUOLI_NCC.has(r)));
+  return RUOLI_NCC.filter(r => chiesti.has(r));
+}
+
+/** I nomi che in un elenco non sono ruoli NCC. */
+export function ruoliNccSconosciuti(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  return [...new Set(input.map(r => (typeof r === "string" ? r : JSON.stringify(r))).filter(r => !SONO_RUOLI_NCC.has(r)))];
+}
+
+/** I ruoli NCC di un utente: l'amministratore di sistema li ha tutti. */
+export function ruoliNccDi(p: { admin: boolean; ncc?: readonly string[] | null }): RuoloNcc[] {
+  return p.admin ? [...RUOLI_NCC] : ruoliNccValidi(p.ncc ?? []);
+}
 
 /** Una matrice dei ruoli: per ogni ruolo, il livello su ogni area (un'area assente = niente). */
 export type Matrice = Readonly<Record<RuoloAziendale, Readonly<Partial<Record<Area, Livello>>>>>;
@@ -153,7 +201,7 @@ export const MATRICE: Matrice = {
   },
   amministrazione: {
     rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L",
-    personale: "S", roster: "L", esercizio: "L", consuntivo: "S", flotta: "L", tariffe: "S", ncc: "S",
+    personale: "S", roster: "L", esercizio: "L", consuntivo: "S", flotta: "L", tariffe: "S",
   },
 };
 
@@ -183,7 +231,7 @@ export function matriceConModifiche(base: Matrice, modifiche: readonly unknown[]
   for (const m of modifiche) {
     if (!m || typeof m !== "object") continue;
     const { ruolo, area, livello } = m as Record<string, unknown>;
-    if (!(RUOLI as readonly unknown[]).includes(ruolo) || !(AREE as readonly unknown[]).includes(area)) continue;
+    if (!(RUOLI as readonly unknown[]).includes(ruolo) || !(AREE_DEI_RUOLI as readonly unknown[]).includes(area)) continue;
     if (livello === "N") delete out[ruolo as RuoloAziendale][area as Area];
     else if (livello === "L" || livello === "S") out[ruolo as RuoloAziendale][area as Area] = livello;
   }
@@ -193,13 +241,15 @@ export function matriceConModifiche(base: Matrice, modifiche: readonly unknown[]
 /** Le celle di un ruolo che nella matrice voluta sono diverse da quelle di partenza. */
 export function modificheDelRuolo(base: Matrice, ruolo: RuoloAziendale, voluta: Diritti): ModificaMatrice[] {
   const partenza = rigaDelRuolo(base, ruolo);
-  return AREE.filter(a => (voluta[a] ?? null) !== partenza[a]).map(a => ({ ruolo, area: a, livello: voluta[a] ?? "N" }));
+  return AREE_DEI_RUOLI.filter(a => (voluta[a] ?? null) !== partenza[a]).map(a => ({ ruolo, area: a, livello: voluta[a] ?? "N" }));
 }
 
 /**
  * I diritti di un ruolo come li chiede l'amministratore: un oggetto con TUTTE
- * le aree, ognuna "S", "L" o null (niente). Un'area in più, una che manca o un
- * valore diverso sono un errore: su chi può cosa non si indovina.
+ * le aree dei ruoli, ognuna "S", "L" o null (niente). Un'area in più, una che
+ * manca o un valore diverso sono un errore: su chi può cosa non si indovina.
+ * Un'area che si dà utente per utente (AREE_PER_UTENTE) può arrivare solo
+ * vuota, da una pagina aperta prima del rilascio: resta vuota.
  */
 export function rigaChiesta(input: unknown): { diritti: Diritti } | { errore: string } {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { errore: "I diritti del ruolo vanno dati area per area" };
@@ -207,7 +257,11 @@ export function rigaChiesta(input: unknown): { diritti: Diritti } | { errore: st
   const estranee = Object.keys(dato).filter(k => !(AREE as readonly string[]).includes(k));
   if (estranee.length) return { errore: `Area sconosciuta: ${estranee.slice(0, 5).map(k => k.slice(0, 40)).join(", ")}` };
   const out = {} as Record<Area, Livello | null>;
-  for (const a of AREE) {
+  for (const a of AREE_PER_UTENTE) {
+    if (dato[a] !== undefined && dato[a] !== null) return { errore: `«${NOMI_AREE[a]}» non si dà con i ruoli aziendali: si attiva utente per utente, in Utenti e accessi` };
+    out[a] = null;
+  }
+  for (const a of AREE_DEI_RUOLI) {
     if (!(a in dato)) return { errore: `Manca l'area «${NOMI_AREE[a]}»` };
     const v = dato[a];
     if (v !== "S" && v !== "L" && v !== null) return { errore: `«${NOMI_AREE[a]}»: il livello è lettura, scrittura o niente` };
@@ -258,12 +312,15 @@ export interface ProfiloPermessi {
   accessoDiPrima: AccessoDiPrima;
   analisi: boolean;
   datiSanitari: boolean;
+  /** i ruoli del Noleggio con conducente (Utenti e accessi) */
+  ncc?: readonly RuoloNcc[];
 }
 
 export const NESSUN_DIRITTO: Diritti = Object.freeze(Object.fromEntries(AREE.map(a => [a, null])) as Record<Area, Livello | null>);
 
 /**
- * I diritti per area: il più alto fra ruoli, accesso di prima e Analisi.
+ * I diritti per area: il più alto fra ruoli, accesso di prima e Analisi; il
+ * Noleggio con conducente solo dai ruoli NCC dell'utente.
  * `matrice`: quella in vigore (l'API la legge dal database); senza, quella di
  * partenza.
  */
@@ -276,13 +333,14 @@ export function dirittiDi(p: ProfiloPermessi, matrice: Matrice = MATRICE): Dirit
   for (const r of p.ruoli) {
     const riga = matrice[r];
     if (!riga) continue;
-    for (const a of AREE) out[a] = piuAlto(out[a], riga[a]);
+    for (const a of AREE_DEI_RUOLI) out[a] = piuAlto(out[a], riga[a]);
   }
   for (const i of INTERRUTTORI_DI_PRIMA) {
     if (p.accessoDiPrima[i] !== true) continue;
     for (const a of AREE_DELL_INTERRUTTORE[i]) out[a] = "S";
   }
   if (p.analisi) out.analisi = "S";
+  if (ruoliNccValidi(p.ncc ?? []).length) out.ncc = "S";
   return out;
 }
 

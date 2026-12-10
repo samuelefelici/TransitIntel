@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
-import { puo as haLivello, type Interruttore, type InterruttoreDiPrima, type RuoloAziendale } from "@workspace/permessi";
+import { puo as haLivello, type Interruttore, type InterruttoreDiPrima, type RuoloAziendale, type RuoloNcc } from "@workspace/permessi";
 import { dirittiDellUtente, type Area, type Diritti, type Livello } from "@/lib/diritti";
 import { AZIENDA_DA_COMPILARE, aziendaValida, type Azienda } from "@/lib/azienda";
 import { impostaReti, retiValide, type Rete } from "@/lib/reti";
@@ -36,6 +36,8 @@ export interface CurrentUser {
   depositi?: string[];
   /** i depositi di cui vede i conducenti; vuoto o assente = tutti (PR 2.14d) */
   depositiVisibili?: string[];
+  /** i ruoli del Noleggio con conducente, dati utente per utente (NCC 5/6) */
+  ncc?: RuoloNcc[];
   /** lettura o scrittura per area: è su questo che si decide che cosa mostrare */
   diritti?: Diritti;
   permissions: Record<Permission, boolean>;

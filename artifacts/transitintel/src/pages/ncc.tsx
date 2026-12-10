@@ -1,17 +1,26 @@
 /**
- * NCC: il noleggio con conducente. Al posto del foglio Excel mensile: i servizi
- * del mese (anche i viaggi di più giorni) con il costo di ogni conducente
- * calcolato dal CCNL, la verifica e la chiusura del mese, i contratti dei
- * conducenti e le loro residenze di servizio, le località delle destinazioni,
- * le tariffe per data e l'import del foglio storico.
+ * NCC: il noleggio con conducente. Al posto del foglio Excel mensile.
  *
- * Il calcolo lo fa l'API (api-server/src/lib/ncc/calcolo.ts); qui si mostra e si
- * scrive. Tariffe, residenze e contratti li decide l'amministratore.
+ * Dentro l'area decidono i ruoli NCC, dati utente per utente in Utenti e
+ * accessi (NCC 5/6):
+ *   Sales       il calendario: mette i servizi venduti, con il prezzo;
+ *   Operations  il calendario: assegna conducenti e vetture, allega documenti;
+ *   Accounting  il calendario (prezzi e documenti) e il consuntivo: i servizi
+ *               del mese con il costo di ogni conducente secondo il CCNL, la
+ *               verifica e la chiusura, i conducenti, le località, l'import.
+ * Tariffe, residenze e contratti li decide l'amministratore, che ha tutti i
+ * ruoli. Il calcolo lo fa l'API (api-server/src/lib/ncc/calcolo.ts); chi può
+ * fare che cosa lo decide l'API (routes/ncc.ts): qui si mostrano solo le
+ * schede del proprio ruolo.
  */
 import { useState } from "react";
 import { CarFront } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useSolaLettura } from "@/hooks/use-sola-lettura";
+import { useAuth } from "@/hooks/use-auth";
+import { NOMI_RUOLI_NCC } from "@workspace/permessi";
+import { ruoliNccUtente } from "@/lib/ncc";
+import { Calendario } from "@/components/ncc/Calendario";
 import { ServiziMese } from "@/components/ncc/ServiziMese";
 import { Conducenti } from "@/components/ncc/Conducenti";
 import { Residenze } from "@/components/ncc/Residenze";
@@ -19,11 +28,15 @@ import { Localita } from "@/components/ncc/Localita";
 import { Tariffe } from "@/components/ncc/Tariffe";
 import { ImportStorico } from "@/components/ncc/ImportStorico";
 
-type Scheda = "servizi" | "conducenti" | "residenze" | "localita" | "tariffe" | "import";
+type Scheda = "calendario" | "servizi" | "conducenti" | "residenze" | "localita" | "tariffe" | "import";
 
 export default function NccPage() {
   const { solaLettura } = useSolaLettura();
-  const [scheda, setScheda] = useState<Scheda>("servizi");
+  const { user, isAdmin } = useAuth();
+  const ruoli = ruoliNccUtente(user);
+  /* il consuntivo è di Accounting; tariffe e residenze le apre anche Accounting, ma le scrive l'amministratore */
+  const contabile = ruoli.includes("accounting");
+  const [scheda, setScheda] = useState<Scheda>("calendario");
   /* una destinazione non riconosciuta, scelta dai servizi o dall'import: la scheda Località la propone */
   const [daScegliere, setDaScegliere] = useState<string | null>(null);
   const riconosci = (testo: string) => { setDaScegliere(testo); setScheda("localita"); };
@@ -35,9 +48,11 @@ export default function NccPage() {
         <div>
           <h1 className="text-xl font-semibold">Noleggio con conducente</h1>
           <p className="text-sm text-muted-foreground max-w-3xl">
-            I servizi del mese, anche i viaggi di più giorni, e il costo di ogni conducente secondo il CCNL: lavoro, notturno e festivo,
-            supplementare per chi è a tempo parziale, inoperoso, trasferta, indennità di noleggio, pasti e spese. Ogni servizio si verifica;
-            un mese chiuso resta com'era.
+            Il calendario dei servizi venduti, con conducenti, vetture e documenti
+            {contabile && <>; il consuntivo del mese e il costo di ogni conducente secondo il CCNL: lavoro, notturno e festivo,
+              supplementare per chi è a tempo parziale, inoperoso, trasferta, indennità di noleggio, pasti e spese. Ogni servizio si verifica;
+              un mese chiuso resta com'era</>}.
+            {" "}{isAdmin ? "Come amministratore hai tutti i ruoli." : `Il tuo ruolo: ${ruoli.map(r => NOMI_RUOLI_NCC[r]).join(", ") || "nessuno"}.`}
             {solaLettura && " Hai il noleggio in sola lettura."}
           </p>
         </div>
@@ -45,19 +60,29 @@ export default function NccPage() {
 
       <Tabs value={scheda} onValueChange={v => setScheda(v as Scheda)}>
         <TabsList className="mb-4 flex h-auto flex-wrap justify-start gap-1 bg-muted p-1">
-          <TabsTrigger value="servizi">Servizi del mese</TabsTrigger>
-          <TabsTrigger value="conducenti">Conducenti</TabsTrigger>
-          <TabsTrigger value="residenze">Residenze di servizio</TabsTrigger>
-          <TabsTrigger value="localita">Località</TabsTrigger>
-          <TabsTrigger value="tariffe">Tariffe</TabsTrigger>
-          <TabsTrigger value="import">Import dal foglio</TabsTrigger>
+          <TabsTrigger value="calendario">Calendario</TabsTrigger>
+          {contabile && (
+            <>
+              <TabsTrigger value="servizi">Servizi del mese</TabsTrigger>
+              <TabsTrigger value="conducenti">Conducenti</TabsTrigger>
+              <TabsTrigger value="residenze">Residenze di servizio</TabsTrigger>
+              <TabsTrigger value="localita">Località</TabsTrigger>
+              <TabsTrigger value="tariffe">Tariffe</TabsTrigger>
+              <TabsTrigger value="import">Import dal foglio</TabsTrigger>
+            </>
+          )}
         </TabsList>
-        <TabsContent value="servizi"><ServiziMese onRiconosci={riconosci} /></TabsContent>
-        <TabsContent value="conducenti"><Conducenti /></TabsContent>
-        <TabsContent value="residenze"><Residenze /></TabsContent>
-        <TabsContent value="localita"><Localita daScegliere={daScegliere} /></TabsContent>
-        <TabsContent value="tariffe"><Tariffe /></TabsContent>
-        <TabsContent value="import"><ImportStorico onRiconosci={riconosci} /></TabsContent>
+        <TabsContent value="calendario"><Calendario /></TabsContent>
+        {contabile && (
+          <>
+            <TabsContent value="servizi"><ServiziMese onRiconosci={riconosci} /></TabsContent>
+            <TabsContent value="conducenti"><Conducenti /></TabsContent>
+            <TabsContent value="residenze"><Residenze /></TabsContent>
+            <TabsContent value="localita"><Localita daScegliere={daScegliere} /></TabsContent>
+            <TabsContent value="tariffe"><Tariffe /></TabsContent>
+            <TabsContent value="import"><ImportStorico onRiconosci={riconosci} /></TabsContent>
+          </>
+        )}
       </Tabs>
     </div>
   );

@@ -2,13 +2,20 @@
  * ═══════════════════════════════════════════════════════════════════════════
  * NCC — noleggio con conducente: le rotte
  * ───────────────────────────────────────────────────────────────────────────
- * Area «ncc» (lib/permessi-rotte.ts): lettura per i GET, scrittura per il
- * resto. In più, solo l'amministratore di sistema:
+ * Area «ncc» (lib/permessi-rotte.ts): ce l'ha chi ha almeno un ruolo NCC
+ * (Utenti e accessi; l'amministratore di sistema li ha tutti). Che cosa fa
+ * dentro lo dice il ruolo, rotta per rotta (conRuolo):
+ *   Sales       il calendario: le prenotazioni, coi prezzi di vendita;
+ *   Operations  gli incarichi (conducente e vettura) e i documenti;
+ *   Accounting  il consuntivo: servizi, viaggi, conducenti, località, mesi,
+ *               import; chiude un mese e allega documenti; vede i prezzi.
+ * Il calendario lo leggono tutti e tre; i prezzi solo Sales e Accounting.
+ * In più, solo l'amministratore di sistema:
  *   - le tariffe e le regole (costi unitari, inoperoso, indennità…);
  *   - le residenze di servizio (e quale è la sede);
  *   - il contratto dei conducenti (percentuale di part-time, residenza di
  *     servizio);
- *   - la chiusura e la riapertura di un mese.
+ *   - la riapertura di un mese chiuso.
  * Nomi, orari e costi dei conducenti sono dati del personale: nessuna rotta
  * risponde a un servizio che agisce per conto dell'utente (Argos).
  *
@@ -35,10 +42,24 @@
  *   POST   /api/ncc/viaggi                    {data, fino, conducenteId, destinazione, …}: un giorno per giorno
  *   PUT    /api/ncc/viaggi/:id                nuove date, conducente, destinazione, azienda
  *   DELETE /api/ncc/viaggi/:id                tutti i giorni del viaggio
- *   POST   /api/ncc/mesi/:mese/chiusura       (admin) congela i costi del mese
+ *   POST   /api/ncc/mesi/:mese/chiusura       congela i costi del mese
  *   DELETE /api/ncc/mesi/:mese/chiusura       (admin) lo riapre
  *   POST   /api/ncc/import/prova              file .xlsx (+ scelte) → cosa succederebbe, senza scrivere
  *   POST   /api/ncc/import/applica            file .xlsx (+ scelte) → scrive, ripetibile
+ *  Tutte quelle sopra: Accounting (o l'amministratore dove è scritto).
+ *
+ *   GET    /api/ncc/prenotazioni?dal=&al=     (tutti) il calendario, con incarichi e documenti
+ *   POST   /api/ncc/prenotazioni              (Sales)
+ *   PUT    /api/ncc/prenotazioni/:id          (Sales) anche {annullata}
+ *   DELETE /api/ncc/prenotazioni/:id          (Sales) solo senza incarichi né documenti
+ *   GET    /api/ncc/nomi-conducenti           (tutti) nome e se è attivo, per i menu
+ *   GET    /api/ncc/vetture                   (tutti) i mezzi dell'Officina, per suggerire la vettura
+ *   POST   /api/ncc/prenotazioni/:id/incarichi (Operations) {conducenteId, vettura, nota}
+ *   PUT    /api/ncc/incarichi/:id             (Operations)
+ *   DELETE /api/ncc/incarichi/:id             (Operations)
+ *   POST   /api/ncc/prenotazioni/:id/documenti (Operations, Accounting) un PDF (+ incaricoId)
+ *   GET    /api/ncc/documenti/:id             (tutti) il PDF
+ *   DELETE /api/ncc/documenti/:id             (Operations, Accounting)
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { Router, type IRouter, type Request, type RequestHandler, type Response } from "express";
@@ -47,6 +68,8 @@ import rateLimit from "express-rate-limit";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAdmin } from "../lib/auth";
+import { leggiParcoOfficina } from "../lib/officina";
+import { NOMI_RUOLI_NCC, ruoliNccDi, type RuoloNcc } from "../lib/permessi";
 import { legaContesto } from "../lib/contesto-http";
 import { ErroreXlsx } from "../lib/xlsx-leggi";
 import { erroreLeggibile } from "../middlewares/errori-interni";
@@ -58,6 +81,11 @@ import {
   salvaResidenza, verificaServizio,
 } from "../lib/ncc/archivio";
 import { applicaImport, provaImport } from "../lib/ncc/archivio-import";
+import {
+  DatiIncarico, DatiPrenotazione, aggiungiDocumento, cancellaDocumento, cancellaIncarico, cancellaPrenotazione,
+  creaIncarico, creaPrenotazione, leggiDocumento, leggiPrenotazioni, modificaIncarico, modificaPrenotazione, nomiConducenti,
+  type PrenotazioneNcc,
+} from "../lib/ncc/prenotazioni";
 import { cercaComuni, chiave } from "../lib/ncc/luoghi";
 import { PARAMETRI_INIZIALI, controllaParametri } from "../lib/ncc/regole";
 
@@ -90,9 +118,30 @@ function rispondi(res: Response, e: any, contesto: string): void {
 
 const admin = (req: Request) => req.user?.role === "admin" && !req.authVia;
 
+/* ── Chi fa che cosa: i ruoli NCC ─────────────────────────────────────────── */
+
+/** I ruoli NCC di chi chiede: l'amministratore di sistema li ha tutti, un servizio nessuno. */
+const ruoliDi = (req: Request): RuoloNcc[] =>
+  req.authVia || !req.user ? [] : ruoliNccDi({ admin: req.user.role === "admin", ncc: req.user.ncc });
+
+/** La rotta per chi ha almeno uno di questi ruoli NCC. */
+function conRuolo(...ammessi: RuoloNcc[]): RequestHandler {
+  return function ruoloNcc(req, res, next) {
+    if (ruoliDi(req).some(r => ammessi.includes(r))) { next(); return; }
+    res.status(403).json({ error: `Serve il ruolo NCC ${ammessi.map(r => NOMI_RUOLI_NCC[r]).join(" o ")}` });
+  };
+}
+const contabile = conRuolo("accounting");
+const venditore = conRuolo("sales");
+const operativo = conRuolo("operations");
+const conDocumenti = conRuolo("operations", "accounting");
+const qualunque = conRuolo("sales", "operations", "accounting");
+/** I prezzi di vendita: Sales li scrive, Accounting li confronta coi costi. */
+const vedePrezzi = (req: Request) => ruoliDi(req).some(r => r === "sales" || r === "accounting");
+
 /* ── Tariffe e regole ─────────────────────────────────────────────────────── */
 
-router.get("/ncc/parametri", async (_req, res): Promise<void> => {
+router.get("/ncc/parametri", contabile, async (_req, res): Promise<void> => {
   try {
     const parametri = await leggiParametri();
     res.json({
@@ -117,7 +166,7 @@ router.delete("/ncc/parametri/:validoDal", requireAdmin, async (req, res): Promi
 
 /* ── Residenze di servizio ────────────────────────────────────────────────── */
 
-router.get("/ncc/residenze", async (_req, res): Promise<void> => {
+router.get("/ncc/residenze", contabile, async (_req, res): Promise<void> => {
   try {
     const residenze = await leggiResidenze();
     const problemi = residenze.length && !residenze.some(r => r.sede)
@@ -154,7 +203,7 @@ router.delete("/ncc/residenze/:id", requireAdmin, async (req, res): Promise<void
 
 /* ── Conducenti ───────────────────────────────────────────────────────────── */
 
-router.get("/ncc/conducenti", async (_req, res): Promise<void> => {
+router.get("/ncc/conducenti", contabile, async (_req, res): Promise<void> => {
   try { res.json({ conducenti: await leggiConducenti() }); }
   catch (e) { rispondi(res, e, "conducenti"); }
 });
@@ -167,12 +216,12 @@ function datiConducente(req: Request): DatiConducente {
   return p.data;
 }
 
-router.post("/ncc/conducenti", async (req, res): Promise<void> => {
+router.post("/ncc/conducenti", contabile, async (req, res): Promise<void> => {
   try { res.status(201).json({ conducente: await creaConducente(datiConducente(req)) }); }
   catch (e) { rispondi(res, e, "nuovo conducente"); }
 });
 
-router.patch("/ncc/conducenti/:id", async (req, res): Promise<void> => {
+router.patch("/ncc/conducenti/:id", contabile, async (req, res): Promise<void> => {
   try {
     if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Conducente non trovato");
     res.json({ conducente: await modificaConducente(req.params.id, datiConducente(req)) });
@@ -181,12 +230,12 @@ router.patch("/ncc/conducenti/:id", async (req, res): Promise<void> => {
 
 /* ── Località ─────────────────────────────────────────────────────────────── */
 
-router.get("/ncc/localita", async (_req, res): Promise<void> => {
+router.get("/ncc/localita", contabile, async (_req, res): Promise<void> => {
   try { res.json({ localita: await leggiLocalita() }); }
   catch (e) { rispondi(res, e, "località"); }
 });
 
-router.put("/ncc/localita", async (req, res): Promise<void> => {
+router.put("/ncc/localita", contabile, async (req, res): Promise<void> => {
   try {
     const p = DatiLocalita.safeParse(req.body ?? {});
     if (!p.success) throw new RifiutoNcc(400, erroriNcc(p.error));
@@ -194,19 +243,19 @@ router.put("/ncc/localita", async (req, res): Promise<void> => {
   } catch (e) { rispondi(res, e, "salva località"); }
 });
 
-router.delete("/ncc/localita/:chiave", async (req, res): Promise<void> => {
+router.delete("/ncc/localita/:chiave", contabile, async (req, res): Promise<void> => {
   try { await cancellaLocalita(chiave(String(req.params.chiave)).slice(0, 200)); res.json({ ok: true }); }
   catch (e) { rispondi(res, e, "cancella località"); }
 });
 
-router.get("/ncc/comuni", (req, res): void => {
+router.get("/ncc/comuni", contabile, (req, res): void => {
   const q = typeof req.query.q === "string" ? req.query.q.slice(0, 80) : "";
   res.json({ comuni: cercaComuni(q) });
 });
 
 /* ── Mesi e servizi ───────────────────────────────────────────────────────── */
 
-router.get("/ncc/mesi", async (_req, res): Promise<void> => {
+router.get("/ncc/mesi", contabile, async (_req, res): Promise<void> => {
   try {
     const r = righe(await db.execute(sql`
       SELECT m.mese, coalesce(s.servizi, 0)::int AS servizi, coalesce(s.da_verificare, 0)::int AS da_verificare, c.chiuso_il
@@ -224,7 +273,7 @@ router.get("/ncc/mesi", async (_req, res): Promise<void> => {
   } catch (e) { rispondi(res, e, "mesi"); }
 });
 
-router.get("/ncc/servizi", async (req, res): Promise<void> => {
+router.get("/ncc/servizi", contabile, async (req, res): Promise<void> => {
   try {
     if (!meseValido(req.query.mese)) throw new RifiutoNcc(400, "mese: serve AAAA-MM");
     res.json(await leggiMese(req.query.mese));
@@ -237,19 +286,19 @@ function datiServizio(req: Request): DatiServizio {
   return p.data;
 }
 
-router.post("/ncc/servizi", async (req, res): Promise<void> => {
+router.post("/ncc/servizi", contabile, async (req, res): Promise<void> => {
   try { res.status(201).json({ servizio: await creaServizio(datiServizio(req)) }); }
   catch (e) { rispondi(res, e, "nuovo servizio"); }
 });
 
-router.put("/ncc/servizi/:id", async (req, res): Promise<void> => {
+router.put("/ncc/servizi/:id", contabile, async (req, res): Promise<void> => {
   try {
     if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Servizio non trovato");
     res.json({ servizio: await modificaServizio(req.params.id, datiServizio(req)) });
   } catch (e) { rispondi(res, e, "modifica servizio"); }
 });
 
-router.delete("/ncc/servizi/:id", async (req, res): Promise<void> => {
+router.delete("/ncc/servizi/:id", contabile, async (req, res): Promise<void> => {
   try {
     if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Servizio non trovato");
     await cancellaServizio(req.params.id);
@@ -257,7 +306,7 @@ router.delete("/ncc/servizi/:id", async (req, res): Promise<void> => {
   } catch (e) { rispondi(res, e, "cancella servizio"); }
 });
 
-router.post("/ncc/servizi/:id/verifica", async (req, res): Promise<void> => {
+router.post("/ncc/servizi/:id/verifica", contabile, async (req, res): Promise<void> => {
   try {
     if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Servizio non trovato");
     const v = req.body?.verificato;
@@ -275,19 +324,19 @@ function datiViaggio(req: Request): DatiViaggio {
   return p.data;
 }
 
-router.post("/ncc/viaggi", async (req, res): Promise<void> => {
+router.post("/ncc/viaggi", contabile, async (req, res): Promise<void> => {
   try { res.status(201).json({ viaggio: await creaViaggio(datiViaggio(req)) }); }
   catch (e) { rispondi(res, e, "nuovo viaggio"); }
 });
 
-router.put("/ncc/viaggi/:id", async (req, res): Promise<void> => {
+router.put("/ncc/viaggi/:id", contabile, async (req, res): Promise<void> => {
   try {
     if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Viaggio non trovato");
     res.json({ viaggio: await modificaViaggio(req.params.id, datiViaggio(req)) });
   } catch (e) { rispondi(res, e, "modifica viaggio"); }
 });
 
-router.delete("/ncc/viaggi/:id", async (req, res): Promise<void> => {
+router.delete("/ncc/viaggi/:id", contabile, async (req, res): Promise<void> => {
   try {
     if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Viaggio non trovato");
     await cancellaViaggio(req.params.id);
@@ -295,7 +344,7 @@ router.delete("/ncc/viaggi/:id", async (req, res): Promise<void> => {
   } catch (e) { rispondi(res, e, "cancella viaggio"); }
 });
 
-router.post("/ncc/mesi/:mese/chiusura", requireAdmin, async (req, res): Promise<void> => {
+router.post("/ncc/mesi/:mese/chiusura", contabile, async (req, res): Promise<void> => {
   try {
     if (!meseValido(req.params.mese)) throw new RifiutoNcc(400, "mese: serve AAAA-MM");
     res.json(await chiudiMese(req.params.mese));
@@ -315,7 +364,8 @@ router.delete("/ncc/mesi/:mese/chiusura", requireAdmin, async (req, res): Promis
 const MB = 1024 * 1024;
 /* il permesso (scrittura su «ncc») lo controlla requirePermissionByPath prima
  * di arrivare qui, quindi prima che multer tenga il file in memoria */
-const caricamento = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * MB, files: 1, fields: 5, fieldSize: 64 * 1024 } });
+/* i nomi dei file arrivano in UTF-8 dai browser (il default di multer è latin1) */
+const caricamento = multer({ storage: multer.memoryStorage(), defParamCharset: "utf8", limits: { fileSize: 10 * MB, files: 1, fields: 5, fieldSize: 64 * 1024 } });
 const unFile: RequestHandler = (req, res, next) => {
   legaContesto(caricamento.single("file"))(req, res, (e?: unknown) => {
     if (e instanceof multer.MulterError) {
@@ -345,18 +395,154 @@ function fileEScelte(req: Request): { buf: Buffer; scelte: unknown } {
   return { buf: file.buffer, scelte };
 }
 
-router.post("/ncc/import/prova", limiteImport, unFile, async (req, res): Promise<void> => {
+router.post("/ncc/import/prova", contabile, limiteImport, unFile, async (req, res): Promise<void> => {
   try {
     const { buf, scelte } = fileEScelte(req);
     res.json(await provaImport(buf, scelte));
   } catch (e) { rispondi(res, e, "prova import"); }
 });
 
-router.post("/ncc/import/applica", limiteImport, unFile, async (req, res): Promise<void> => {
+router.post("/ncc/import/applica", contabile, limiteImport, unFile, async (req, res): Promise<void> => {
   try {
     const { buf, scelte } = fileEScelte(req);
     res.json(await applicaImport(buf, scelte));
   } catch (e) { rispondi(res, e, "applica import"); }
+});
+
+/* ── Calendario: prenotazioni, incarichi, documenti ───────────────────────── */
+
+const perChi = (req: Request) => (p: PrenotazioneNcc): PrenotazioneNcc => (vedePrezzi(req) ? p : { ...p, prezzo: null });
+const GIORNO = /^\d{4}-\d{2}-\d{2}$/;
+
+router.get("/ncc/prenotazioni", qualunque, async (req, res): Promise<void> => {
+  try {
+    const { dal, al } = req.query;
+    if (typeof dal !== "string" || typeof al !== "string" || !GIORNO.test(dal) || !GIORNO.test(al)) {
+      throw new RifiutoNcc(400, "dal e al: servono due date AAAA-MM-GG");
+    }
+    res.json({ prenotazioni: (await leggiPrenotazioni(dal, al)).map(perChi(req)), vedePrezzi: vedePrezzi(req) });
+  } catch (e) { rispondi(res, e, "prenotazioni"); }
+});
+
+function datiPrenotazione(req: Request): DatiPrenotazione {
+  const p = DatiPrenotazione.safeParse(req.body ?? {});
+  if (!p.success) throw new RifiutoNcc(400, erroriNcc(p.error));
+  return p.data;
+}
+
+router.post("/ncc/prenotazioni", venditore, async (req, res): Promise<void> => {
+  try { res.status(201).json({ prenotazione: await creaPrenotazione(datiPrenotazione(req), req.user?.id ?? null) }); }
+  catch (e) { rispondi(res, e, "nuova prenotazione"); }
+});
+
+router.put("/ncc/prenotazioni/:id", venditore, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Prenotazione non trovata");
+    res.json({ prenotazione: await modificaPrenotazione(req.params.id, datiPrenotazione(req)) });
+  } catch (e) { rispondi(res, e, "modifica prenotazione"); }
+});
+
+router.delete("/ncc/prenotazioni/:id", venditore, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Prenotazione non trovata");
+    await cancellaPrenotazione(req.params.id);
+    res.json({ ok: true });
+  } catch (e) { rispondi(res, e, "cancella prenotazione"); }
+});
+
+router.get("/ncc/nomi-conducenti", qualunque, async (_req, res): Promise<void> => {
+  try { res.json({ conducenti: await nomiConducenti() }); }
+  catch (e) { rispondi(res, e, "nomi dei conducenti"); }
+});
+
+/* i mezzi dell'Officina per suggerire la vettura: numero di parco, targa, modello. Senza
+ * FleetCare l'elenco è vuoto e la vettura si scrive a mano. */
+router.get("/ncc/vetture", qualunque, async (_req, res): Promise<void> => {
+  try {
+    const parco = await leggiParcoOfficina();
+    res.json({
+      disponibile: parco.disponibile,
+      vetture: parco.mezzi.filter(m => m.stato !== "dismesso")
+        .map(m => ({ numero: m.numeroDiParco, targa: m.targa, modello: m.modello, stato: m.stato }))
+        .sort((a, b) => a.numero.localeCompare(b.numero, "it", { numeric: true })),
+    });
+  } catch (e) { rispondi(res, e, "vetture"); }
+});
+
+function datiIncarico(req: Request): DatiIncarico {
+  const p = DatiIncarico.safeParse(req.body ?? {});
+  if (!p.success) throw new RifiutoNcc(400, erroriNcc(p.error));
+  return p.data;
+}
+
+router.post("/ncc/prenotazioni/:id/incarichi", operativo, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Prenotazione non trovata");
+    res.status(201).json({ prenotazione: perChi(req)(await creaIncarico(req.params.id, datiIncarico(req), req.user?.id ?? null)) });
+  } catch (e) { rispondi(res, e, "nuovo incarico"); }
+});
+
+router.put("/ncc/incarichi/:id", operativo, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Incarico non trovato");
+    res.json({ prenotazione: perChi(req)(await modificaIncarico(req.params.id, datiIncarico(req))) });
+  } catch (e) { rispondi(res, e, "modifica incarico"); }
+});
+
+router.delete("/ncc/incarichi/:id", operativo, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Incarico non trovato");
+    res.json({ prenotazione: perChi(req)(await cancellaIncarico(req.params.id)) });
+  } catch (e) { rispondi(res, e, "cancella incarico"); }
+});
+
+/* un PDF alla volta; il ruolo si controlla prima che multer tenga il file in memoria */
+const limiteDocumenti = rateLimit({
+  windowMs: 60 * 1000, max: 30, standardHeaders: "draft-7", legacyHeaders: false,
+  message: { error: "Troppi documenti in un minuto: aspetta un momento e riprova." },
+});
+
+router.post("/ncc/prenotazioni/:id/documenti", conDocumenti, limiteDocumenti, unFile, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Prenotazione non trovata");
+    const file = (req as Request & { file?: { buffer: Buffer; originalname: string } }).file;
+    if (!file) throw new RifiutoNcc(400, "Manca il file");
+    const inc = req.body?.incaricoId;
+    const incaricoId = typeof inc === "string" && inc.trim() ? inc.trim() : null;
+    if (incaricoId && !idValido(incaricoId)) throw new RifiutoNcc(400, "incaricoId non valido");
+    const p = await aggiungiDocumento(req.params.id, { nome: file.originalname, buf: file.buffer }, incaricoId, req.user?.id ?? null);
+    res.status(201).json({ prenotazione: perChi(req)(p) });
+  } catch (e) { rispondi(res, e, "nuovo documento"); }
+});
+
+/** Content-Disposition di un nome qualunque: una versione ASCII sicura e quella UTF-8 (RFC 6266, 5987). */
+export function allegato(nome: string): string {
+  const ascii = nome.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "").slice(0, 120) || "documento.pdf";
+  const utf8 = encodeURIComponent(nome).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${/\.pdf$/i.test(ascii) ? ascii : `${ascii}.pdf`}"; filename*=UTF-8''${utf8}`;
+}
+
+router.get("/ncc/documenti/:id", qualunque, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Documento non trovato");
+    const d = await leggiDocumento(req.params.id);
+    if (!d) throw new RifiutoNcc(404, "Documento non trovato");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", allegato(d.nome));
+    res.setHeader("Content-Length", String(d.contenuto.length));
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("ETag", `"${d.impronta}"`);
+    res.status(200).end(d.contenuto);
+  } catch (e) { rispondi(res, e, "documento"); }
+});
+
+router.delete("/ncc/documenti/:id", conDocumenti, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Documento non trovato");
+    res.json({ prenotazione: perChi(req)(await cancellaDocumento(req.params.id)) });
+  } catch (e) { rispondi(res, e, "cancella documento"); }
 });
 
 export default router;

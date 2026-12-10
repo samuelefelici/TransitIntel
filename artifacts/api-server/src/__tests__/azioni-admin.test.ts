@@ -73,6 +73,14 @@ describe("azioni dell'admin sugli utenti", () => {
     expect(azioniAdmin(null, { ...base, depositi: ["jesi"] })).toEqual(["utente_creato user ufficio_turni,deposito:jesi"]);
   });
 
+  it("i ruoli NCC: quali si danno e quali si tolgono, e alla creazione quali ha (0072)", () => {
+    expect(azioniAdmin(base, { ...base, ncc: ["sales", "accounting"] })).toEqual(["ruoli_ncc_cambiati +accounting +sales"]);
+    expect(azioniAdmin({ ...base, ncc: ["sales"] }, { ...base, ncc: ["operations"] })).toEqual(["ruoli_ncc_cambiati +operations -sales"]);
+    expect(azioniAdmin({ ...base, ncc: ["sales", "operations"] }, { ...base, ncc: ["operations", "sales"] })).toEqual([]);
+    expect(azioniAdmin({ ...base, ncc: null }, { ...base, ncc: [] })).toEqual([]);
+    expect(azioniAdmin(null, { ...base, ncc: ["operations", "accounting"] })).toEqual(["utente_creato user ufficio_turni,ncc:accounting,ncc:operations"]);
+  });
+
   it("più cambi insieme, in ordine fisso", () => {
     expect(azioniAdmin(base, { ...base, role: "admin", full_name: "X", active: false }, { password: true }))
       .toEqual(["ruolo_cambiato user→admin", "nome_cambiato", "password_provvisoria", "disattivato"]);

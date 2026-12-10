@@ -479,7 +479,7 @@ DO $$
 DECLARE st jsonb := registro.stato();
 BEGIN
   ASSERT (st ->> 'attivo')::boolean AND st ->> 'base_giuridica' = 'prova' AND (st ->> 'anonimizza_dopo_mesi')::int = 12
-         AND jsonb_array_length(st -> 'tabelle') = 81, format('stato: %s', st);
+         AND jsonb_array_length(st -> 'tabelle') = 84, format('stato: %s', st);
   ASSERT (SELECT count(*) FROM registro.sorvegliate
            WHERE tabella = 'public.connettore_bigliettazione' AND con_valori
              AND solo_nome @> ARRAY['chiave_hash'] AND escluse @> ARRAY['visto_il', 'visto_computer', 'visto_versione']) = 1,
@@ -488,6 +488,14 @@ BEGIN
            WHERE tabella IN ('public.ncc_conducenti', 'public.ncc_servizi') AND NOT con_valori
              AND NOT valori_di && ARRAY['nome', 'cognome', 'nome_proprio', 'chiave', 'destinazione', 'nota', 'inizio', 'fine']) = 2,
     'NCC (migrazioni 0069 e 0070): conducenti e servizi senza nomi, destinazioni e orari nel registro';
+  ASSERT (SELECT count(*) FROM registro.sorvegliate
+           WHERE tabella IN ('public.ncc_prenotazioni', 'public.ncc_incarichi', 'public.ncc_documenti') AND NOT con_valori
+             AND NOT valori_di && ARRAY['cliente', 'destinazione', 'descrizione', 'note', 'nota', 'ora_inizio', 'ora_fine', 'nome', 'contenuto']) = 3,
+    'NCC (migrazione 0072): prenotazioni, incarichi e documenti senza clienti, destinazioni, note, orari e nomi di file nel registro';
+  ASSERT EXISTS (SELECT 1 FROM registro.sorvegliate WHERE tabella = 'public.ncc_documenti' AND 'contenuto' = ANY (escluse)),
+    'NCC (migrazione 0072): il contenuto dei documenti non entra nel registro';
+  ASSERT EXISTS (SELECT 1 FROM registro.sorvegliate WHERE tabella = 'public.users' AND 'ncc' = ANY (valori_di)),
+    'i ruoli NCC degli utenti (migrazione 0072): coi valori, come i ruoli aziendali';
   ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(st -> 'tabelle') t WHERE t ->> 'tabella' = 'public.ncc_residenze' AND (t ->> 'con_valori')::boolean),
     'le residenze di servizio NCC (migrazione 0070): con i valori';
   ASSERT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(st -> 'tabelle') t WHERE t ->> 'tabella' = 'public.agenzia_gtfs'),

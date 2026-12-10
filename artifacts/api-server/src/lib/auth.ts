@@ -27,8 +27,8 @@ import { matriceFresca, matriceSottoLucchetto } from "./matrice-ruoli";
 import { matriceInVigore } from "./matrice-in-vigore";
 import {
   depositiPuliti, dirittiEVista, livelloDelMetodo, permessiDopo, profiloDaRiga, puo,
-  ruoliSconosciuti, ruoliValidi, vedeDatiSanitari, MAX_DEPOSITI_PER_UTENTE, NOMI_AREE,
-  type Area, type Diritti, type InterruttoreDiPrima, type Livello, type Permission, type RuoloAziendale,
+  ruoliNccSconosciuti, ruoliNccValidi, ruoliSconosciuti, ruoliValidi, vedeDatiSanitari, MAX_DEPOSITI_PER_UTENTE, NOMI_AREE,
+  type Area, type Diritti, type InterruttoreDiPrima, type Livello, type Permission, type RuoloAziendale, type RuoloNcc,
 } from "./permessi";
 import { decidi } from "./permessi-rotte";
 import { datiProvaAttivi } from "./dati-prova";
@@ -66,6 +66,8 @@ export interface AuthUser {
   depositi: string[];
   /** i depositi di cui vede i conducenti; vuoto = tutti */
   depositiVisibili: string[];
+  /** i ruoli del Noleggio con conducente (sales, operations, accounting): l'area ncc viene da qui */
+  ncc: RuoloNcc[];
   /** quello che ne risulta, area per area: è su questo che si decide */
   diritti: Diritti;
   /** la vista di prima (un interruttore = almeno la lettura sulla sua area): la leggono FleetCare e i client di prima */
@@ -455,6 +457,7 @@ export function utenteDaRiga(row: any): AuthUser {
     analisi: profilo.analisi,
     depositi: profilo.depositi,
     depositiVisibili: profilo.depositiVisibili,
+    ncc: profilo.ncc,
     ...dirittiEVista(profilo),
     fleetcareRole: row.fleetcare_role ?? "driver",
     active: !!row.active,
@@ -466,7 +469,7 @@ async function loadUserById(id: string): Promise<UtenteCaricato | null> {
    * letta e il database non la dà, qui si ferma tutto (lib/matrice-ruoli.ts) */
   await matriceFresca();
   const r = await db.execute(sql`
-    SELECT id, email, full_name, role, ruoli, accesso_di_prima, dati_sanitari, analisi, depositi, depositi_visibili, fleetcare_role, active,
+    SELECT id, email, full_name, role, ruoli, accesso_di_prima, dati_sanitari, analisi, depositi, depositi_visibili, ncc, fleetcare_role, active,
            sessione_versione, mfa_attiva, ${MFA_OBBLIGATORIA} AS mfa_obbligatoria, deve_cambiare_password, mfa_recupero_chiave
       FROM users WHERE id = ${id}::uuid LIMIT 1
   `);
@@ -968,7 +971,7 @@ router.get("/users/lookup", requireAuth, async (req, res): Promise<void> => {
 // GET /api/admin/users
 router.get("/admin/users", requireAuth, requireAdmin, async (_req, res) => {
   const r = await db.execute(sql`
-    SELECT id, email, full_name, role, ruoli, accesso_di_prima, dati_sanitari, analisi, depositi, depositi_visibili, fleetcare_role, active, last_login_at, created_at,
+    SELECT id, email, full_name, role, ruoli, accesso_di_prima, dati_sanitari, analisi, depositi, depositi_visibili, ncc, fleetcare_role, active, last_login_at, created_at,
            mfa_attiva, ${MFA_OBBLIGATORIA} AS mfa_obbligatoria, deve_cambiare_password, mfa_recupero_chiave,
            /* bloccato: per i codici sbagliati, o per la password da almeno un indirizzo */
            GREATEST(
@@ -1000,8 +1003,8 @@ router.get("/admin/users", requireAuth, requireAdmin, async (_req, res) => {
  * esiste è un errore (non si scarta in silenzio: l'admin crederebbe di averlo
  * dato), e così `permissions`, che mandano i client di prima dei ruoli.
  */
-function leggiPermessiRichiesti(corpo: any): { errore: string } | { ruoli?: RuoloAziendale[]; datiSanitari?: boolean; analisi?: boolean; accessoDiPrima?: unknown; depositi?: string[]; depositiVisibili?: string[] } {
-  const out: { ruoli?: RuoloAziendale[]; datiSanitari?: boolean; analisi?: boolean; accessoDiPrima?: unknown; depositi?: string[]; depositiVisibili?: string[] } = {};
+function leggiPermessiRichiesti(corpo: any): { errore: string } | { ruoli?: RuoloAziendale[]; datiSanitari?: boolean; analisi?: boolean; accessoDiPrima?: unknown; depositi?: string[]; depositiVisibili?: string[]; ncc?: RuoloNcc[] } {
+  const out: { ruoli?: RuoloAziendale[]; datiSanitari?: boolean; analisi?: boolean; accessoDiPrima?: unknown; depositi?: string[]; depositiVisibili?: string[]; ncc?: RuoloNcc[] } = {};
   /* la pagina di prima dei ruoli (rimasta aperta in un browser durante il rilascio) manda gli
    * interruttori: non si scartano in silenzio, altrimenti l'admin crederebbe di averli cambiati */
   if (corpo?.permissions !== undefined) return { errore: "I permessi ora si danno con i ruoli aziendali: ricarica la pagina" };
@@ -1010,6 +1013,13 @@ function leggiPermessiRichiesti(corpo: any): { errore: string } | { ruoli?: Ruol
     const ignoti = ruoliSconosciuti(corpo.ruoli);
     if (ignoti.length) return { errore: `Ruolo aziendale sconosciuto: ${ignoti.map(r => String(r).slice(0, 40)).join(", ")}` };
     out.ruoli = ruoliValidi(corpo.ruoli);
+  }
+  /* i ruoli del Noleggio con conducente: come quelli aziendali, uno sconosciuto è un errore */
+  if (corpo?.ncc !== undefined) {
+    if (!Array.isArray(corpo.ncc)) return { errore: "ncc: serve un elenco" };
+    const ignoti = ruoliNccSconosciuti(corpo.ncc);
+    if (ignoti.length) return { errore: `Ruolo NCC sconosciuto: ${ignoti.map(r => String(r).slice(0, 40)).join(", ")}` };
+    out.ncc = ruoliNccValidi(corpo.ncc);
   }
   for (const k of ["datiSanitari", "analisi"] as const) {
     if (corpo?.[k] === undefined) continue;
@@ -1047,9 +1057,9 @@ async function depositiSconosciuti(ex: { execute: (q: any) => Promise<any> }, ch
   return chiesti.filter(c => !noti.has(c));
 }
 
-const COLONNE_UTENTE = sql.raw("id, email, full_name, role, ruoli, accesso_di_prima, dati_sanitari, analisi, depositi, depositi_visibili, permissions, fleetcare_role, active, created_at"); // scan-ok: testo costante del codice
+const COLONNE_UTENTE = sql.raw("id, email, full_name, role, ruoli, accesso_di_prima, dati_sanitari, analisi, depositi, depositi_visibili, ncc, permissions, fleetcare_role, active, created_at"); // scan-ok: testo costante del codice
 
-// POST /api/admin/users { email, password, fullName, role, ruoli, datiSanitari, analisi, depositi, fleetcareRole }
+// POST /api/admin/users { email, password, fullName, role, ruoli, datiSanitari, analisi, depositi, ncc, fleetcareRole }
 router.post("/admin/users", requireAuth, requireAdmin, async (req, res): Promise<void> => {
   const { password, fullName, role, fleetcareRole } = req.body || {};
   const chiesti = leggiPermessiRichiesti(req.body);
@@ -1066,7 +1076,7 @@ router.post("/admin/users", requireAuth, requireAdmin, async (req, res): Promise
    * senza ruoli non apre nessuna area finché l'amministratore non gliene dà */
   const calcola = () => permessiDopo({ role: "user" }, {
     role: safeRole, ruoli: chiesti.ruoli ?? [], datiSanitari: chiesti.datiSanitari ?? false, analisi: chiesti.analisi ?? false,
-    depositi: chiesti.depositi ?? [], depositiVisibili: chiesti.depositiVisibili ?? [],
+    depositi: chiesti.depositi ?? [], depositiVisibili: chiesti.depositiVisibili ?? [], ncc: chiesti.ncc ?? [],
   });
   const safeFleetcareRole = (FLEETCARE_ROLES as readonly string[]).includes(fleetcareRole)
     ? fleetcareRole
@@ -1084,9 +1094,9 @@ router.post("/admin/users", requireAuth, requireAdmin, async (req, res): Promise
       await matriceSottoLucchetto(tx as any);
       const nuovo = calcola();
       return tx.execute(sql`
-        INSERT INTO users (email, password_hash, full_name, role, ruoli, dati_sanitari, analisi, depositi, depositi_visibili, permissions, fleetcare_role, active, deve_cambiare_password, password_controllata)
+        INSERT INTO users (email, password_hash, full_name, role, ruoli, dati_sanitari, analisi, depositi, depositi_visibili, ncc, permissions, fleetcare_role, active, deve_cambiare_password, password_controllata)
         VALUES (${email}, ${hash}, ${fullName ?? null}, ${safeRole}, ${pgArray(nuovo.ruoli)}::text[], ${nuovo.dati_sanitari}, ${nuovo.analisi},
-                ${arrayDiTesti(nuovo.depositi)}, ${arrayDiTesti(nuovo.depositi_visibili)}, ${JSON.stringify(nuovo.permissions)}::jsonb, ${safeFleetcareRole}, true, true, true)
+                ${arrayDiTesti(nuovo.depositi)}, ${arrayDiTesti(nuovo.depositi_visibili)}, ${arrayDiTesti(nuovo.ncc)}, ${JSON.stringify(nuovo.permissions)}::jsonb, ${safeFleetcareRole}, true, true, true)
         RETURNING ${COLONNE_UTENTE}
       `);
     });
@@ -1104,7 +1114,7 @@ router.post("/admin/users", requireAuth, requireAdmin, async (req, res): Promise
   }
 });
 
-// PATCH /api/admin/users/:id { fullName?, role?, ruoli?, datiSanitari?, analisi?, accessoDiPrima?, depositi?, fleetcareRole?, active?, password? }
+// PATCH /api/admin/users/:id { fullName?, role?, ruoli?, datiSanitari?, analisi?, accessoDiPrima?, depositi?, ncc?, fleetcareRole?, active?, password? }
 // accessoDiPrima: gli interruttori di prima da tenere accesi. Si possono solo togliere.
 // depositi: i codici dei depositi a cui limitare la scrittura sul roster; [] toglie il limite.
 router.patch("/admin/users/:id", requireAuth, requireAdmin, async (req, res): Promise<void> => {
@@ -1115,7 +1125,7 @@ router.patch("/admin/users/:id", requireAuth, requireAdmin, async (req, res): Pr
   if ("errore" in chiesti) { res.status(400).json({ error: chiesti.errore }); return; }
   const cambiaPermessi = role !== undefined || chiesti.ruoli !== undefined || chiesti.datiSanitari !== undefined
     || chiesti.analisi !== undefined || chiesti.accessoDiPrima !== undefined || chiesti.depositi !== undefined
-    || chiesti.depositiVisibili !== undefined;
+    || chiesti.depositiVisibili !== undefined || chiesti.ncc !== undefined;
   const sets: any[] = [];
   let revoca = false;
   if (fullName !== undefined) sets.push(sql`full_name = ${fullName}`);
@@ -1162,7 +1172,7 @@ router.patch("/admin/users/:id", requireAuth, requireAdmin, async (req, res): Pr
     if (cambiaPermessi) await matriceSottoLucchetto(tx as any);
     /* com'era prima: il registro scrive solo quello che cambia davvero */
     const pr = await tx.execute<any>(sql`
-      SELECT role, ruoli, accesso_di_prima, dati_sanitari, analisi, depositi, depositi_visibili, permissions, fleetcare_role, full_name, active
+      SELECT role, ruoli, accesso_di_prima, dati_sanitari, analisi, depositi, depositi_visibili, ncc, permissions, fleetcare_role, full_name, active
         FROM users WHERE id = ${id}::uuid FOR UPDATE`);
     const prima = (pr as any).rows?.[0];
     if (!prima) return null;
@@ -1184,6 +1194,7 @@ router.patch("/admin/users/:id", requireAuth, requireAdmin, async (req, res): Pr
         sql`dati_sanitari = ${dopo.dati_sanitari}`, sql`analisi = ${dopo.analisi}`,
         sql`depositi = ${arrayDiTesti(dopo.depositi)}`,
         sql`depositi_visibili = ${arrayDiTesti(dopo.depositi_visibili)}`,
+        sql`ncc = ${arrayDiTesti(dopo.ncc)}`,
         sql`permissions = ${JSON.stringify(dopo.permissions)}::jsonb`,
       );
     }

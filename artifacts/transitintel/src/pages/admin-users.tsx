@@ -3,9 +3,9 @@ import { apiFetch } from "@/lib/api";
 import { voceAdminLeggibile } from "@/lib/registro-admin";
 import { useAuth } from "@/hooks/use-auth";
 import {
-  AREE, DESCRIZIONI_AREE, INTERRUTTORI_DI_PRIMA, MATRICE, NOMI_AREE, NOMI_RUOLI, RUOLI, RUOLO_FLEETCARE_SUGGERITO,
-  dirittiDi, haAccessoDiPrima, puo, rigaDelRuolo, vedeDatiSanitari,
-  type Diritti, type InterruttoreDiPrima, type Matrice, type RuoloAziendale,
+  AREE, DESCRIZIONI_AREE, DESCRIZIONI_RUOLI_NCC, INTERRUTTORI_DI_PRIMA, MATRICE, NOMI_AREE, NOMI_RUOLI, NOMI_RUOLI_NCC, RUOLI, RUOLI_NCC,
+  RUOLO_FLEETCARE_SUGGERITO, dirittiDi, haAccessoDiPrima, puo, rigaDelRuolo, ruoliNccValidi, vedeDatiSanitari,
+  type Diritti, type InterruttoreDiPrima, type Matrice, type RuoloAziendale, type RuoloNcc,
 } from "@workspace/permessi";
 import { matriceDaRuoli, riassuntoDeiDiritti, ruoliValidi } from "@/lib/ruoli-admin";
 import {
@@ -46,6 +46,8 @@ interface AdminUser {
   depositi?: string[];
   /** i depositi di cui vede i conducenti; vuoto = tutti */
   depositiVisibili?: string[];
+  /** i ruoli del Noleggio con conducente (NCC 5/6) */
+  ncc?: RuoloNcc[];
   /** lettura o scrittura per area, come li calcola il server */
   diritti: Diritti;
   fleetcareRole: string;
@@ -93,6 +95,8 @@ interface Scelte {
   analisi: boolean;
   /** di quali depositi vede i conducenti e di quali li modifica (lib/depositi-utente.ts) */
   depositi: DepositiScelti;
+  /** i ruoli del Noleggio con conducente: non vengono dai ruoli aziendali, si danno qui */
+  ncc: RuoloNcc[];
   fleetcareRole: string;
 }
 
@@ -107,7 +111,7 @@ interface DepositoCatalogo { codice: string; nome: string }
 const MatriceInVigore = createContext<Matrice>(MATRICE);
 
 const dirittiDelleScelte = (s: Scelte, matrice: Matrice): Diritti =>
-  dirittiDi({ admin: s.role === "admin", ruoli: s.ruoli, accessoDiPrima: s.accessoDiPrima, analisi: s.analisi, datiSanitari: s.datiSanitari }, matrice);
+  dirittiDi({ admin: s.role === "admin", ruoli: s.ruoli, accessoDiPrima: s.accessoDiPrima, analisi: s.analisi, datiSanitari: s.datiSanitari, ncc: s.ncc }, matrice);
 
 /** Ruoli disponibili DENTRO FleetCare (gli admin entrano sempre come Admin Flotta). */
 const FLEETCARE_ROLE_LABEL: Record<string, string> = {
@@ -430,7 +434,7 @@ function CreateUserDialog({ onClose, onCreated, depositi }: { onClose: () => voi
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   /* un utente nuovo ha solo quello che gli danno i ruoli: nessun accesso di prima */
-  const [scelte, setScelte] = useState<Scelte>({ role: "user", ruoli: [], accessoDiPrima: {}, datiSanitari: false, analisi: false, depositi: depositiDellUtente({}), fleetcareRole: "driver" });
+  const [scelte, setScelte] = useState<Scelte>({ role: "user", ruoli: [], accessoDiPrima: {}, datiSanitari: false, analisi: false, depositi: depositiDellUtente({}), ncc: [], fleetcareRole: "driver" });
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
@@ -451,7 +455,7 @@ function CreateUserDialog({ onClose, onCreated, depositi }: { onClose: () => voi
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email, fullName, password, role: scelte.role, ruoli: scelte.ruoli,
-          datiSanitari: scelte.datiSanitari, analisi: scelte.analisi, ...elenchiDaSalvare(scelte.depositi), fleetcareRole: scelte.fleetcareRole,
+          datiSanitari: scelte.datiSanitari, analisi: scelte.analisi, ...elenchiDaSalvare(scelte.depositi), ncc: scelte.ncc, fleetcareRole: scelte.fleetcareRole,
         }),
       });
       toast({ title: "Utente creato" });
@@ -515,7 +519,8 @@ function EditUserDialog({
   const [fullName, setFullName] = useState(user.fullName || "");
   const [scelte, setScelte] = useState<Scelte>({
     role: user.role, ruoli: user.ruoli ?? [], accessoDiPrima: user.accessoDiPrima ?? {},
-    datiSanitari: !!user.datiSanitari, analisi: !!user.analisi, depositi: depositiDellUtente(user), fleetcareRole: user.fleetcareRole || "driver",
+    datiSanitari: !!user.datiSanitari, analisi: !!user.analisi, depositi: depositiDellUtente(user), ncc: ruoliNccValidi(user.ncc),
+    fleetcareRole: user.fleetcareRole || "driver",
   });
   const [busy, setBusy] = useState(false);
 
@@ -529,7 +534,7 @@ function EditUserDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           fullName, role: scelte.role, ruoli: scelte.ruoli, accessoDiPrima: scelte.accessoDiPrima,
-          datiSanitari: scelte.datiSanitari, analisi: scelte.analisi, ...elenchiDaSalvare(scelte.depositi), fleetcareRole: scelte.fleetcareRole,
+          datiSanitari: scelte.datiSanitari, analisi: scelte.analisi, ...elenchiDaSalvare(scelte.depositi), ncc: scelte.ncc, fleetcareRole: scelte.fleetcareRole,
         }),
       });
       toast({ title: "Salvato" });
@@ -569,7 +574,8 @@ function EditUserDialog({
 function RuoliInBreve({ u, depositi }: { u: AdminUser; depositi: DepositoCatalogo[] }) {
   if (u.role === "admin") return <span className="text-xs text-amber-400/80">amministratore di sistema: può tutto</span>;
   const diPrima = INTERRUTTORI_DI_PRIMA.filter(i => u.accessoDiPrima?.[i] === true);
-  const niente = (u.ruoli ?? []).length === 0 && diPrima.length === 0 && !u.analisi;
+  const ncc = ruoliNccValidi(u.ncc);
+  const niente = (u.ruoli ?? []).length === 0 && diPrima.length === 0 && !u.analisi && ncc.length === 0;
   return (
     <div className="flex flex-wrap gap-1 max-w-md">
       {(u.ruoli ?? []).map(r => (
@@ -589,6 +595,12 @@ function RuoliInBreve({ u, depositi }: { u: AdminUser; depositi: DepositoCatalog
       ))}
       {u.datiSanitari && <span className="text-[11px] px-1.5 py-0.5 rounded border border-rose-500/40 bg-rose-500/10 text-rose-300">dati sanitari</span>}
       {u.analisi && <span className="text-[11px] px-1.5 py-0.5 rounded border border-border text-muted-foreground">Analisi</span>}
+      {ncc.length > 0 && (
+        <span className="text-[11px] px-1.5 py-0.5 rounded border border-violet-500/40 bg-violet-500/10 text-violet-200"
+          title="I ruoli del Noleggio con conducente, dati a questo utente.">
+          NCC: {ncc.map(r => NOMI_RUOLI_NCC[r]).join(", ")}
+        </span>
+      )}
       {niente && <span className="text-xs text-muted-foreground">nessun ruolo: non apre nessuna area</span>}
     </div>
   );
@@ -777,6 +789,24 @@ function PermessiUtente({ scelte, onChange, diPrima = {}, prefisso, depositi }: 
               <Switch checked={scelte.analisi} aria-label="Analisi" onCheckedChange={(v) => onChange({ ...scelte, analisi: v })} />
             </div>
           </div>
+
+          <fieldset className="space-y-1.5 rounded-md border border-violet-500/30 bg-violet-500/5 p-3">
+            <legend className="px-1 text-sm font-medium">{NOMI_AREE.ncc}</legend>
+            <p className="text-xs text-muted-foreground">
+              Non viene dai ruoli aziendali: si attiva qui, per ogni utente. Con un ruolo almeno entra nella sezione NCC; dentro vede e fa
+              quello del suo ruolo. Tariffe, residenze e contratti dei conducenti restano dell'amministratore.
+            </p>
+            {RUOLI_NCC.map(r => (
+              <label key={r} className="flex items-start gap-2 cursor-pointer">
+                <Checkbox className="mt-0.5" checked={scelte.ncc.includes(r)}
+                  onCheckedChange={(v) => onChange({ ...scelte, ncc: ruoliNccValidi(v === true ? [...scelte.ncc, r] : scelte.ncc.filter(x => x !== r)) })} />
+                <span className="text-sm leading-tight">
+                  {NOMI_RUOLI_NCC[r]}
+                  <span className="block text-xs text-muted-foreground">{DESCRIZIONI_RUOLI_NCC[r]}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
 
           {flotta && (
             <div className="flex items-center justify-between gap-3">

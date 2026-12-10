@@ -26,6 +26,10 @@ describe("voci dell'admin nel registro degli accessi", () => {
     expect(voceAdminLeggibile("admin:ruolo_fleetcare_cambiato driver→mechanic (capo@x.it)"))
       .toBe("ruolo FleetCare cambiato (driver → mechanic), dall'admin capo@x.it");
     // i depositi del roster (PR 2.14c): codici del catalogo, anche col trattino
+    expect(voceAdminLeggibile("admin:ruoli_ncc_cambiati +accounting -sales (capo@x.it)"))
+      .toBe("ruoli NCC cambiati (+ Accounting, − Sales), dall'admin capo@x.it");
+    expect(voceAdminLeggibile("admin:utente_creato user ufficio_turni,ncc:operations (capo@x.it)"))
+      .toBe("utente creato (utente; Ufficio turni, NCC Operations), dall'admin capo@x.it");
     expect(voceAdminLeggibile("admin:depositi_cambiati +jesi-urbano -ancona (capo@x.it)"))
       .toBe("depositi del roster cambiati (+ jesi-urbano, − ancona), dall'admin capo@x.it");
     expect(voceAdminLeggibile("admin:utente_creato user capo_deposito,deposito:jesi (capo@x.it)"))

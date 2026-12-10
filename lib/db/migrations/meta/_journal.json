@@ -505,6 +505,13 @@
       "when": 1799286400000,
       "tag": "0071_connettore_bigliettazione",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1799300000000,
+      "tag": "0072_ncc_ruoli_prenotazioni",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,4 @@
-import { NOMI_RUOLI } from "@workspace/permessi";
+import { NOMI_RUOLI, NOMI_RUOLI_NCC } from "@workspace/permessi";
 
 /* I nomi degli interruttori di prima dei ruoli: restano nelle voci già scritte nel registro */
 const NOMI_INTERRUTTORI: Record<string, string> = {
@@ -28,6 +28,7 @@ const AZIONI: Record<string, string> = {
   analisi_data: "Analisi: data",
   analisi_tolta: "Analisi: tolta",
   depositi_cambiati: "depositi del roster cambiati",
+  ruoli_ncc_cambiati: "ruoli NCC cambiati",
   ruolo_fleetcare_cambiato: "ruolo FleetCare cambiato",
   nome_cambiato: "nome cambiato",
 };
@@ -36,7 +37,9 @@ const AZIONI: Record<string, string> = {
 const CAPACITA: Record<string, string> = { "+dati_sanitari": "dati sanitari", "+analisi": "Analisi" };
 /* «deposito:jesi» alla creazione: il codice del deposito a cui è limitata la scrittura sul roster */
 const modulo = (m: string) => NOMI_INTERRUTTORI[m] ?? (NOMI_RUOLI as Record<string, string>)[m] ?? CAPACITA[m]
-  ?? (m.startsWith("deposito:") ? `deposito ${m.slice(9)}` : m);
+  ?? (m.startsWith("deposito:") ? `deposito ${m.slice(9)}` : m.startsWith("ncc:") ? `NCC ${ruoloNcc(m.slice(4))}` : m);
+/* «sales» → «Sales» (NCC 5/6) */
+const ruoloNcc = (r: string) => (NOMI_RUOLI_NCC as Record<string, string>)[r] ?? r;
 
 function dettaglio(azione: string, d: string): string {
   if (azione === "permessi_cambiati" || azione === "ruoli_aziendali_cambiati" || azione === "accesso_di_prima_cambiato"
@@ -44,6 +47,9 @@ function dettaglio(azione: string, d: string): string {
     /* «+centrale -fares» → «+ Esercizio, − Tariffe»; «+capo_deposito» → «+ Capo deposito» */
     return d.split(" ").filter(Boolean)
       .map((t) => `${t.startsWith("-") ? "−" : "+"} ${modulo(t.slice(1))}`).join(", ");
+  }
+  if (azione === "ruoli_ncc_cambiati") {
+    return d.split(" ").filter(Boolean).map((t) => `${t.startsWith("-") ? "−" : "+"} ${ruoloNcc(t.slice(1))}`).join(", ");
   }
   if (azione === "utente_creato") {
     /* «user ufficio_turni,+dati_sanitari» → «utente; Ufficio turni, dati sanitari»
