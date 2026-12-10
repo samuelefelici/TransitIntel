@@ -36,7 +36,7 @@
 
 export const AREE = [
   "rete", "turni", "pubblicazione_orari", "pubblicazione_turni", "personale",
-  "roster", "esercizio", "consuntivo", "flotta", "tariffe", "analisi",
+  "roster", "esercizio", "consuntivo", "flotta", "tariffe", "analisi", "ncc",
 ] as const;
 export type Area = typeof AREE[number];
 
@@ -52,6 +52,7 @@ export const NOMI_AREE: Readonly<Record<Area, string>> = {
   flotta: "Flotta",
   tariffe: "Tariffe",
   analisi: "Analisi",
+  ncc: "Noleggio con conducente",
 };
 
 /** Che cosa c'è dentro ogni area, per chi assegna i ruoli. */
@@ -67,6 +68,7 @@ export const DESCRIZIONI_AREE: Readonly<Record<Area, string>> = {
   flotta: "FleetCare: mezzi, fermi, officina (il ruolo dentro FleetCare si sceglie a parte)",
   tariffe: "Tariffe, polimetriche, simulatore",
   analisi: "Territorio, traffico, domanda, dati GTFS",
+  ncc: "Servizi di noleggio con conducente, costo secondo il CCNL, riepiloghi per conducente",
 };
 
 /** L = lettura, S = scrittura (che comprende la lettura). */
@@ -151,7 +153,7 @@ export const MATRICE: Matrice = {
   },
   amministrazione: {
     rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L",
-    personale: "S", roster: "L", esercizio: "L", consuntivo: "S", flotta: "L", tariffe: "S",
+    personale: "S", roster: "L", esercizio: "L", consuntivo: "S", flotta: "L", tariffe: "S", ncc: "S",
   },
 };
 

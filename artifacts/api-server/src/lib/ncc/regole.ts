@@ -54,8 +54,6 @@ export interface ParametriNcc {
   pastoMassimo: number;
   /** CCNL art. 26 A b): un pasto non è orario di lavoro, per questi minuti */
   minutiPerPasto: number;
-  /** ricarico sul costo per l'importo da fatturare all'azienda che fattura il servizio */
-  ricaricoFatturazione: number;
   /**
    * CCNL art. 26 A, servizi extraurbani di più giorni: ogni giornata vale
    * `minutiConvenzionali` di lavoro (6h40) più `quoteOrarie` quote orarie
@@ -93,7 +91,6 @@ export const PARAMETRI_INIZIALI: ParametriNcc = Object.freeze({
   ],
   pastoMassimo: 20,
   minutiPerPasto: 60,
-  ricaricoFatturazione: 0.1,
   giornataViaggio: { minutiConvenzionali: 400, quoteOrarie: 4, maggiorazioneQuote: 0.2, indennitaNoleggio: 58 },
 }) as ParametriNcc;
 
@@ -124,7 +121,6 @@ export function controllaParametri(p: ParametriNcc): string[] {
   quota(p.maggiorazioneSupplementare, "maggiorazioneSupplementare");
   quota(p.inoperosoInProvincia, "inoperosoInProvincia");
   quota(p.inoperosoFuoriProvincia, "inoperosoFuoriProvincia");
-  quota(p.ricaricoFatturazione, "ricaricoFatturazione");
   if (!/^[A-Z]{2}$/.test(p.provinciaSede ?? "")) err.push("provinciaSede: la sigla di due lettere della provincia della sede");
   for (const [n, v] of [["notturnoDalle", p.notturnoDalle], ["notturnoAlle", p.notturnoAlle]] as const) {
     if (!Number.isInteger(v) || v < 0 || v >= 1440) err.push(`${n}: minuti da 0 a 1439`);

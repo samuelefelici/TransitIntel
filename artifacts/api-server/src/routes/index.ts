@@ -30,6 +30,7 @@ import faresMinOdRouter from "./fares-min-od";
 import faresNodeAssignmentRouter from "./fares-node-assignment";
 import faresPolimetricheRouter from "./fares-polimetriche";
 import faresPolimetricheUfficialeRouter from "./fares-polimetriche-ufficiale";
+import nccRouter from "./ncc";
 import caronteRouter from "./caronte";
 import gtfsRtRouter from "./gtfs-rt";
 import operationsRouter from "./operations";
@@ -161,6 +162,7 @@ router.use(faresMinOdRouter);
 router.use(faresNodeAssignmentRouter);
 router.use(faresPolimetricheRouter);
 router.use(faresPolimetricheUfficialeRouter);
+router.use(nccRouter); // NCC: noleggio con conducente, costi dei conducenti secondo il CCNL
 router.use(depotsRouter);
 router.use(deadheadsRouter);
 router.use(deadheadArcsRouter);

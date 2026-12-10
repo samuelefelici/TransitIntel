@@ -66,6 +66,10 @@ const AREE_PER_PREFISSO: Array<[string, Area | Area[]]> = [
   ["/intermodal-optimizer", "turni"],
   // Tariffe
   ["/fares", "tariffe"],
+  // Noleggio con conducente: servizi, conducenti, località, import dello
+  // storico. Tariffe, contratti e chiusura del mese sono dell'amministratore
+  // (controllo nell'handler, routes/ncc.ts).
+  ["/ncc", "ncc"],
   // Esercizio (Mappa live + AVM). Il parco letto da SIRI serve solo alle due
   // pagine del modulo; il resto di /siri (paline Mizar, diagnostica) lo usa la
   // pagina Dati e integrazioni, aperta ad Analisi ed Esercizio. POST

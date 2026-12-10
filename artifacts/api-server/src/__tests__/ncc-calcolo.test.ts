@@ -63,7 +63,6 @@ describe("il servizio feriale di giorno", () => {
     expect(r.euro.indennitaNoleggio).toBe(14.5);   // impegno ≤ 5 h
     expect(r.euro.trasferta).toBe(6);              // residenza di servizio fuori sede
     expect(r.euro.totale).toBe(cent(r.euro.ordinario + 14.5 + 6));
-    expect(r.euro.fatturazione).toBe(cent(r.euro.totale * 1.1));
     expect(r.avvisi).toEqual([]);
   });
   it("fuori provincia il residuo conta al 40%", () => {

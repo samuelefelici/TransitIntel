@@ -1336,6 +1336,12 @@ jobs:
       # suo calendario.
       - name: Cancellare una categoria di validità in uso
         run: TEST_DATABASE_URL=$PG_APP/vuoto pnpm --filter @workspace/api-server exec vitest run src/__tests__/categorie-validita-db.test.ts
+      # NCC (migrazione 0069): tariffe e contratto dei conducenti solo
+      # dall'amministratore, nessuna risposta ai servizi per conto dell'utente,
+      # il mese chiuso congela i costi e non accetta modifiche, l'import dello
+      # storico prova senza scrivere ed è ripetibile.
+      - name: Noleggio con conducente sul database
+        run: TEST_DATABASE_URL=$PG_APP/vuoto pnpm --filter @workspace/api-server exec vitest run src/__tests__/ncc-db.test.ts
       # Test sul database rimasti fuori dalla CI (aggiunti nella 7.11): le
       # parti di giornata e i km, il periodo di un giorno, il roster (copri gli
       # scoperti, bilancia i carichi, rotazione dei turni, riposi dei calcoli
