@@ -1,5 +1,5 @@
 -- ════════════════════════════════════════════════════════════════════════
--- 0070 — Il connettore della bigliettazione (tappa 7.43)
+-- 0071 — Il connettore della bigliettazione (tappa 7.43)
 -- ────────────────────────────────────────────────────────────────────────
 -- La polimetrica della bigliettazione (0055) entra anche senza file. Un
 -- programma su un computer dell'azienda che vede il database della

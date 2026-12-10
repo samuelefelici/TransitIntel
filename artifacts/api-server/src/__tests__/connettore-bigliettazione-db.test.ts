@@ -1,6 +1,6 @@
 /**
  * Il connettore della bigliettazione, su un database vero (tappa 7.43,
- * migrazione 0070; TEST_DATABASE_URL, in CI come cerbero_app).
+ * migrazione 0071; TEST_DATABASE_URL, in CI come cerbero_app).
  *
  * Dal pannello si crea il connettore (la chiave si vede una volta sola) e si
  * chiede un aggiornamento; il connettore, con la sua chiave, chiede se c'è

@@ -1,5 +1,5 @@
 /**
- * Il connettore della bigliettazione (tappa 7.43, migrazione 0070).
+ * Il connettore della bigliettazione (tappa 7.43, migrazione 0071).
  *
  * Un programma su un computer dell'azienda che vede il database della
  * bigliettazione (artifacts/transitintel/public/strumenti/

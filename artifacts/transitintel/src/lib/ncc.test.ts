@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   bozzaDi, bozzaNuova, cellaCsv, csvRiepilogo, csvServizi, daPercentuale, datiDaBozza, durata, euro, giorno, hhmm, inPercentuale,
   leggiDurata, leggiEuro, leggiOra, leggiPatrono, mesiDaMostrare, nomeMese, orario, patronoLeggibile, perSalvare, unioniScelte,
-  bozzaTariffe, tariffeDaBozza,
+  bozzaTariffe, tariffeDaBozza, eViaggio, giorniTra, giornoDelViaggio, leggiPercentualePartTime, partTimeLeggibile, viaggioDaBozza,
   type MeseNcc, type ParametriNcc, type ServizioNcc,
 } from "./ncc";
 
@@ -10,7 +10,7 @@ const servizio: ServizioNcc = {
   id: "s1", data: "2026-11-02", conducenteId: "c1", conducente: "Rossi Mario", destinazione: "Roma",
   inizio: 7 * 60, fine: 13 * 60, preTurno: 15, guida: 300, altreMansioni: 0, postTurno: 5, pasti: 1, pastoRicevuta: 18.5,
   speseConRicevuta: 0, speseSenzaRicevuta: 0, giornataViaggio: false, aziendaFatturatrice: null, nota: "",
-  origine: "manuale", origineRif: null, costoFoglio: null, verificato: false,
+  origine: "manuale", origineRif: null, costoFoglio: null, verificato: false, viaggioId: null,
 };
 
 describe("orari e durate", () => {
@@ -64,7 +64,7 @@ describe("il modulo del servizio", () => {
     const r = datiDaBozza(bozzaDi(servizio));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    const { id: _i, conducente: _c, origine: _o, origineRif: _r, costoFoglio: _f, verificato: _v, ...atteso } = servizio;
+    const { id: _i, conducente: _c, origine: _o, origineRif: _r, costoFoglio: _f, verificato: _v, viaggioId: _g, ...atteso } = servizio;
     expect(r.dati).toEqual(atteso);
   });
   it("un servizio nuovo parte da oggi se il mese è questo, altrimenti dal primo", () => {
@@ -83,6 +83,44 @@ describe("il modulo del servizio", () => {
   it("la giornata di viaggio non ha orari", () => {
     const r = datiDaBozza({ ...bozzaNuova("2026-11", new Date(2026, 11, 10), "c1"), giornataViaggio: true, inizio: "07:00" });
     expect(r).toMatchObject({ ok: true, dati: { giornataViaggio: true, inizio: null, fine: null } });
+  });
+});
+
+describe("il viaggio di più giorni", () => {
+  const b = { ...bozzaNuova("2026-11", new Date(2026, 11, 10), "c1"), destinazione: " Parigi ", nota: "gita" };
+  it("un rientro dopo la partenza fa un viaggio; lo stesso giorno, o vuoto, no", () => {
+    expect(eViaggio(b)).toBe(false);
+    expect(eViaggio({ ...b, fino: "2026-11-01" })).toBe(false);
+    expect(eViaggio({ ...b, fino: "2026-11-03" })).toBe(true);
+  });
+  it("i giorni, la partenza e il rientro compresi, anche a cavallo dei mesi", () => {
+    expect(giorniTra("2026-10-30", "2026-11-02")).toBe(4);
+    expect(giorniTra("2026-11-02", "2026-11-02")).toBe(1);
+    expect(giorniTra("2026-11-03", "2026-11-02")).toBe(0);
+    expect(giornoDelViaggio("2026-11-01", { id: "v", dal: "2026-10-30", al: "2026-11-02", giorni: 4 })).toBe("Viaggio · giorno 3 di 4");
+  });
+  it("dal modulo all'API, o il primo errore", () => {
+    expect(viaggioDaBozza({ ...b, fino: "2026-11-04" })).toEqual({
+      ok: true, viaggio: { data: "2026-11-01", fino: "2026-11-04", conducenteId: "c1", destinazione: "Parigi", aziendaFatturatrice: null, nota: "gita" },
+    });
+    expect(viaggioDaBozza({ ...b, fino: "2026-11-01" })).toMatchObject({ ok: false, errore: expect.stringMatching(/rientro/) });
+    expect(viaggioDaBozza({ ...b, fino: "2026-12-15" })).toMatchObject({ ok: false, errore: expect.stringMatching(/31 giorni/) });
+    expect(viaggioDaBozza({ ...b, fino: "2026-11-04", conducenteId: "" })).toEqual({ ok: false, errore: "Scegli il conducente" });
+  });
+});
+
+describe("il part-time in percentuale del tempo pieno", () => {
+  it("si legge con la virgola o il punto, vuoto è il tempo pieno", () => {
+    expect(leggiPercentualePartTime("67,5")).toBe(67.5);
+    expect(leggiPercentualePartTime(" 50% ")).toBe(50);
+    expect(leggiPercentualePartTime("")).toBeNull();
+    expect(leggiPercentualePartTime("100")).toBeUndefined();
+    expect(leggiPercentualePartTime("0")).toBeUndefined();
+    expect(leggiPercentualePartTime("metà")).toBeUndefined();
+  });
+  it("si mostra con le ore al giorno su 6h40", () => {
+    expect(partTimeLeggibile(67.5)).toBe("67,5% · 4:30 al giorno");
+    expect(partTimeLeggibile(null)).toBe("tempo pieno");
   });
 });
 
@@ -147,7 +185,7 @@ describe("l'import", () => {
 
 describe("l'esportazione", () => {
   const mese: MeseNcc = {
-    mese: "2026-11", chiuso: false, parametri: ["2024-01-01"], totale: 150.5,
+    mese: "2026-11", chiuso: false, parametri: ["2024-01-01"], totale: 150.5, viaggi: [],
     righe: [{
       servizio: { ...servizio, destinazione: "Roma; centro" },
       luogo: { luoghi: [{ comune: "Roma", provincia: "RM" }], ignote: [], provincia: "RM", multipla: false },

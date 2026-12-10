@@ -5,6 +5,7 @@
  *
  *   - il riepilogo per conducente (quello che va alle paghe) e l'esportazione;
  *   - la verifica servizio per servizio (la colonna di controllo del foglio);
+ *   - i viaggi di più giorni: una riga per giornata, e si tolgono interi;
  *   - le destinazioni da riconoscere: senza la provincia l'inoperoso non si
  *     calcola, e la scheda Località le fa scegliere;
  *   - chiudere e riaprire il mese: solo l'amministratore.
@@ -17,8 +18,8 @@ import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
 import { SeScrive } from "@/hooks/use-sola-lettura";
 import {
-  VOCI, csvRiepilogo, csvServizi, durata, euro, giorno, luogoLeggibile, mesiDaMostrare, meseDi, nomeMese, orario,
-  type ConducenteNcc, type MeseInElenco, type MeseNcc, type ServizioNcc,
+  VOCI, csvRiepilogo, csvServizi, durata, euro, giorno, giornoDelViaggio, luogoLeggibile, mesiDaMostrare, meseDi, nomeMese, orario,
+  type ConducenteNcc, type MeseInElenco, type MeseNcc, type ServizioNcc, type ViaggioNcc,
 } from "@/lib/ncc";
 import { ServizioDialog } from "./ServizioDialog";
 import { CHIAVE, btn, btnPericolo, btnPrimario, campoStretto, rileggi, scarica, tabella, td, th } from "./comune";
@@ -44,8 +45,11 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
     onSuccess: () => rileggi(qc), onError: errore,
   });
   const cancella = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/ncc/servizi/${id}`, { method: "DELETE" }),
-    onSuccess: fatto("Servizio tolto"), onError: errore,
+    /* una giornata di un viaggio non si toglie da sola: si toglie il viaggio intero */
+    mutationFn: (s: ServizioNcc) => s.viaggioId
+      ? apiFetch(`/api/ncc/viaggi/${s.viaggioId}`, { method: "DELETE" })
+      : apiFetch(`/api/ncc/servizi/${s.id}`, { method: "DELETE" }),
+    onSuccess: (_r, s) => fatto(s.viaggioId ? "Viaggio tolto" : "Servizio tolto")(), onError: errore,
   });
   const chiudi = useMutation({
     mutationFn: () => apiFetch<{ servizi: number; totale: number }>(`/api/ncc/mesi/${mese}/chiusura`, { method: "POST" }),
@@ -58,6 +62,8 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
   });
 
   const m = dati.data;
+  const viaggi = useMemo(() => new Map<string, ViaggioNcc>((m?.viaggi ?? []).map(v => [v.id, v])), [m]);
+  const viaggioDi = (s: ServizioNcc) => (s.viaggioId ? viaggi.get(s.viaggioId) ?? null : null);
   const righe = useMemo(() => (m?.righe ?? []).filter(r =>
     (!chi || r.servizio.conducenteId === chi) && (!soloDaVerificare || !r.servizio.verificato) && (!soloAvvisi || r.costo.avvisi.length > 0)), [m, chi, soloDaVerificare, soloAvvisi]);
   const ignote = useMemo(() => {
@@ -87,7 +93,7 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
         <SeScrive>
           <button className={btnPrimario} disabled={chiuso} title={chiuso ? "Il mese è chiuso" : undefined}
             onClick={() => setModulo({ aperto: true, servizio: null })}>
-            <Plus className="w-3.5 h-3.5" /> Nuovo servizio
+            <Plus className="w-3.5 h-3.5" /> Nuovo servizio o viaggio
           </button>
         </SeScrive>
         <button className={btn} disabled={!m?.righe.length} onClick={() => m && scarica(`ncc-riepilogo-${mese}.csv`, csvRiepilogo(m))}>
@@ -221,7 +227,9 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
                               ? <div className="text-[10px] text-amber-300">da riconoscere: {luogo.ignote.filter(Boolean).join(", ") || "destinazione vuota"}</div>
                               : <div className="text-[10px] text-muted-foreground">{luogoLeggibile(luogo)}</div>}
                           </td>
-                          <td className={`${td} whitespace-nowrap tabular-nums`}>{orario(s)}</td>
+                          <td className={`${td} whitespace-nowrap tabular-nums`}>
+                            {viaggioDi(s) ? <span className="text-sky-300">{giornoDelViaggio(s.data, viaggioDi(s)!)}</span> : orario(s)}
+                          </td>
                           <td className={`${td} text-right tabular-nums`}>{durata(c.minuti.lavoro)}</td>
                           <td className={`${td} text-right tabular-nums font-medium`}>{euro(c.euro.totale)}</td>
                           <td className={td}>
@@ -247,8 +255,15 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
                                   </button>
                                 </SeScrive>
                                 <SeScrive nascosto>
-                                  <button className="p-1 rounded hover:bg-rose-500/20 text-rose-300" title="Togli" aria-label="Togli il servizio" disabled={cancella.isPending}
-                                    onClick={() => { if (confirm(`Togliere il servizio di ${s.conducente} del ${giorno(s.data)}? Non si recupera.`)) cancella.mutate(s.id); }}>
+                                  <button className="p-1 rounded hover:bg-rose-500/20 text-rose-300" title={s.viaggioId ? "Togli il viaggio intero" : "Togli"}
+                                    aria-label={s.viaggioId ? "Togli il viaggio intero" : "Togli il servizio"} disabled={cancella.isPending}
+                                    onClick={() => {
+                                      const v = viaggioDi(s);
+                                      const domanda = v
+                                        ? `Togliere il viaggio di ${s.conducente} dal ${giorno(v.dal)} al ${giorno(v.al)} (${v.giorni} giornate, anche quelle degli altri mesi)? Non si recupera.`
+                                        : `Togliere il servizio di ${s.conducente} del ${giorno(s.data)}? Non si recupera.`;
+                                      if (confirm(domanda)) cancella.mutate(s);
+                                    }}>
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </SeScrive>
@@ -277,6 +292,7 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
                                 {s.speseSenzaRicevuta > 0 && <div>Spese senza ricevuta (non rimborsate) <b className="tabular-nums">{euro(s.speseSenzaRicevuta)}</b></div>}
                                 {s.costoFoglio !== null && <div>Costo nel foglio importato <b className="tabular-nums">{euro(s.costoFoglio)}</b></div>}
                                 {s.aziendaFatturatrice && <div>Azienda fatturatrice <b>{s.aziendaFatturatrice}</b></div>}
+                                {viaggioDi(s) && <div className="col-span-2">Viaggio dal <b>{giorno(viaggioDi(s)!.dal)}</b> al <b>{giorno(viaggioDi(s)!.al)}</b>: {viaggioDi(s)!.giorni} giornate convenzionali</div>}
                                 {s.nota && <div className="col-span-2">Nota: {s.nota}</div>}
                               </div>
                               {c.avvisi.length > 0 && (
@@ -295,7 +311,8 @@ export function ServiziMese({ onRiconosci }: { onRiconosci: (testo: string) => v
         </>
       )}
 
-      <ServizioDialog aperto={modulo.aperto} mese={mese} servizio={modulo.servizio} conducenti={conducenti.data ?? []}
+      <ServizioDialog aperto={modulo.aperto} mese={mese} servizio={modulo.servizio}
+        viaggio={modulo.servizio ? viaggioDi(modulo.servizio) : null} conducenti={conducenti.data ?? []}
         onClose={() => setModulo({ aperto: false, servizio: null })} />
     </div>
   );

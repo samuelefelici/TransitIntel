@@ -111,7 +111,7 @@ export function Tariffe() {
               <span className={etichetta}>Valgono dal</span>
               <input type="date" className={campo} value={bozza.validoDal} disabled={!nuova} onChange={e => imposta("validoDal", e.target.value)} />
             </label>
-            {casella("provinciaSede", "Provincia della sede", "decide l'inoperoso in provincia o fuori")}
+            {casella("provinciaSede", "Provincia della sede", "l'inoperoso di chi non ha ancora la residenza di servizio")}
             {casella("patrono", "Patrono della sede", "giorno/mese, festivo come le festività (CCNL art. 29)", { placeholder: "GG/MM" })}
           </fieldset>
           <fieldset className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -119,16 +119,16 @@ export function Tariffe() {
             {casella("tariffaOraria", "Tariffa oraria (€)", "retribuzione oraria del lavoro ordinario")}
             {casella("maggiorazioneFestivo", "Maggiorazione festiva (%)")}
             {casella("maggiorazioneNotturno", "Maggiorazione notturna (%)", "non si somma alla festiva")}
-            {casella("maggiorazioneSupplementare", "Supplementari del part-time (%)")}
+            {casella("maggiorazioneSupplementare", "Supplementari del part-time (%)", "oltre la sua quota di 6h40 al giorno")}
             {casella("notturnoDalle", "Notturno dalle", undefined, { type: "time" })}
             {casella("notturnoAlle", "Notturno alle", undefined, { type: "time" })}
-            {casella("inoperosoInProvincia", "Inoperoso in provincia (%)", "quota del tempo inoperoso che conta come lavoro")}
+            {casella("inoperosoInProvincia", "Inoperoso in provincia (%)", "quota del tempo inoperoso che conta come lavoro, nella provincia della residenza del conducente")}
             {casella("inoperosoFuoriProvincia", "Inoperoso fuori provincia (%)")}
             {casella("minutiPerPasto", "Durata del pasto", "non è lavoro (ore:minuti)")}
           </fieldset>
           <fieldset className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <legend className="text-[12px] font-semibold mb-1">Indennità e rimborsi dell'azienda</legend>
-            {casella("trasferta", "Trasferta (€ a servizio)", "a chi ha la residenza di servizio fuori dalla sede")}
+            {casella("trasferta", "Trasferta (€ a servizio)", "a chi ha la residenza di servizio fuori dalla sede, anche per ogni giornata di viaggio")}
             {casella("pastoMassimo", "Pasto, massimo rimborsato (€)", "solo con la ricevuta")}
             <div className="col-span-2 space-y-1">
               <span className={etichetta}>Indennità di noleggio, per fasce d'impegno (nastro)</span>

@@ -15,6 +15,8 @@ export const etichetta = "text-[11px] text-muted-foreground";
 export const tabella = "w-full text-[12px] border-collapse";
 export const th = "px-2 py-1.5 text-left font-medium text-muted-foreground whitespace-nowrap";
 export const td = "px-2 py-1.5 align-top";
+/** Testo o spunta nella riga di una tabella con campi alti 8: in linea con il centro del campo. */
+export const tdAccanto = "px-2 pt-3.5 pb-1.5 align-top";
 
 /** Scarica un testo come file (l'esportazione CSV). */
 export function scarica(nome: string, testo: string, tipo = "text/csv;charset=utf-8"): void {

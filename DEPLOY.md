@@ -2361,7 +2361,7 @@ nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
 
-### Il connettore della bigliettazione: la polimetrica senza file (tappa 7.43, migrazione 0070)
+### Il connettore della bigliettazione: la polimetrica senza file (tappa 7.43, migrazione 0071)
 
 Con la 7.42 i due file della polimetrica li prepara uno script, ma vanno
 comunque scaricati e caricati a mano. Ora c'è un **connettore**: un
@@ -2423,7 +2423,7 @@ tabelle e dati inventati: installazione, aggiornamento, struttura diversa,
 chiave revocata. Su Windows va provato la prima volta col computer vero
 (PowerShell 5.1 e l'attività pianificata).
 
-- Migrazione **0070**: tabella `connettore_bigliettazione` (una riga sola:
+- Migrazione **0071**: tabella `connettore_bigliettazione` (una riga sola:
   impronta della chiave, l'aggiornamento chiesto, l'ultimo esito, l'ultimo
   contatto), di `cerbero_owner`, nel registro delle modifiche (della chiave
   solo il nome della colonna; l'ultimo contatto escluso, cambia ogni minuto).

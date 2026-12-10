@@ -5,8 +5,9 @@
  * Area «ncc» (lib/permessi-rotte.ts): lettura per i GET, scrittura per il
  * resto. In più, solo l'amministratore di sistema:
  *   - le tariffe e le regole (costi unitari, inoperoso, indennità…);
- *   - il contratto dei conducenti (part-time, minuti al giorno, residenza
- *     di servizio fuori sede);
+ *   - le residenze di servizio (e quale è la sede);
+ *   - il contratto dei conducenti (percentuale di part-time, residenza di
+ *     servizio);
  *   - la chiusura e la riapertura di un mese.
  * Nomi, orari e costi dei conducenti sono dati del personale: nessuna rotta
  * risponde a un servizio che agisce per conto dell'utente (Argos).
@@ -14,8 +15,12 @@
  *   GET    /api/ncc/parametri                 tariffe in vigore e storiche, e il modello di partenza
  *   PUT    /api/ncc/parametri/:validoDal      (admin) salva le tariffe valide da quel giorno
  *   DELETE /api/ncc/parametri/:validoDal      (admin)
+ *   GET    /api/ncc/residenze                 le residenze di servizio, e se manca la sede
+ *   POST   /api/ncc/residenze                 (admin) {nome, comune, provincia, sede}
+ *   PUT    /api/ncc/residenze/:id             (admin)
+ *   DELETE /api/ncc/residenze/:id             (admin) solo se nessun conducente ce l'ha
  *   GET    /api/ncc/conducenti
- *   POST   /api/ncc/conducenti                il contratto solo l'admin
+ *   POST   /api/ncc/conducenti                {cognome, nomeProprio, …}; il contratto solo l'admin
  *   PATCH  /api/ncc/conducenti/:id            il contratto solo l'admin
  *   GET    /api/ncc/localita                  destinazioni dell'azienda → comune e provincia
  *   PUT    /api/ncc/localita                  {testo, comune, provincia, nota}
@@ -27,6 +32,9 @@
  *   PUT    /api/ncc/servizi/:id
  *   DELETE /api/ncc/servizi/:id
  *   POST   /api/ncc/servizi/:id/verifica      {verificato}
+ *   POST   /api/ncc/viaggi                    {data, fino, conducenteId, destinazione, …}: un giorno per giorno
+ *   PUT    /api/ncc/viaggi/:id                nuove date, conducente, destinazione, azienda
+ *   DELETE /api/ncc/viaggi/:id                tutti i giorni del viaggio
  *   POST   /api/ncc/mesi/:mese/chiusura       (admin) congela i costi del mese
  *   DELETE /api/ncc/mesi/:mese/chiusura       (admin) lo riapre
  *   POST   /api/ncc/import/prova              file .xlsx (+ scelte) → cosa succederebbe, senza scrivere
@@ -43,10 +51,11 @@ import { legaContesto } from "../lib/contesto-http";
 import { ErroreXlsx } from "../lib/xlsx-leggi";
 import { erroreLeggibile } from "../middlewares/errori-interni";
 import {
-  CAMPI_CONTRATTO, DatiConducente, DatiLocalita, DatiServizio, RifiutoNcc,
-  cancellaLocalita, cancellaParametri, cancellaServizio, chiudiMese, creaConducente, creaServizio, erroriNcc,
-  idValido, leggiConducenti, leggiLocalita, leggiMese, leggiParametri, meseValido, modificaConducente,
-  modificaServizio, riapriMese, salvaLocalita, salvaParametri, verificaServizio,
+  CAMPI_CONTRATTO, DatiConducente, DatiLocalita, DatiResidenza, DatiServizio, DatiViaggio, RifiutoNcc,
+  cancellaLocalita, cancellaParametri, cancellaResidenza, cancellaServizio, cancellaViaggio, chiudiMese, creaConducente,
+  creaServizio, creaViaggio, erroriNcc, idValido, leggiConducenti, leggiLocalita, leggiMese, leggiParametri, leggiResidenze,
+  meseValido, modificaConducente, modificaServizio, modificaViaggio, riapriMese, salvaLocalita, salvaParametri,
+  salvaResidenza, verificaServizio,
 } from "../lib/ncc/archivio";
 import { applicaImport, provaImport } from "../lib/ncc/archivio-import";
 import { cercaComuni, chiave } from "../lib/ncc/luoghi";
@@ -72,6 +81,7 @@ function rispondi(res: Response, e: any, contesto: string): void {
   const code = e?.cause?.code ?? e?.code;
   if (code === "22021" || code === "22P05" || code === "22001") { res.status(400).json({ error: "Testo non valido o troppo lungo" }); return; }
   if (code === "23514") { res.status(400).json({ error: "Valori fuori dai limiti ammessi" }); return; }
+  if (code === "22007" || code === "22008") { res.status(400).json({ error: "Data non valida" }); return; }
   if (code === "40P01" || code === "55P03") { res.status(409).json({ error: "Qualcun altro sta modificando gli stessi dati: riprova" }); return; }
   /* solo codice e vincolo: il messaggio di drizzle contiene i parametri, cioè nomi e orari */
   console.error("[ncc] %s:", contesto, code ?? e?.name ?? "errore", e?.cause?.constraint ?? "");
@@ -105,6 +115,43 @@ router.delete("/ncc/parametri/:validoDal", requireAdmin, async (req, res): Promi
   catch (e) { rispondi(res, e, "cancella tariffe"); }
 });
 
+/* ── Residenze di servizio ────────────────────────────────────────────────── */
+
+router.get("/ncc/residenze", async (_req, res): Promise<void> => {
+  try {
+    const residenze = await leggiResidenze();
+    const problemi = residenze.length && !residenze.some(r => r.sede)
+      ? ["Nessuna residenza è la sede: tutti i conducenti con una residenza hanno la trasferta"] : [];
+    res.json({ residenze, problemi });
+  } catch (e) { rispondi(res, e, "residenze"); }
+});
+
+function datiResidenza(req: Request): DatiResidenza {
+  const p = DatiResidenza.safeParse(req.body ?? {});
+  if (!p.success) throw new RifiutoNcc(400, erroriNcc(p.error));
+  return p.data;
+}
+
+router.post("/ncc/residenze", requireAdmin, async (req, res): Promise<void> => {
+  try { res.status(201).json({ residenza: await salvaResidenza(null, datiResidenza(req)) }); }
+  catch (e) { rispondi(res, e, "nuova residenza"); }
+});
+
+router.put("/ncc/residenze/:id", requireAdmin, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Residenza non trovata");
+    res.json({ residenza: await salvaResidenza(req.params.id, datiResidenza(req)) });
+  } catch (e) { rispondi(res, e, "modifica residenza"); }
+});
+
+router.delete("/ncc/residenze/:id", requireAdmin, async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Residenza non trovata");
+    await cancellaResidenza(req.params.id);
+    res.json({ ok: true });
+  } catch (e) { rispondi(res, e, "cancella residenza"); }
+});
+
 /* ── Conducenti ───────────────────────────────────────────────────────────── */
 
 router.get("/ncc/conducenti", async (_req, res): Promise<void> => {
@@ -116,7 +163,7 @@ function datiConducente(req: Request): DatiConducente {
   const p = DatiConducente.safeParse(req.body ?? {});
   if (!p.success) throw new RifiutoNcc(400, erroriNcc(p.error));
   const contratto = CAMPI_CONTRATTO.filter(k => p.data[k] !== undefined);
-  if (contratto.length && !admin(req)) throw new RifiutoNcc(403, "Il contratto del conducente (part-time, ore, residenza di servizio) lo decide l'amministratore");
+  if (contratto.length && !admin(req)) throw new RifiutoNcc(403, "Il contratto del conducente (part-time, residenza di servizio) lo decide l'amministratore");
   return p.data;
 }
 
@@ -218,6 +265,34 @@ router.post("/ncc/servizi/:id/verifica", async (req, res): Promise<void> => {
     await verificaServizio(req.params.id, v);
     res.json({ ok: true });
   } catch (e) { rispondi(res, e, "verifica servizio"); }
+});
+
+/* ── Viaggi di più giorni ─────────────────────────────────────────────────── */
+
+function datiViaggio(req: Request): DatiViaggio {
+  const p = DatiViaggio.safeParse(req.body ?? {});
+  if (!p.success) throw new RifiutoNcc(400, erroriNcc(p.error));
+  return p.data;
+}
+
+router.post("/ncc/viaggi", async (req, res): Promise<void> => {
+  try { res.status(201).json({ viaggio: await creaViaggio(datiViaggio(req)) }); }
+  catch (e) { rispondi(res, e, "nuovo viaggio"); }
+});
+
+router.put("/ncc/viaggi/:id", async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Viaggio non trovato");
+    res.json({ viaggio: await modificaViaggio(req.params.id, datiViaggio(req)) });
+  } catch (e) { rispondi(res, e, "modifica viaggio"); }
+});
+
+router.delete("/ncc/viaggi/:id", async (req, res): Promise<void> => {
+  try {
+    if (!idValido(req.params.id)) throw new RifiutoNcc(404, "Viaggio non trovato");
+    await cancellaViaggio(req.params.id);
+    res.json({ ok: true });
+  } catch (e) { rispondi(res, e, "cancella viaggio"); }
 });
 
 router.post("/ncc/mesi/:mese/chiusura", requireAdmin, async (req, res): Promise<void> => {

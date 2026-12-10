@@ -12,8 +12,9 @@
  * da una data (`validoDal`) e i servizi si calcolano con quello in vigore il
  * giorno del servizio. Così un aumento non riscrive i mesi già chiusi.
  *
- * Qui non c'è calcolo: tipi, valori di partenza, controllo dei parametri e il
- * calendario dei giorni festivi. Il calcolo è in calcolo.ts.
+ * Qui non c'è calcolo: tipi, valori di partenza, controllo dei parametri, la
+ * giornata del part-time e il calendario dei giorni festivi. Il calcolo è in
+ * calcolo.ts.
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { italianHolidays } from "../day-classifier";
@@ -34,12 +35,12 @@ export interface ParametriNcc {
   maggiorazioneFestivo: number;
   /** CCNL art. 28 c. 5: lavoro notturno (22–6) */
   maggiorazioneNotturno: number;
-  /** CCNL art. 20 c. 6: ore supplementari del part-time */
+  /** CCNL art. 20 c. 6: ore supplementari del part-time (oltre la sua quota di 6h40 al giorno) */
   maggiorazioneSupplementare: number;
   /** CCNL art. 26 A c): quota del tempo inoperoso che conta come lavoro, in provincia e fuori */
   inoperosoInProvincia: number;
   inoperosoFuoriProvincia: number;
-  /** la provincia della sede legale (sigla), che decide «in provincia» per l'inoperoso */
+  /** la provincia della sede (sigla): per l'inoperoso dei conducenti senza residenza di servizio scelta */
   provinciaSede: string;
   /** CCNL art. 28 c. 2: inizio e fine della fascia notturna, in minuti dalla mezzanotte */
   notturnoDalle: number;
@@ -94,13 +95,30 @@ export const PARAMETRI_INIZIALI: ParametriNcc = Object.freeze({
   giornataViaggio: { minutiConvenzionali: 400, quoteOrarie: 4, maggiorazioneQuote: 0.2, indennitaNoleggio: 58 },
 }) as ParametriNcc;
 
+/**
+ * La giornata del tempo pieno, base del part-time: 40 ore la settimana su 6
+ * giorni, cioè 6h40. Un part-time al 67,5% ha 4h30 al giorno; oltre, le ore
+ * sono supplementari.
+ */
+export const GIORNATA_TEMPO_PIENO = 400;
+
+/** I minuti al giorno di un part-time alla `percentuale` (di 100) del tempo pieno. */
+export function minutiPartTime(percentuale: number): number {
+  return Math.round((percentuale * GIORNATA_TEMPO_PIENO) / 100);
+}
+
 /** Il contratto del conducente, per quel che serve al costo. */
 export interface ConducenteNcc {
   id: string;
-  /** part-time: oltre `minutiGiornalieri` di lavoro al giorno le ore sono supplementari */
-  partTime: boolean;
-  minutiGiornalieri: number | null;
-  /** la residenza di servizio è fuori dalla sede: ha la trasferta */
+  /** part-time: la percentuale del tempo pieno (67,5 = 4h30 al giorno); null = tempo pieno */
+  percentualePartTime: number | null;
+  /**
+   * la provincia (sigla) della residenza di servizio: decide «in provincia»
+   * per l'inoperoso (CCNL art. 26 A c). null = residenza non scelta: vale la
+   * provincia della sede, con un avviso
+   */
+  provinciaResidenza: string | null;
+  /** la residenza di servizio non è la sede: ha la trasferta */
   residenzaFuoriSede: boolean;
 }
 

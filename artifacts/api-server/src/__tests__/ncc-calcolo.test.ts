@@ -5,7 +5,9 @@
  */
 import { describe, it, expect } from "vitest";
 import { calcolaServizi, type ServizioNcc } from "../lib/ncc/calcolo";
-import { PARAMETRI_INIZIALI, controllaParametri, giornoFestivo, parametriDelGiorno, type ConducenteNcc, type ParametriNcc } from "../lib/ncc/regole";
+import {
+  PARAMETRI_INIZIALI, controllaParametri, giornoFestivo, minutiPartTime, parametriDelGiorno, type ConducenteNcc, type ParametriNcc,
+} from "../lib/ncc/regole";
 
 /* provincia della sede e patrono sono dati dell'azienda: nei test, una sede in provincia «AN» col patrono il 4 maggio */
 const P: ParametriNcc = { ...PARAMETRI_INIZIALI, provinciaSede: "AN", patrono: ["05-04"] };
@@ -19,7 +21,8 @@ function servizio(x: Partial<ServizioNcc> = {}): ServizioNcc {
     pasti: 0, pastoRicevuta: null, speseConRicevuta: 0, ...x,
   };
 }
-const pieno: ConducenteNcc = { id: "c1", partTime: false, minutiGiornalieri: null, residenzaFuoriSede: true };
+/* tempo pieno, residenza di servizio in provincia «AN» ma non nella sede: ha la trasferta */
+const pieno: ConducenteNcc = { id: "c1", percentualePartTime: null, provinciaResidenza: "AN", residenzaFuoriSede: true };
 const conducenti = (c: ConducenteNcc = pieno) => new Map([[c.id, c]]);
 const uno = (s: Partial<ServizioNcc>, c?: ConducenteNcc, p: ParametriNcc[] = [P]) => calcolaServizi([servizio(s)], conducenti(c), p)[0];
 
@@ -76,6 +79,16 @@ describe("il servizio feriale di giorno", () => {
   it("chi ha la residenza di servizio in sede non ha la trasferta", () => {
     expect(uno({}, { ...pieno, residenzaFuoriSede: false }).euro.trasferta).toBe(0);
   });
+  it("«in provincia» è quella della residenza di servizio del conducente (art. 26 A c)", () => {
+    const pesarese: ConducenteNcc = { ...pieno, provinciaResidenza: "PU" };
+    expect(uno({ provinciaDestinazione: "PU" }, pesarese).minuti.inoperoso).toBe(9);    // 15% di 60
+    expect(uno({ provinciaDestinazione: "AN" }, pesarese).minuti.inoperoso).toBe(24);   // 40%: fuori dalla sua provincia
+  });
+  it("senza residenza scelta vale la provincia della sede, e lo dice", () => {
+    const r = uno({}, { ...pieno, provinciaResidenza: null });
+    expect(r.minuti.inoperoso).toBe(9);
+    expect(r.avvisi.join()).toMatch(/residenza di servizio da scegliere/);
+  });
   it("le fasce dell'indennità di noleggio seguono il nastro", () => {
     expect(uno({ fine: h(12, 1) }).euro.indennitaNoleggio).toBe(29);
     expect(uno({ inizio: h(6), fine: h(18) }).euro.indennitaNoleggio).toBe(43.5);
@@ -113,7 +126,8 @@ describe("notte e festivi (art. 28): fasce per minuto, maggiorazioni non cumulab
 });
 
 describe("il part-time (art. 20): ore supplementari al +10%, per giornata", () => {
-  const part: ConducenteNcc = { id: "c1", partTime: true, minutiGiornalieri: 270, residenzaFuoriSede: true };
+  /* 67,5% di 6h40 = 4h30 al giorno */
+  const part: ConducenteNcc = { ...pieno, percentualePartTime: 67.5 };
   it("oltre l'orario giornaliero, sommando i servizi del giorno, sull'ultimo servizio", () => {
     const servizi = [
       servizio({ id: "mattina", inizio: h(7), fine: h(9), guida: 80, altreMansioni: 20 }),   // lavoro 120
@@ -128,12 +142,15 @@ describe("il part-time (art. 20): ore supplementari al +10%, per giornata", () =
     expect(uno({ inizio: h(6), fine: h(18), guida: 600 }).minuti.supplementari).toBe(0);
   });
   it("il 10% è assorbito dove c'è già il festivo (non cumulabili)", () => {
-    const r = uno({ data: "2026-11-08" }, { ...part, minutiGiornalieri: 200 });
+    const r = uno({ data: "2026-11-08" }, { ...part, percentualePartTime: 50 });   // 3h20
     expect(r.minuti.supplementari).toBe(49);
     expect(r.euro.supplementari).toBe(0);
   });
-  it("un part-time senza orario giornaliero lo dice", () => {
-    expect(uno({}, { ...part, minutiGiornalieri: null }).avvisi.join()).toMatch(/senza orario giornaliero/);
+  it("la giornata del part-time è la sua percentuale di 6h40 (40 ore su 6 giorni)", () => {
+    expect(minutiPartTime(67.5)).toBe(270);
+    expect(minutiPartTime(50)).toBe(200);
+    expect(minutiPartTime(100)).toBe(400);
+    expect(uno({}, { ...part, percentualePartTime: 60 }).minuti.supplementari).toBe(9);   // 249 − 240
   });
 });
 
@@ -171,7 +188,12 @@ describe("la giornata di un viaggio di più giorni (art. 26 A)", () => {
     expect(r.euro.ordinario).toBe(cent(400 / 60 * 19.21));
     expect(r.euro.quoteViaggio).toBe(cent(4 * 19.21 * 1.2));
     expect(r.euro.indennitaNoleggio).toBe(58);
-    expect(r.avvisi.join()).toMatch(/giornata di viaggio/);
+    expect(r.euro.trasferta).toBe(6);
+    expect(r.avvisi).toEqual([]);
+  });
+  it("niente inoperoso né ore supplementari: le quote orarie compensano tutto", () => {
+    const r = uno({ giornataViaggio: true, provinciaDestinazione: "RM" }, { ...pieno, percentualePartTime: 50 });
+    expect(r.minuti).toMatchObject({ inoperoso: 0, supplementari: 0, lavoro: 400 });
   });
   it("di domenica è festiva", () => {
     expect(uno({ giornataViaggio: true, data: "2026-02-08" }).euro.maggiorazioni).toBe(cent(400 / 60 * 19.21 * 0.5));
