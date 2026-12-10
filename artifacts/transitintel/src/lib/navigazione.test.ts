@@ -166,8 +166,17 @@ describe("il menu dei ruoli aziendali", () => {
 
   it("Amministrazione: tutto tranne l'Analisi", () => {
     const m = menu(conRuoli("amministrazione"));
-    expect(Object.keys(m)).toEqual(["Oggi", "Rete e orari", "Turni", "Pubblicazione", "Personale", "Esercizio", "Flotta", "Tariffe", "Amministrazione"]);
+    expect(Object.keys(m)).toEqual(["Oggi", "Rete e orari", "Turni", "Pubblicazione", "Personale", "Esercizio", "Flotta", "Tariffe", "NCC", "Amministrazione"]);
+    expect(m["NCC"]).toEqual(["Noleggio con conducente"]);
     expect(m["Amministrazione"]).not.toContain("Utenti e accessi");
+  });
+
+  it("il noleggio con conducente è solo dell'Amministrazione", () => {
+    for (const r of ["pianificatore", "ufficio_turni", "capo_deposito", "centrale_operativa", "officina"] as const) {
+      expect(menu(conRuoli(r))["NCC"], r).toBeUndefined();
+    }
+    expect(menu(con(...TUTTI))["NCC"]).toBeUndefined();
+    expect(voceAttiva("/ncc", sezioniVisibili(() => true, true))).toBe("/ncc");
   });
 
   it("nessun ruolo apre l'Analisi né le pagine dell'amministratore di sistema", () => {

@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+import {
+  bozzaDi, bozzaNuova, cellaCsv, csvRiepilogo, csvServizi, daPercentuale, datiDaBozza, durata, euro, giorno, hhmm, inPercentuale,
+  leggiDurata, leggiEuro, leggiOra, leggiPatrono, mesiDaMostrare, nomeMese, orario, patronoLeggibile, perSalvare, unioniScelte,
+  bozzaTariffe, tariffeDaBozza,
+  type MeseNcc, type ParametriNcc, type ServizioNcc,
+} from "./ncc";
+
+const servizio: ServizioNcc = {
+  id: "s1", data: "2026-11-02", conducenteId: "c1", conducente: "Rossi Mario", destinazione: "Roma",
+  inizio: 7 * 60, fine: 13 * 60, preTurno: 15, guida: 300, altreMansioni: 0, postTurno: 5, pasti: 1, pastoRicevuta: 18.5,
+  speseConRicevuta: 0, speseSenzaRicevuta: 0, giornataViaggio: false, aziendaFatturatrice: null, nota: "",
+  origine: "manuale", origineRif: null, costoFoglio: null, verificato: false,
+};
+
+describe("orari e durate", () => {
+  it("si scrivono e si rileggono", () => {
+    expect(hhmm(7 * 60 + 5)).toBe("07:05");
+    expect(hhmm(1440 + 20)).toBe("00:20");
+    expect(hhmm(null)).toBe("");
+    expect(leggiOra("7")).toBe(420);
+    expect(leggiOra("07:05")).toBe(425);
+    expect(leggiOra("7.30")).toBe(450);
+    expect(leggiOra("24:00")).toBeNull();
+    expect(leggiOra("7:60")).toBeNull();
+    expect(leggiOra("")).toBeNull();
+    expect(durata(320)).toBe("5:20");
+    expect(durata(1500)).toBe("25:00");
+    expect(leggiDurata("1:30")).toBe(90);
+    expect(leggiDurata("90")).toBe(90);
+    expect(leggiDurata("")).toBe(0);
+    expect(leggiDurata("1:75")).toBeNull();
+    expect(leggiDurata("25:00")).toBeNull();
+  });
+  it("l'orario del servizio, anche oltre la mezzanotte, e la giornata di viaggio", () => {
+    expect(orario(servizio)).toBe("07:00–13:00");
+    expect(orario({ inizio: 22 * 60, fine: 2 * 60, giornataViaggio: false })).toBe("22:00–02:00 +1");
+    expect(orario({ inizio: null, fine: null, giornataViaggio: true })).toBe("giornata di viaggio");
+  });
+});
+
+describe("importi, mesi e giorni", () => {
+  it("euro all'italiana, in lettura e in scrittura", () => {
+    expect(euro(12345.5).replace(/\s/g, " ")).toBe("12.345,50 €");
+    expect(leggiEuro("12,50")).toBe(12.5);
+    expect(leggiEuro("€ 1.234,56")).toBe(1234.56);
+    expect(leggiEuro("12.5")).toBe(12.5);
+    expect(leggiEuro("")).toBe(0);
+    expect(leggiEuro("-3")).toBeNull();
+    expect(leggiEuro("dodici")).toBeNull();
+  });
+  it("il nome del mese e del giorno", () => {
+    expect(nomeMese("2026-11")).toBe("novembre 2026");
+    expect(giorno("2026-11-02")).toBe("lun 02/11");
+  });
+  it("i mesi da offrire: con servizi, chiusi e quello di oggi, dal più recente", () => {
+    const m = mesiDaMostrare([{ mese: "2025-09", servizi: 71, daVerificare: 0, chiusoIl: "2026-10-01T10:00:00Z" }], new Date(2026, 11, 10));
+    expect(m.map(x => x.mese)).toEqual(["2026-12", "2025-09"]);
+  });
+});
+
+describe("il modulo del servizio", () => {
+  it("andata e ritorno: dal servizio al modulo e di nuovo all'API, uguale", () => {
+    const r = datiDaBozza(bozzaDi(servizio));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const { id: _i, conducente: _c, origine: _o, origineRif: _r, costoFoglio: _f, verificato: _v, ...atteso } = servizio;
+    expect(r.dati).toEqual(atteso);
+  });
+  it("un servizio nuovo parte da oggi se il mese è questo, altrimenti dal primo", () => {
+    expect(bozzaNuova("2026-12", new Date(2026, 11, 10)).data).toBe("2026-12-10");
+    expect(bozzaNuova("2026-11", new Date(2026, 11, 10)).data).toBe("2026-11-01");
+  });
+  it("dice il primo errore, con le parole del modulo", () => {
+    const b = bozzaNuova("2026-11", new Date(2026, 11, 10), "c1");
+    expect(datiDaBozza({ ...b, conducenteId: "" })).toEqual({ ok: false, errore: "Scegli il conducente" });
+    expect(datiDaBozza(b)).toMatchObject({ ok: false, errore: expect.stringMatching(/inizio/) });
+    expect(datiDaBozza({ ...b, inizio: "07:00", fine: "07:00" })).toMatchObject({ ok: false, errore: "Inizio e fine coincidono" });
+    expect(datiDaBozza({ ...b, inizio: "07:00", fine: "09:00", guida: "1h" })).toMatchObject({ ok: false, errore: expect.stringMatching(/guida/) });
+    expect(datiDaBozza({ ...b, inizio: "07:00", fine: "09:00", pasti: "9" })).toMatchObject({ ok: false, errore: "Pasti: da 0 a 5" });
+    expect(datiDaBozza({ ...b, inizio: "07:00", fine: "09:00", speseConRicevuta: "boh" })).toMatchObject({ ok: false, errore: expect.stringMatching(/spese con ricevuta/) });
+  });
+  it("la giornata di viaggio non ha orari", () => {
+    const r = datiDaBozza({ ...bozzaNuova("2026-11", new Date(2026, 11, 10), "c1"), giornataViaggio: true, inizio: "07:00" });
+    expect(r).toMatchObject({ ok: true, dati: { giornataViaggio: true, inizio: null, fine: null } });
+  });
+});
+
+describe("le tariffe nel modulo", () => {
+  it("percentuali e patrono", () => {
+    expect(inPercentuale(0.25)).toBe("25");
+    expect(inPercentuale(0.155)).toBe("15,5");
+    expect(daPercentuale("25")).toBe(0.25);
+    expect(daPercentuale("15,5 %")).toBe(0.155);
+    expect(daPercentuale("%10%")).toBe(0.1);
+    expect(daPercentuale("")).toBeNull();
+    expect(patronoLeggibile("05-04")).toBe("04/05");
+    expect(leggiPatrono("4/5")).toEqual(["05-04"]);
+    expect(leggiPatrono("")).toEqual([]);
+    expect(leggiPatrono("31/13")).toBeNull();
+  });
+  it("si salvano senza data e senza i problemi", () => {
+    const p = { validoDal: "2024-01-01", tariffaOraria: 19.21, problemi: ["x"] } as unknown as ParametriNcc;
+    expect(perSalvare(p)).toEqual({ tariffaOraria: 19.21 });
+  });
+});
+
+describe("il modulo delle tariffe", () => {
+  const p: ParametriNcc = {
+    validoDal: "2024-01-01", tariffaOraria: 19.21, maggiorazioneFestivo: 0.5, maggiorazioneNotturno: 0.25, maggiorazioneSupplementare: 0.1,
+    inoperosoInProvincia: 0.15, inoperosoFuoriProvincia: 0.4, provinciaSede: "RM", notturnoDalle: 1320, notturnoAlle: 360, patrono: ["06-29"],
+    trasferta: 6, indennitaNoleggio: [{ finoOre: 5, euro: 14.5 }, { finoOre: 8, euro: 29 }, { finoOre: null, euro: 58 }],
+    pastoMassimo: 20, minutiPerPasto: 60,
+    giornataViaggio: { minutiConvenzionali: 400, quoteOrarie: 4, maggiorazioneQuote: 0.2, indennitaNoleggio: 58 },
+  };
+  it("andata e ritorno uguale", () => {
+    const b = bozzaTariffe(p);
+    expect(b).toMatchObject({ tariffaOraria: "19,21", maggiorazioneNotturno: "25", notturnoDalle: "22:00", patrono: "29/06", viaggioMinuti: "6:40" });
+    expect(tariffeDaBozza(b)).toEqual({ ok: true, parametri: p });
+  });
+  it("gli errori, con le parole del modulo", () => {
+    const b = bozzaTariffe(p);
+    expect(tariffeDaBozza({ ...b, provinciaSede: "R" })).toEqual({ ok: false, errore: "Provincia della sede: la sigla di due lettere" });
+    expect(tariffeDaBozza({ ...b, maggiorazioneNotturno: "" })).toEqual({ ok: false, errore: "Maggiorazione notturna: una percentuale" });
+    expect(tariffeDaBozza({ ...b, fasce: [{ finoOre: "", euro: "10" }, { finoOre: "8", euro: "29" }] }))
+      .toEqual({ ok: false, errore: "Fascia 1: solo l'ultima può essere «oltre»" });
+    expect(tariffeDaBozza({ ...b, notturnoAlle: "25:00" })).toEqual({ ok: false, errore: "Notturno alle: un orario (22:00)" });
+  });
+});
+
+describe("l'import", () => {
+  const prova = {
+    conducenti: [
+      { chiave: "pisa riccardo", varianti: ["Pisa Riccardo"], servizi: 40, inArchivio: true },
+      { chiave: "pisa ruccardo", varianti: ["Pisa Ruccardo"], servizi: 1, inArchivio: false },
+      { chiave: "verdi anna", varianti: ["Verdi Anna"], servizi: 3, inArchivio: false },
+      { chiave: "verdi ana", varianti: ["Verdi Ana"], servizi: 5, inArchivio: false },
+    ],
+    simili: [{ a: "Pisa Riccardo", b: "Pisa Ruccardo" }, { a: "Verdi Anna", b: "Verdi Ana" }],
+  };
+  it("resta il nome con più servizi, e solo le coppie scelte", () => {
+    expect(unioniScelte(prova, new Set([0]))).toEqual({ "pisa ruccardo": "pisa riccardo" });
+    expect(unioniScelte(prova, new Set([0, 1]))).toEqual({ "pisa ruccardo": "pisa riccardo", "verdi anna": "verdi ana" });
+    expect(unioniScelte(prova, new Set())).toEqual({});
+  });
+});
+
+describe("l'esportazione", () => {
+  const mese: MeseNcc = {
+    mese: "2026-11", chiuso: false, parametri: ["2024-01-01"], totale: 150.5,
+    righe: [{
+      servizio: { ...servizio, destinazione: "Roma; centro" },
+      luogo: { luoghi: [{ comune: "Roma", provincia: "RM" }], ignote: [], provincia: "RM", multipla: false },
+      costo: {
+        servizioId: "s1", parametriDal: "2024-01-01",
+        minuti: { nastro: 360, effettivo: 320, pasti: 60, inoperoso: 40, lavoro: 336, notturno: 0, festivo: 0, festivoNotturno: 0, supplementari: 96 },
+        euro: { ordinario: 100, maggiorazioni: 0, supplementari: 10.25, quoteViaggio: 0, indennitaNoleggio: 29, trasferta: 6, pasto: 5.25, spese: 0, totale: 150.5 },
+        avvisi: ["ricevuta del pasto oltre il massimo"],
+      },
+    }],
+    riepilogo: [{
+      conducenteId: "c1", conducente: "Rossi Mario", servizi: 1, minutiLavoro: 336, minutiNotturno: 0, minutiFestivo: 0,
+      euro: { ordinario: 100, maggiorazioni: 0, supplementari: 10.25, quoteViaggio: 0, indennitaNoleggio: 29, trasferta: 6, pasto: 5.25, spese: 0, totale: 150.5 },
+    }],
+  };
+  it("il riepilogo: decimali con la virgola, separatore «;», la riga del totale", () => {
+    const righe = csvRiepilogo(mese).replace(/^﻿/, "").trim().split("\r\n");
+    expect(righe[0]).toBe("Conducente;Servizi;Ore di lavoro;Ore notturne;Ore festive;Ordinario;Maggiorazioni;Supplementari;Quote di viaggio;Indennità di noleggio;Trasferta;Pasto;Spese;Totale");
+    expect(righe[1]).toBe("Rossi Mario;1;5:36;0:00;0:00;100;0;10,25;0;29;6;5,25;0;150,5");
+    expect(righe[2]).toBe("Totale;1;;;;100;0;10,25;0;29;6;5,25;0;150,5");
+  });
+  it("i servizi: le celle con «;» fra virgolette", () => {
+    const riga = csvServizi(mese).trim().split("\r\n")[1];
+    expect(riga.startsWith('2026-11-02;Rossi Mario;"Roma; centro";Roma (RM);07:00–13:00;5:36;0:00;0:00;100;')).toBe(true);
+    expect(riga.endsWith(";no;ricevuta del pasto oltre il massimo")).toBe(true);
+  });
+});
+
+describe("cellaCsv", () => {
+  it("il testo che comincia come una formula non si esegue nel foglio di calcolo", () => {
+    expect(cellaCsv("=HYPERLINK(\"x\")")).toBe(`"'=HYPERLINK(""x"")"`);
+    expect(cellaCsv("+39 333")).toBe("'+39 333");
+    expect(cellaCsv("-prova")).toBe("'-prova");
+    expect(cellaCsv("@SOMMA")).toBe("'@SOMMA");
+    expect(cellaCsv("Roma")).toBe("Roma");
+  });
+  it("i numeri restano numeri, anche negativi, con la virgola", () => {
+    expect(cellaCsv(-45.214)).toBe("-45,21");
+    expect(cellaCsv(12)).toBe("12");
+  });
+  it("il punto e virgola e le virgolette si racchiudono", () => {
+    expect(cellaCsv("a; b")).toBe(`"a; b"`);
+  });
+});

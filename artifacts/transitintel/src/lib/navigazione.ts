@@ -1,7 +1,7 @@
 /**
  * Il menu di Cerbero, nell'ordine della giornata dell'azienda: la rete e gli
  * orari, i turni, la pubblicazione, il personale, l'esercizio, la flotta, le
- * tariffe; poi l'Analisi (spenta per i nuovi utenti) e l'Amministrazione.
+ * tariffe, il noleggio con conducente; poi l'Analisi (spenta per i nuovi utenti) e l'Amministrazione.
  *
  * È l'unica fonte: la barra laterale (components/layout/Layout.tsx), la home
  * «Oggi» e le aree delle pagine (App.tsx, AREE_PAGINA) leggono da qui.
@@ -12,7 +12,7 @@
 import {
   BarChart3, Bot, CalendarDays, ClipboardCheck, ClipboardList, Coins, Gamepad2, Layers, Map, MapPinned,
   Milestone, Navigation, Network, Printer, Route, SatelliteDish, Send, Shield, Ticket, Timer,
-  Users, UserCheck, IdCard, Activity, Database, Wrench, Zap, Settings2, Cpu, History, DatabaseBackup, Building2, ListChecks, ShieldCheck, Stethoscope, type LucideIcon,
+  Users, UserCheck, IdCard, Activity, Database, Wrench, Zap, Settings2, Cpu, History, DatabaseBackup, Building2, ListChecks, ShieldCheck, Stethoscope, CarFront, type LucideIcon,
 } from "lucide-react";
 import { NOMI_AREE, type Area } from "@workspace/permessi";
 
@@ -77,6 +77,8 @@ export const AREE_PAGINA = {
   "/fare-simulator": ["tariffe"],
   "/fare-analytics": ["tariffe"],
   "/trip-planner": ["tariffe"],
+  /* il noleggio con conducente: servizi, costo dei conducenti, tariffe del CCNL */
+  "/ncc": ["ncc"],
   "/dashboard": ["analisi"],
   "/traffic": ["analisi"],
   "/territory": ["analisi"],
@@ -150,6 +152,12 @@ export const SEZIONI: readonly SezioneMenu[] = [
       { href: "/fare-simulator", etichetta: "Simulatore", icona: Gamepad2, descrizione: "Ipotesi tariffarie", aree: AREE_PAGINA["/fare-simulator"] },
       { href: "/fare-analytics", etichetta: "Prodotti e KPI", icona: Coins, descrizione: "Titoli, indicatori, controlli", aree: AREE_PAGINA["/fare-analytics"] },
       { href: "/trip-planner", etichetta: "Percorso e tariffa", icona: Navigation, descrizione: "Da porta a porta, con il prezzo", aree: AREE_PAGINA["/trip-planner"] },
+    ],
+  },
+  {
+    titolo: "NCC",
+    voci: [
+      { href: "/ncc", etichetta: "Noleggio con conducente", icona: CarFront, descrizione: "Servizi, costo dei conducenti, tariffe", aree: AREE_PAGINA["/ncc"] },
     ],
   },
   {
