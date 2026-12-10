@@ -319,7 +319,7 @@ export function datiDaBozza(b: BozzaServizio): { ok: true; dati: DatiServizio } 
 /** Le frazioni (0,25) si scrivono in percentuale (25). */
 export const inPercentuale = (x: number): string => String(Math.round(x * 10_000) / 100).replace(".", ",");
 export function daPercentuale(testo: string): number | null {
-  const n = Number(testo.replace("%", "").trim().replace(",", "."));
+  const n = Number(testo.replace(/%/g, "").trim().replace(",", "."));
   return testo.trim() && Number.isFinite(n) && n >= 0 && n <= 500 ? Math.round(n * 100) / 10_000 : null;
 }
 

@@ -92,6 +92,7 @@ describe("le tariffe nel modulo", () => {
     expect(inPercentuale(0.155)).toBe("15,5");
     expect(daPercentuale("25")).toBe(0.25);
     expect(daPercentuale("15,5 %")).toBe(0.155);
+    expect(daPercentuale("%10%")).toBe(0.1);
     expect(daPercentuale("")).toBeNull();
     expect(patronoLeggibile("05-04")).toBe("04/05");
     expect(leggiPatrono("4/5")).toEqual(["05-04"]);
