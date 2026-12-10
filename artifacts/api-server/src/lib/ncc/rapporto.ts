@@ -5,8 +5,9 @@
  * Dai servizi letti (import-storico.ts) al costo ricalcolato (calcolo.ts),
  * mese per mese e servizio per servizio, con il motivo di ogni differenza.
  *
- * Il costo del foglio comprendeva il ricarico del 10%: si confronta quindi
- * con l'importo da fatturare, non col costo. Le voci che il foglio pagava e
+ * Il costo del foglio comprendeva un +10% sul totale, che non è un costo del
+ * lavoro: si confronta il costo ricalcolato con quello del foglio senza quel
+ * 10% (`ricaricoDelFoglio`). Le voci che il foglio pagava e
  * le regole attuali no (il buono pasto fisso senza ricevuta) o viceversa
  * (festività infrasettimanali) si vedono nelle colonne voce per voce.
  *
@@ -32,10 +33,12 @@ export interface MeseRapporto {
   servizi: number;
   /** servizi il cui costo nel foglio era un errore di Excel o vuoto */
   costiMancanti: number;
+  /** il costo che il foglio mostrava, e lo stesso senza il suo +10% */
   costoFoglio: number;
-  /** costo ricalcolato senza ricarico, e con il ricarico (da confrontare col foglio) */
+  costoFoglioNetto: number;
+  /** costo ricalcolato */
   costo: number;
-  fatturazione: number;
+  /** costo ricalcolato − costo del foglio senza il +10% (servizi senza costo nel foglio compresi) */
   differenza: number;
   voci: Record<keyof CostoServizio["euro"], number>;
 }
@@ -63,6 +66,8 @@ export function rapportoStorico(
   contratti: ReadonlyMap<string, Omit<ConducenteNcc, "id">>,
   /** le località dell'azienda (frazioni, comuni soppressi, estero) */
   localita?: Localita,
+  /** il +10% che il foglio metteva sul totale */
+  ricaricoDelFoglio = 0.1,
 ): Rapporto {
   const provinciaSede = parametri[0]?.provinciaSede ?? "";
   const conducenti = new Map<string, ConducenteNcc>();
@@ -88,20 +93,20 @@ export function rapportoStorico(
   for (const x of righe) {
     const k = x.riga.data.slice(0, 7);
     const m = mesi.get(k) ?? {
-      mese: k, servizi: 0, costiMancanti: 0, costoFoglio: 0, costo: 0, fatturazione: 0, differenza: 0,
-      voci: { ordinario: 0, maggiorazioni: 0, supplementari: 0, quoteViaggio: 0, indennitaNoleggio: 0, trasferta: 0, pasto: 0, spese: 0, totale: 0, fatturazione: 0 },
+      mese: k, servizi: 0, costiMancanti: 0, costoFoglio: 0, costoFoglioNetto: 0, costo: 0, differenza: 0,
+      voci: { ordinario: 0, maggiorazioni: 0, supplementari: 0, quoteViaggio: 0, indennitaNoleggio: 0, trasferta: 0, pasto: 0, spese: 0, totale: 0 },
     };
     m.servizi++;
     if (x.riga.costoFoglio === null) m.costiMancanti++;
     m.costoFoglio += x.riga.costoFoglio ?? 0;
     m.costo += x.costo.euro.totale;
-    m.fatturazione += x.costo.euro.fatturazione;
     for (const v of Object.keys(m.voci) as (keyof MeseRapporto["voci"])[]) m.voci[v] += x.costo.euro[v];
     mesi.set(k, m);
   }
   const elencoMesi = [...mesi.values()].sort((a, b) => a.mese.localeCompare(b.mese)).map(m => {
     const voci = Object.fromEntries(Object.entries(m.voci).map(([k, v]) => [k, r2(v)])) as MeseRapporto["voci"];
-    return { ...m, costoFoglio: r2(m.costoFoglio), costo: r2(m.costo), fatturazione: r2(m.fatturazione), differenza: r2(m.fatturazione - m.costoFoglio), voci };
+    const netto = m.costoFoglio / (1 + ricaricoDelFoglio);
+    return { ...m, costoFoglio: r2(m.costoFoglio), costoFoglioNetto: r2(netto), costo: r2(m.costo), differenza: r2(m.costo - netto), voci };
   });
 
   const ignote = new Map<string, number>();

@@ -90,13 +90,14 @@ describe("lo storico dal foglio aziendale", () => {
     expect(autru).toMatchObject({ varianti: ["Autru Paolo", "Autrù Paolo"], servizi: 2 });
     expect(l.simili).toEqual([{ a: "Pisa Riccardo", b: "Pisa Ruccardo" }]);
   });
-  it("il rapporto confronta il costo del foglio con l'importo da fatturare ricalcolato", () => {
+  it("il rapporto confronta il costo ricalcolato con quello del foglio senza il suo +10%", () => {
     const r = rapportoStorico(l, [{ ...PARAMETRI_INIZIALI, provinciaSede: "AN" }],
       new Map([["pisa riccardo", { partTime: false, minutiGiornalieri: null, residenzaFuoriSede: true }]]), LOC);
     expect(r.mesi.map(m => [m.mese, m.servizi, m.costiMancanti])).toEqual([["2024-06", 2, 1], ["2026-11", 2, 2]]);
     const giugno = r.mesi[0];
     expect(giugno.costoFoglio).toBe(250.5);
-    expect(giugno.differenza).toBe(Math.round((giugno.fatturazione - 250.5) * 100) / 100);
+    expect(giugno.costoFoglioNetto).toBe(227.73);
+    expect(giugno.differenza).toBe(Math.round((giugno.costo - 250.5 / 1.1) * 100) / 100);
     expect(r.senzaContratto).toEqual(["Autru Paolo", "Autrù Paolo", "Pisa Ruccardo"]);
     expect(r.righe[1].luogo.luoghi[0]).toMatchObject({ comune: "Falconara Marittima", provincia: "AN" });
   });

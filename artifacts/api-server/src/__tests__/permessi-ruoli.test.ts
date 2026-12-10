@@ -20,7 +20,7 @@ const ATTESA: Record<RuoloAziendale, Partial<Record<Area, Livello>>> = {
   capo_deposito:      { rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L", roster: "S", esercizio: "L", consuntivo: "L", flotta: "L" },
   centrale_operativa: { rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L", roster: "L", esercizio: "S", consuntivo: "S", flotta: "L" },
   officina:           { esercizio: "L", flotta: "S" },
-  amministrazione:    { rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L", personale: "S", roster: "L", esercizio: "L", consuntivo: "S", flotta: "L", tariffe: "S" },
+  amministrazione:    { rete: "L", turni: "L", pubblicazione_orari: "L", pubblicazione_turni: "L", personale: "S", roster: "L", esercizio: "L", consuntivo: "S", flotta: "L", tariffe: "S", ncc: "S" },
 };
 
 describe("la matrice dei ruoli", () => {
@@ -52,6 +52,7 @@ describe("la matrice dei ruoli", () => {
     expect(scrivono("esercizio")).toEqual(["centrale_operativa"]);
     expect(scrivono("tariffe")).toEqual(["amministrazione"]);
     expect(scrivono("flotta")).toEqual(["officina"]);
+    expect(scrivono("ncc")).toEqual(["amministrazione"]);
     expect(scrivono("consuntivo")).toEqual(["centrale_operativa", "amministrazione"]);
   });
 });
@@ -163,9 +164,10 @@ describe("interruttoriCompatibili (la colonna users.permissions letta da FleetCa
     expect(interruttoriCompatibili(dirittiDi(con({ ruoli: ["pianificatore"] }))))
       .toMatchObject({ network: true, scheduling: true, roster: false, personale: false, fleetcare: false });
   });
-  it("ogni interruttore ha le sue aree e ogni area tranne il consuntivo ha un interruttore", () => {
+  /* consuntivo e NCC sono nati dopo gli interruttori: nessun accesso di prima li apriva */
+  it("ogni interruttore ha le sue aree e ogni area tranne consuntivo e NCC ha un interruttore", () => {
     const coperte = new Set(INTERRUTTORI.flatMap(i => AREE_DELL_INTERRUTTORE[i]));
-    expect(AREE.filter(a => !coperte.has(a))).toEqual(["consuntivo"]);
+    expect(AREE.filter(a => !coperte.has(a))).toEqual(["consuntivo", "ncc"]);
   });
 });
 

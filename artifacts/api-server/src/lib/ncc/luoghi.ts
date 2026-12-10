@@ -111,3 +111,16 @@ export function riconosciDestinazione(
     : (luoghi.find(l => l.provincia !== provinciaSede)?.provincia ?? provinciaSede);
   return { luoghi, ignote, provincia, multipla };
 }
+
+/** I comuni il cui nome comincia (o, dopo, contiene) il testo: per scegliere il comune di una destinazione nuova. */
+export function cercaComuni(testo: string, quanti = 20): Luogo[] {
+  const k = chiave(testo);
+  if (k.length < 2) return [];
+  const inizio: Luogo[] = [], dentro: Luogo[] = [];
+  for (const [c, l] of comuni()) {
+    if (c.startsWith(k)) inizio.push(l);
+    else if (dentro.length < quanti && c.includes(k)) dentro.push(l);
+  }
+  const perNome = (a: Luogo, b: Luogo) => a.comune.localeCompare(b.comune, "it");
+  return [...inizio.sort(perNome), ...dentro.sort(perNome)].slice(0, quanti);
+}

@@ -30,8 +30,7 @@
  *      maggiorazione più alta, è assorbito;
  *   8. indennità di noleggio a fasce di nastro, trasferta a chi ha la
  *      residenza di servizio fuori sede, pasto con ricevuta fino al massimo,
- *      altre spese con ricevuta: regole aziendali, per servizio;
- *   9. importo da fatturare = costo × (1 + ricarico).
+ *      altre spese con ricevuta: regole aziendali, per servizio.
  *
  * Le giornate di un viaggio di più giorni (senza orari) seguono l'art. 26 A:
  * 6h40 convenzionali di lavoro, più 4 quote orarie al +20% a compenso di
@@ -92,8 +91,6 @@ export interface CostoServizio {
     spese: number;
     /** costo del servizio */
     totale: number;
-    /** totale × (1 + ricarico) */
-    fatturazione: number;
   };
   avvisi: string[];
 }
@@ -144,7 +141,7 @@ export function calcolaServizi(
     const r: CostoServizio = {
       servizioId: s.id, parametriDal: p?.validoDal ?? null,
       minuti: { nastro: 0, effettivo: 0, pasti: 0, inoperoso: 0, lavoro: 0, notturno: 0, festivo: 0, festivoNotturno: 0, supplementari: 0 },
-      euro: { ordinario: 0, maggiorazioni: 0, supplementari: 0, quoteViaggio: 0, indennitaNoleggio: 0, trasferta: 0, pasto: 0, spese: 0, totale: 0, fatturazione: 0 },
+      euro: { ordinario: 0, maggiorazioni: 0, supplementari: 0, quoteViaggio: 0, indennitaNoleggio: 0, trasferta: 0, pasto: 0, spese: 0, totale: 0 },
       avvisi,
     };
     if (!p) { avvisi.push(`nessuna tariffa in vigore il ${s.data}`); return { s, p, c, r, fr: null }; }
@@ -234,7 +231,7 @@ export function calcolaServizi(
       spese: euro(Math.max(0, s.speseConRicevuta || 0)),
     };
     const totale = euro(e.ordinario + e.maggiorazioni + e.supplementari + e.quoteViaggio + e.indennitaNoleggio + e.trasferta + e.pasto + e.spese);
-    r.euro = { ...e, totale, fatturazione: euro(totale * (1 + p.ricaricoFatturazione)) };
+    r.euro = { ...e, totale };
     for (const k of Object.keys(m) as (keyof typeof m)[]) m[k] = min1(m[k]);
   }
   return parziali.map(x => x.r);
