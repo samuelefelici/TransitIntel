@@ -71,7 +71,7 @@ describe("le colonne dei ruoli su public.users", () => {
     expect(colonne.accesso_di_prima).toBe("jsonb | not null | '{}'::jsonb |  | ");
     expect(colonne.dati_sanitari).toBe("boolean | not null | false |  | ");
     expect(colonne.analisi).toBe("boolean | not null | false |  | ");
-    /* 0071: i ruoli del Noleggio con conducente, dati utente per utente */
+    /* 0072: i ruoli del Noleggio con conducente, dati utente per utente */
     expect(colonne.ncc).toBe("text[] | not null | '{}'::text[] |  | ");
   });
 
@@ -183,7 +183,7 @@ describe("permessiDopo: come Gestione utenti cambia i permessi", () => {
     expect(permessiDopo(prima, { analisi: true })).toMatchObject({ depositi: ["jesi"], depositi_visibili: ["jesi", "ancona"] });
   });
 
-  it("i ruoli NCC si sostituiscono con quelli chiesti, puliti, e aprono l'area ncc (0071)", () => {
+  it("i ruoli NCC si sostituiscono con quelli chiesti, puliti, e aprono l'area ncc (0072)", () => {
     expect(permessiDopo(prima, {}).ncc).toEqual([]);
     const d = permessiDopo(prima, { ncc: ["accounting", "sales", "boh" as never, "sales"] });
     expect(d.ncc).toEqual(["sales", "accounting"]);
@@ -222,7 +222,7 @@ describe.runIf(process.env.TEST_DATABASE_URL)("sul database", () => {
     await pool.end();
   });
 
-  it("un ruolo NCC che non è del codice non si scrive (0071)", async () => {
+  it("un ruolo NCC che non è del codice non si scrive (0072)", async () => {
     await expect(crea("ncc-1", { ncc: "{admin}" })).rejects.toMatchObject({ code: "23514" });
     await expect(crea("ncc-2", { ncc: null })).rejects.toMatchObject({ code: "23502" });
     const id = await crea("ncc-ok", { ncc: "{sales,operations,accounting}" });

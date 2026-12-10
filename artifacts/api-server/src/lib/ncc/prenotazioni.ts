@@ -2,7 +2,7 @@
  * ═══════════════════════════════════════════════════════════════════════════
  * NCC — le prenotazioni, gli incarichi, i documenti
  * ───────────────────────────────────────────────────────────────────────────
- * Il percorso di un noleggio, prima del consuntivo (migrazione 0071):
+ * Il percorso di un noleggio, prima del consuntivo (migrazione 0072):
  *   Sales       mette in calendario il servizio venduto (prenotazione): giorni
  *               e orari, cliente, destinazione, descrizione, note, conducenti
  *               consigliati, prezzo di vendita;

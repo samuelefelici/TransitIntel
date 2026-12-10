@@ -3,7 +3,7 @@
  * si inietta, il router risponde sotto /api come nell'app vera. Il login e i
  * permessi per percorso hanno i loro test (auth-permessi.test.ts).
  */
-import express, { type Express, type IRouter } from "express";
+import express, { type Express, type IRouter, type RequestHandler } from "express";
 import { dirittiDi, interruttoriCompatibili, type InterruttoreDiPrima, type RuoloAziendale, type RuoloNcc } from "@workspace/permessi";
 import type { AuthUser, Permission } from "../../lib/auth";
 import { nascondiErroriInterni } from "../../middlewares/errori-interni";
@@ -39,9 +39,10 @@ export function utenteDiProva(
 /* gli handler scrivono su req.log (pino-http nell'app vera): qui si tace */
 const logMuto: any = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logMuto; } };
 
-export function appDiProva(router: IRouter, utente: AuthUser | null): Express {
+/** `json`: il lettore del corpo; di default quello di express (100 kB), o quello dell'app vera (middlewares/corpo-json.ts). */
+export function appDiProva(router: IRouter, utente: AuthUser | null, json: RequestHandler = express.json()): Express {
   const app = express();
-  app.use(express.json());
+  app.use(json);
   app.use((req, _res, next) => {
     (req as any).log = logMuto;
     if (utente) req.user = utente;

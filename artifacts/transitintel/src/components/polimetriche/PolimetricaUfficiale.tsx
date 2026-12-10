@@ -2,8 +2,9 @@
  * La polimetrica della bigliettazione nella pagina Polimetriche (tappa 6.34a).
  *
  * La polimetrica che sta nel sistema di bigliettazione invecchia: qui la si
- * carica (due CSV) e si dice a quale linea dell'import corrisponde ogni sua
- * linea. Cerbero propone, chi lavora alle tariffe conferma, cambia o esclude.
+ * carica (dal connettore della bigliettazione, tappa 7.43, o da due CSV) e
+ * si dice a quale linea dell'import corrisponde ogni sua linea. Cerbero
+ * propone, chi lavora alle tariffe conferma, cambia o esclude.
  * Di una linea abbinata si apre il confronto punto per punto (ConfrontoLinea);
  * il riepilogo di tutte le linee sta in RiepilogoConfronto.
  *
@@ -17,6 +18,7 @@ import { useAzienda } from "@/hooks/use-azienda";
 import { useToast } from "@/hooks/use-toast";
 import type { FasciaKm } from "@/lib/fasce-km";
 import { ConfrontoLinea, type NodiDaApplicare } from "./ConfrontoLinea";
+import { ConnettoreBigliettazione } from "./ConnettoreBigliettazione";
 import { RiepilogoConfronto } from "./RiepilogoConfronto";
 import {
   conDecisioni, conteggi, decisioniDalleProposte, ETICHETTE_FILTRO, filtrate, riassuntoCaricamento, senzaCorrispondenza,
@@ -138,8 +140,8 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
       <div>
         <h2 className="text-base font-bold text-emerald-200">Polimetrica della bigliettazione{sistema ? ` · ${sistema}` : ""}</h2>
         <p className="text-[12px] text-emerald-300/70 max-w-3xl">
-          La polimetrica che sta nel sistema di bigliettazione, per confrontarla con quella generata qui. Si carica da due file CSV; poi
-          a ogni sua linea si abbina la linea del programma a cui corrisponde.
+          La polimetrica che sta nel sistema di bigliettazione, per confrontarla con quella generata qui. Arriva dal connettore della
+          bigliettazione, oppure si carica da due file CSV; poi a ogni sua linea si abbina la linea del programma a cui corrisponde.
         </p>
       </div>
 
@@ -157,6 +159,8 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
             </button>
           )}
         </div>
+        <ConnettoreBigliettazione sistema={sistema} onAggiornata={leggi} />
+        <p className="text-[11px] text-emerald-300/70">Oppure a mano, coi due file:</p>
         <div className="flex flex-wrap items-end gap-3">
           <SceltaFile key={`punti-${svuotate}`} id="polim-ufficiale-punti" etichetta="Punti tariffari (CSV)" file={filePunti} onFile={setFilePunti} />
           <SceltaFile key={`righe-${svuotate}`} id="polim-ufficiale-righe" etichetta="Polimetrica (CSV)" file={fileRighe} onFile={setFileRighe} />

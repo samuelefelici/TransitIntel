@@ -13,7 +13,7 @@
  *                     la regola dei due elenchi è in @workspace/permessi
  *                     (limitiSuiDepositi)
  *   ncc               i ruoli del Noleggio con conducente: sales, operations,
- *                     accounting (migrazione 0071). Uno basta per l'area ncc;
+ *                     accounting (migrazione 0072). Uno basta per l'area ncc;
  *                     che cosa si fa dentro lo decidono le rotte (routes/ncc.ts)
  *   permissions       NON è una fonte: è la vista che leggono FleetCare e la
  *                     colonna calcolata mfa_obbligatoria. La scrive l'API da

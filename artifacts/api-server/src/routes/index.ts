@@ -30,6 +30,7 @@ import faresMinOdRouter from "./fares-min-od";
 import faresNodeAssignmentRouter from "./fares-node-assignment";
 import faresPolimetricheRouter from "./fares-polimetriche";
 import faresPolimetricheUfficialeRouter from "./fares-polimetriche-ufficiale";
+import connettoreBigliettazioneRouter, { connettorePannelloRouter } from "./connettore-bigliettazione";
 import nccRouter from "./ncc";
 import caronteRouter from "./caronte";
 import gtfsRtRouter from "./gtfs-rt";
@@ -107,6 +108,8 @@ router.use(cronRouter); // pubblico (webhook/job esterni)
 router.use(argosWatchCronRouter); // pubblico (x-cron-secret): tick sorveglianza Argos
 router.use(weatherCronRouter); // pubblico (x-cron-secret): istantanee meteo
 router.use("/caronte", caronteRouter); // pubblico, prefisso /caronte: auth via Bearer CERBERO_API_KEY (validatore)
+// pubblico, prefisso: auth via Bearer, la chiave del connettore della bigliettazione (impronta nel database, tappa 7.43)
+router.use("/connettore-bigliettazione", connettoreBigliettazioneRouter);
 router.use("/gtfs-rt", gtfsRtRouter); // pubblico (aggregatori infomobilità): key opzionale GTFS_RT_API_KEY
 router.use(datiApertiRouter); // pubblico: GTFS e NeTEx a un indirizzo stabile, per il NAP (tappa 6.3)
 router.use(networkShareRouter); // pubblico: mappa di rete condivisa via link
@@ -162,6 +165,7 @@ router.use(faresMinOdRouter);
 router.use(faresNodeAssignmentRouter);
 router.use(faresPolimetricheRouter);
 router.use(faresPolimetricheUfficialeRouter);
+router.use(connettorePannelloRouter);
 router.use(nccRouter); // NCC: noleggio con conducente, costi dei conducenti secondo il CCNL
 router.use(depotsRouter);
 router.use(deadheadsRouter);

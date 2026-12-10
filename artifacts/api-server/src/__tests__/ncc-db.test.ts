@@ -3,7 +3,7 @@
  * cerbero_app): chi può fare cosa, le residenze di servizio, il costo di un
  * servizio con tariffe e contratto dell'archivio, le località, la verifica,
  * il mese chiuso, l'import dello storico in due passi e i viaggi di più
- * giorni. Con la 0071: i ruoli NCC (Sales, Operations, Accounting), il
+ * giorni. Con la 0072: i ruoli NCC (Sales, Operations, Accounting), il
  * calendario delle prenotazioni, gli incarichi e i documenti PDF.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -29,7 +29,7 @@ perArgos.use(router);
 
 const ADMIN = utenteDiProva(u(1), [], "admin");
 const admin = request(appDiProva(router, ADMIN));
-/* Accounting: il consuntivo. Il ruolo aziendale Amministrazione da solo non apre più l'area (0071) */
+/* Accounting: il consuntivo. Il ruolo aziendale Amministrazione da solo non apre più l'area (0072) */
 const ufficio = request(appDiProva(router, utenteDiProva(u(2), [], "user", { ruoli: ["amministrazione"], ncc: ["accounting"] })));
 const altro = request(appDiProva(router, utenteDiProva(u(3), [], "user", { ruoli: ["pianificatore"] })));
 const soloAmministrazione = request(appDiProva(router, utenteDiProva(u(4), [], "user", { ruoli: ["amministrazione"] })));
