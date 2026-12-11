@@ -43,11 +43,19 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
-# Le colonne che servono, tabella per tabella.
+# Le colonne che servono, tabella per tabella. Dove una colonna può chiamarsi in
+# più modi, i nomi sono separati da | e vale il primo che c'è nel database, senza
+# badare a maiuscole e accenti (Codice_localita trova anche Codice_località).
 $TABELLE = [ordered]@{
-  'TM_WFermate'          = @('Codice_linea', 'Identificativo', 'Direzione', 'Num_fermata', 'localita', 'Km_Progressivo')
+  'TM_WFermate'          = @('Codice_linea', 'Identificativo', 'Direzione', 'Num_fermata', 'Codice_localita|localita', 'Km_Progressivo')
   'TM_WLocalita'         = @('Cod', 'Nome_loc', 'Nodo_Riferimento')
-  'PercorsiGlobaleTeste' = @('linea', 'percorso', 'direzione', 'locPartenza', 'locDestinazione', 'KmTratta', 'CodTarBase', 'RigaTarBase', 'ForzaturaUtente')
+  'PercorsiGlobaleTeste' = @('Concessione|linea', 'IdentificativoPercorso|percorso', 'DirezionePercorso|direzione', 'locPartenza', 'locDestinazione', 'KmTratta', 'CodTarBase', 'RigaTarBase', 'ForzaturaUtente')
+}
+
+# Un nome senza accenti, per confrontarlo con quelli attesi.
+function Semplice([string]$s) {
+  $d = $s.Normalize([Text.NormalizationForm]::FormD)
+  return -join @($d.ToCharArray() | Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne [Globalization.UnicodeCategory]::NonSpacingMark })
 }
 
 function Pausa {
@@ -181,8 +189,15 @@ SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE
     $dove[$t] = (Q $schema) + '.' + (Q $t)
     $colonne = @($sue | Where-Object { $_.TABLE_SCHEMA -eq $schema })
     foreach ($c in $TABELLE[$t]) {
-      $vera = @($colonne | Where-Object { $_.COLUMN_NAME -eq $c })
-      if ($vera.Count) { $colonna["$t|$c"] = $vera[0].COLUMN_NAME } else { $problemi.Add("nella tabella $t manca la colonna $c") }
+      $nomi = @($c -split '\|')
+      $vera = $null
+      foreach ($n in $nomi) {
+        $vera = @($colonne | Where-Object { (Semplice $_.COLUMN_NAME) -eq (Semplice $n) }) | Select-Object -First 1
+        if ($vera) { break }
+      }
+      if ($vera) { $colonna["$t|$($nomi[0])"] = $vera.COLUMN_NAME }
+      elseif ($nomi.Count -gt 1) { $problemi.Add("nella tabella $t manca la colonna $($nomi[0]) (o $(@($nomi | Select-Object -Skip 1) -join ', '))") }
+      else { $problemi.Add("nella tabella $t manca la colonna $($nomi[0])") }
     }
   }
   if ($problemi.Count) {
@@ -213,10 +228,10 @@ SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE
   $F = 'TM_WFermate'; $L = 'TM_WLocalita'
   $punti = Leggi $conn @"
 SELECT f.$(C $F 'Codice_linea') AS linea, f.$(C $F 'Identificativo') AS percorso, f.$(C $F 'Direzione') AS direzione,
-       f.$(C $F 'Num_fermata') AS ordine, f.$(C $F 'localita') AS codice, l.$(C $L 'Nome_loc') AS nome,
+       f.$(C $F 'Num_fermata') AS ordine, f.$(C $F 'Codice_localita') AS codice, l.$(C $L 'Nome_loc') AS nome,
        l.$(C $L 'Nodo_Riferimento') AS nodo, f.$(C $F 'Km_Progressivo') AS km
   FROM $($dove[$F]) f
-  LEFT JOIN $($dove[$L]) l ON l.$(C $L 'Cod') = f.$(C $F 'localita')
+  LEFT JOIN $($dove[$L]) l ON l.$(C $L 'Cod') = f.$(C $F 'Codice_localita')
  WHERE f.$(C $F 'Km_Progressivo') IS NOT NULL
  ORDER BY 1, 2, 3, 4
 "@
@@ -237,7 +252,7 @@ SELECT f.$(C $F 'Codice_linea') AS linea, f.$(C $F 'Identificativo') AS percorso
   Write-Host 'Leggo la polimetrica...'
   $P = 'PercorsiGlobaleTeste'
   $polimetrica = Leggi $conn @"
-SELECT $(C $P 'linea') AS linea, $(C $P 'percorso') AS percorso, $(C $P 'direzione') AS direzione,
+SELECT $(C $P 'Concessione') AS linea, $(C $P 'IdentificativoPercorso') AS percorso, $(C $P 'DirezionePercorso') AS direzione,
        $(C $P 'locPartenza') AS da, $(C $P 'locDestinazione') AS a, $(C $P 'KmTratta') AS km,
        $(C $P 'CodTarBase') AS tariffario, $(C $P 'RigaTarBase') AS fascia, $(C $P 'ForzaturaUtente') AS forzata
   FROM $($dove[$P])

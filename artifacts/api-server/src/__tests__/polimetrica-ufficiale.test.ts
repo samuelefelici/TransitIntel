@@ -175,6 +175,22 @@ describe("il connettore della bigliettazione per Windows (tappa 7.43)", () => {
     }
   });
 
+  it("trova le colonne coi nomi del database vero e con quelli degli export, senza badare agli accenti (tappa 7.45)", () => {
+    const blocco = tabelle(testo)!;
+    expect(blocco).toContain("'Codice_localita|localita'");
+    expect(blocco).toContain("'Concessione|linea', 'IdentificativoPercorso|percorso', 'DirezionePercorso|direzione'");
+    // le letture usano il primo nome, quello del database vero
+    expect(lettura(testo, "punti")).toContain("f.$(C $F 'Codice_localita') AS codice");
+    expect(lettura(testo, "polimetrica")).toMatch(/^SELECT \$\(C \$P 'Concessione'\) AS linea, \$\(C \$P 'IdentificativoPercorso'\) AS percorso, \$\(C \$P 'DirezionePercorso'\) AS direzione,/);
+    // e i due script confrontano i nomi allo stesso modo
+    const regola = (t: string) => t.match(/function Semplice\(\[string\]\$s\) \{[\s\S]*?\n\}/)?.[0];
+    const scelta = (t: string) => t.match(/foreach \(\$c in \$TABELLE\[\$t\]\) \{[\s\S]*?\n {4}\}/)?.[0];
+    expect(regola(testo)).toMatch(/NormalizationForm\]::FormD/);
+    expect(regola(testo)).toBe(regola(estrazione));
+    expect(scelta(testo)).toMatch(/\(Semplice \$_\.COLUMN_NAME\) -eq \(Semplice \$n\)/);
+    expect(scelta(testo)).toBe(scelta(estrazione));
+  });
+
   it("comincia col BOM: senza, Windows PowerShell legge male le lettere accentate", () => {
     expect([...script.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
   });
