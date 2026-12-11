@@ -80,8 +80,8 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("gli orari di oggi nei turni sal
     await db.execute(sql`INSERT INTO scheduling_projects (id, owner_user_id, name, planning_studio_project_id)
       VALUES (${SP}::uuid, ${OWNER}::uuid, 'Festivo', ${P}::uuid)`);
     for (const [id, op] of [[TM, false], [TM_OP, true]] as const) {
-      await db.execute(sql`INSERT INTO service_program_scenarios (id, name, date, result, project_id, owner_user_id, is_operational)
-        VALUES (${id}::uuid, ${op ? "in esercizio" : "festivo 337"}, '20261129', ${JSON.stringify(turnoMacchina())}::jsonb,
+      await db.execute(sql`INSERT INTO service_program_scenarios (id, name, date, input, result, project_id, owner_user_id, is_operational)
+        VALUES (${id}::uuid, ${op ? "in esercizio" : "festivo 337"}, '20261129', '{}'::jsonb, ${JSON.stringify(turnoMacchina())}::jsonb,
                 ${SP}::uuid, ${OWNER}::uuid, ${op})`);
     }
     await db.execute(sql`INSERT INTO driver_shift_scenarios (id, service_program_scenario_id, name, result, config, project_id, owner_user_id)
