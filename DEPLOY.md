@@ -2361,6 +2361,52 @@ nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
 
+### Il connettore della bigliettazione: server e database scritti nel file (tappa 7.44)
+
+Il connettore della 7.43, al primo avvio, chiede server, database e tipo di
+accesso. Ora si possono scrivere prima, nel pannello, e il file scaricato
+parte senza domande.
+
+**Dove**: Polimetriche › «Confronto con la bigliettazione» › «Connettore della
+bigliettazione», nuova sezione **«Il database della bigliettazione
+(facoltativo)»**: server SQL (come in Management Studio, `SERVER\ISTANZA`),
+database, accesso con l'utente di Windows oppure con utente e password di
+SQL Server. Lasciata vuota, il connettore chiede tutto come prima.
+
+**Come funziona**: il browser scrive i dati nel file mentre lo prepara
+(`$DB_SERVER`, `$DB_NOME`, `$DB_UTENTE`, `$DB_PASSWORD` in cima allo
+script, versione 1.1); si possono anche scrivere a mano con Blocco note.
+I valori finiscono fra apici, con gli apici raddoppiati, e il pannello rifiuta
+caratteri di controllo, server con spazi e una password senza utente. Al
+primo avvio riuscito la password passa nelle impostazioni protette da Windows
+(DPAPI) ed esce sia dalla copia installata sia dal file scaricato, come la
+chiave. Rilanciato a mano sullo stesso database con lo stesso utente, tiene
+la password già salvata invece di richiederla. Il servizio usa solo le
+impostazioni salvate.
+
+**Sicurezza**:
+- La password non arriva mai al server di Cerbero: resta nel browser, va
+  solo nel file scaricato e non si ricorda (il pannello ricorda, in questo
+  browser, server, database e utente, non la password).
+- Finché il connettore non è stato avviato una volta, il file scaricato
+  contiene la password in chiaro: va tenuto come una password e cancellato se
+  non si installa. Se l'avvio non riesce (server sbagliato, struttura
+  diversa) la password resta nel file finché un avvio non va a buon fine.
+- Meglio un utente di SQL Server in sola lettura, o l'accesso con l'utente
+  di Windows (nessuna password nel file).
+
+Provato da capo a fondo con un SQL Server 2022 e PowerShell 7 su dati
+inventati: file già compilato, nessuna domanda, chiave e password tolte da
+entrambi i file, rilancio a mano senza domande, aggiornamento dal servizio, e
+una password con apostrofi dritti e tipografici.
+
+**Dopo il deploy**: deploy della web. Nessuna migrazione, nessuna variabile,
+nessuna Watch Path. Un connettore già installato continua a funzionare; per
+avere la versione 1.1 basta «Scarica di nuovo».
+
+**Rollback**: immagine precedente della web. I connettori 1.1 già installati
+continuano a funzionare con le impostazioni salvate.
+
 ### Il connettore della bigliettazione: la polimetrica senza file (tappa 7.43, migrazione 0071)
 
 Con la 7.42 i due file della polimetrica li prepara uno script, ma vanno

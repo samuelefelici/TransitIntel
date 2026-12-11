@@ -12,16 +12,17 @@
   Fa solo letture, e sempre le stesse due, scritte qui sotto: Cerbero non
   manda mai comandi al database. Solo rete e tariffe: nessun dato di persone.
 
-  La prima volta: tasto destro sul file > «Esegui con PowerShell». Chiede il
-  server e il database (quelli di SQL Server Management Studio), prova a
-  leggere, poi si installa: parte da solo, nascosto, a ogni accesso a Windows
-  di questo utente.
+  La prima volta: tasto destro sul file > «Esegui con PowerShell». Se in
+  Cerbero non si sono scritti server e database, li chiede (quelli di SQL
+  Server Management Studio); poi prova a leggere e si installa: parte da solo,
+  nascosto, a ogni accesso a Windows di questo utente.
 
-  Nessuna password in questo file. Se SQL Server vuole utente e password, la
-  password si scrive in una finestra di Windows e si salva protetta da
-  Windows (DPAPI): la può leggere solo questo utente, su questo computer.
-  Anche la chiave di Cerbero, alla prima installazione, esce da questo file e
-  va nello stesso posto protetto.
+  Nessuna password resta in questo file. Se SQL Server vuole utente e
+  password, la password si scrive in una finestra di Windows, oppure la scrive
+  Cerbero qui sotto quando si scarica il connettore; alla prima installazione
+  riuscita esce da questo file e si salva protetta da Windows (DPAPI): la può
+  leggere solo questo utente, su questo computer. Lo stesso per la chiave di
+  Cerbero.
 
   Le impostazioni e il diario stanno in
   %LOCALAPPDATA%\Cerbero\Connettore bigliettazione.
@@ -53,10 +54,19 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
-$VERSIONE = '1.0'
+$VERSIONE = '1.1'
 # Li scrive Cerbero quando si scarica il connettore.
 $INDIRIZZO = '__INDIRIZZO_DI_CERBERO__'
 $CHIAVE = '__CHIAVE_DEL_CONNETTORE__'
+
+# Il database della bigliettazione: li può scrivere Cerbero quando si scarica il
+# connettore, o li si scrive qui con Blocco note. Vuoti, il connettore li chiede;
+# senza utente entra con l'utente di Windows. La password, alla prima
+# installazione riuscita, passa in un posto protetto da Windows e sparisce da qui.
+$DB_SERVER = ''
+$DB_NOME = ''
+$DB_UTENTE = ''
+$DB_PASSWORD = ''
 
 $FORMATO_CHIAVE = '^cb_[A-Za-z0-9_-]{43}$'
 $ATTIVITA = 'Cerbero - connettore della bigliettazione'
@@ -485,8 +495,25 @@ Write-Host ''
 $prima = Impostazioni
 Prepara-Cerbero $prima
 
+# I dati del database scritti nel file valgono più di quelli salvati: niente domande.
 $tieni = $false
-if ($prima -and -not $Server -and -not $Database) {
+if ($DB_SERVER -and -not $Server) { $Server = $DB_SERVER }
+if ($DB_NOME -and -not $Database) { $Database = $DB_NOME }
+if ($DB_UTENTE -and -not $Credenziale) {
+  if ($DB_PASSWORD) {
+    $Credenziale = New-Object System.Management.Automation.PSCredential($DB_UTENTE, (ConvertTo-SecureString $DB_PASSWORD -AsPlainText -Force))
+  } elseif ($prima -and (Campo $prima 'passwordProtetta') -and (Campo $prima 'utente') -eq $DB_UTENTE -and
+            (Campo $prima 'server') -eq $Server -and (Campo $prima 'database') -eq $Database) {
+    $tieni = $true   # stesso database e stesso utente già salvati, con la password protetta
+  } else {
+    $Credenziale = Get-Credential -UserName $DB_UTENTE -Message 'La password di SQL Server (resta protetta da Windows su questo computer)'
+    if (-not $Credenziale) { Ferma 'Nessuna password: mi fermo.' }
+  }
+} elseif ($DB_SERVER -and $DB_NOME -and -not $Accesso -and -not $Credenziale) {
+  $Accesso = 'Windows'
+}
+
+if ($prima -and -not $tieni -and -not $Server -and -not $Database) {
   $r = (Read-Host "Tengo il server «$(Campo $prima 'server')» e il database «$(Campo $prima 'database')»? (S/N)").Trim().ToUpper()
   $tieni = $r -ne 'N'
 }
@@ -540,15 +567,16 @@ $imp.versione = $VERSIONE
 Salva-Impostazioni $imp
 Annota "Configurato a mano da $([Environment]::UserName): database $($imp.database) su $($imp.server)"
 
-# Una copia senza chiave nella cartella del connettore: è quella che parte da sola.
+# Una copia senza chiave e senza password nella cartella del connettore: è quella che parte da sola.
 $sorgente = [System.IO.File]::ReadAllText($PSCommandPath)
-$senzaChiave = $sorgente
-if ($CHIAVE -match $FORMATO_CHIAVE) { $senzaChiave = $sorgente.Replace("'" + $CHIAVE + "'", "'__CHIAVE_SPOSTATA__'") }
-[System.IO.File]::WriteAllText($COPIA, $senzaChiave, $UTF8_BOM)
-if ($senzaChiave -ne $sorgente -and (Resolve-Path $PSCommandPath).Path -ne (Resolve-Path $COPIA).Path) {
-  # e la chiave esce anche dal file scaricato
-  try { [System.IO.File]::WriteAllText($PSCommandPath, $senzaChiave, $UTF8_BOM) }
-  catch { Write-Host "Non riesco a togliere la chiave dal file scaricato: cancellalo tu ($PSCommandPath)." -ForegroundColor Yellow }
+$pulito = $sorgente
+if ($CHIAVE -match $FORMATO_CHIAVE) { $pulito = $pulito.Replace("'" + $CHIAVE + "'", "'__CHIAVE_SPOSTATA__'") }
+if ($DB_PASSWORD) { $pulito = [regex]::Replace($pulito, '(?m)^\$DB_PASSWORD = .*?(?=\r?$)', { param($m) '$DB_PASSWORD = ' + "''" }) }
+[System.IO.File]::WriteAllText($COPIA, $pulito, $UTF8_BOM)
+if ($pulito -ne $sorgente -and (Resolve-Path $PSCommandPath).Path -ne (Resolve-Path $COPIA).Path) {
+  # e la chiave e la password escono anche dal file scaricato
+  try { [System.IO.File]::WriteAllText($PSCommandPath, $pulito, $UTF8_BOM) }
+  catch { Write-Host "Non riesco a togliere la chiave e la password dal file scaricato: cancellalo tu ($PSCommandPath)." -ForegroundColor Yellow }
 }
 
 if ($SU_WINDOWS) {

@@ -187,10 +187,21 @@ describe("il connettore della bigliettazione per Windows (tappa 7.43)", () => {
   it("indirizzo e chiave li scrive Cerbero allo scaricamento; nessuna parola d'accesso nel file", () => {
     expect(testo.split("'__INDIRIZZO_DI_CERBERO__'").length).toBe(2);
     expect(testo.split("'__CHIAVE_DEL_CONNETTORE__'").length).toBe(2);
-    expect(testo).not.toMatch(/Password\s*=|Pwd\s*=|User ID\s*=|https?:\/\/[a-z0-9]/i);
+    /* i dati del database (7.44): righe vuote, una per ciascuno, che Cerbero riempie allo scaricamento */
+    for (const r of ["$DB_SERVER = ''", "$DB_NOME = ''", "$DB_UTENTE = ''", "$DB_PASSWORD = ''"]) expect(testo.split(`\n${r}\n`).length, r).toBe(2);
+    /* fuori dalle righe che la tolgono dal file, nessuna password */
+    const senzaPassword = testo.split("\n").filter((r) => !r.includes("$DB_PASSWORD")).join("\n");
+    expect(senzaPassword).not.toMatch(/Password\s*=|Pwd\s*=|User ID\s*=|https?:\/\/[a-z0-9]/i);
     expect(testo).not.toMatch(/cb_[A-Za-z0-9_-]{43}/);
     /* la password e la chiave si salvano solo protette da Windows (DPAPI: senza -Key) */
     expect(testo).not.toMatch(/(ConvertFrom|ConvertTo)-SecureString[^\n]*-Key/);
+  });
+
+  it("la password scritta da Cerbero esce dal file dopo la prima installazione", () => {
+    expect(testo).toMatch(/if \(\$DB_PASSWORD\) \{ \$pulito = \[regex\]::Replace\(\$pulito, '\(\?m\)\^\\\$DB_PASSWORD = /);
+    expect(testo).toMatch(/\[System\.IO\.File\]::WriteAllText\(\$COPIA, \$pulito, /);
+    // rilanciato a mano, con la password già tolta, tiene quella protetta invece di richiederla
+    expect(testo).toMatch(/elseif \(\$prima -and \(Campo \$prima 'passwordProtetta'\) -and \(Campo \$prima 'utente'\) -eq \$DB_UTENTE/);
   });
 
   it("la chiave va solo all'indirizzo di Cerbero, cifrata", () => {
