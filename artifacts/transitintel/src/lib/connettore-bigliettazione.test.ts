@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import {
-  connettorePronto, daQuanto, indirizzoDiCerbero, testoContatto, testoEsito, testoRichiesta, type StatoConnettore,
+  connettorePronto, daQuanto, erroreDatabase, fraApici, indirizzoDiCerbero, testoContatto, testoEsito, testoRichiesta,
+  type DatiDatabase, type StatoConnettore,
 } from "./connettore-bigliettazione";
 
 const CHIAVE = `cb_${"Ab9_-".repeat(8)}xyz`;
@@ -44,6 +45,44 @@ describe("il connettore da scaricare", () => {
   it("parla con l'API, o con questa pagina se l'API sta qui", () => {
     expect(indirizzoDiCerbero("https://api.cerbero.example/", "https://cerbero.example")).toBe("https://api.cerbero.example");
     expect(indirizzoDiCerbero("", "https://cerbero.example")).toBe("https://cerbero.example");
+  });
+});
+
+describe("i dati del database nel connettore (tappa 7.44)", () => {
+  const db = (d: Partial<DatiDatabase> = {}): DatiDatabase => ({ server: "", database: "", utente: "", password: "", ...d });
+  const riga = (testo: string, nome: string) => testo.split("\n").find((r) => r.startsWith(`$${nome} = `));
+
+  it("senza dati le quattro righe restano vuote: il connettore chiede", () => {
+    const pronto = connettorePronto(MODELLO, "https://x.example", CHIAVE, db());
+    for (const n of ["DB_SERVER", "DB_NOME", "DB_UTENTE", "DB_PASSWORD"]) expect(riga(pronto, n)).toBe(`$${n} = ''`);
+  });
+
+  it("server, database, utente e password al loro posto, fra apici", () => {
+    const pronto = connettorePronto(MODELLO, "https://x.example", CHIAVE,
+      db({ server: " PC-SQL\\ISTANZA,1433 ", database: "Biglietti Prova", utente: "lettore", password: " p'a\u2019s$s` " }));
+    expect(riga(pronto, "DB_SERVER")).toBe("$DB_SERVER = 'PC-SQL\\ISTANZA,1433'");
+    expect(riga(pronto, "DB_NOME")).toBe("$DB_NOME = 'Biglietti Prova'");
+    expect(riga(pronto, "DB_UTENTE")).toBe("$DB_UTENTE = 'lettore'");
+    /* la password così com'è, spazi compresi; gli apici raddoppiati, anche quelli tipografici */
+    expect(riga(pronto, "DB_PASSWORD")).toBe("$DB_PASSWORD = ' p''a\u2019\u2019s$s` '");
+  });
+
+  it("gli apici raddoppiati: non si esce dalla stringa di PowerShell", () => {
+    expect(fraApici("a'b")).toBe("'a''b'");
+    expect(fraApici("\u2018x\u201b")).toBe("'\u2018\u2018x\u201b\u201b'");
+    expect(fraApici("")).toBe("''");
+  });
+
+  it("dati che non vanno non entrano nel file", () => {
+    expect(erroreDatabase(db())).toBeNull();
+    expect(erroreDatabase(db({ server: "PC", database: "B" }))).toBeNull();
+    expect(erroreDatabase(db({ server: "PC" }))).toMatch(/tutti e due/);
+    expect(erroreDatabase(db({ server: "PC SQL", database: "B" }))).toMatch(/senza spazi/);
+    expect(erroreDatabase(db({ server: "PC'; x", database: "B" }))).toMatch(/senza spazi/);
+    expect(erroreDatabase(db({ server: "PC", database: "B", password: "x" }))).toMatch(/serve anche l'utente/);
+    expect(erroreDatabase(db({ server: "PC", database: "B", utente: "u", password: "a\nb" }))).toMatch(/caratteri/);
+    expect(erroreDatabase(db({ server: "PC", database: "x".repeat(129) }))).toMatch(/128/);
+    expect(() => connettorePronto(MODELLO, "https://x.example", CHIAVE, db({ server: "PC" }))).toThrow(/tutti e due/);
   });
 });
 
