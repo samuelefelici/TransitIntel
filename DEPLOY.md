@@ -1817,20 +1817,24 @@ USE AtmaTelemaco;
 
 -- punti tariffari
 SELECT f.Codice_linea AS linea, f.Identificativo AS percorso, f.Direzione AS direzione,
-       f.Num_fermata AS ordine, f.localita AS codice, l.Nome_loc AS nome,
-       CASE WHEN l.Nodo_Riferimento = f.localita THEN NULL ELSE l.Nodo_Riferimento END AS nodo,
+       f.Num_fermata AS ordine, f.[Codice_località] AS codice, l.Nome_loc AS nome,
+       CASE WHEN l.Nodo_Riferimento = f.[Codice_località] THEN NULL ELSE l.Nodo_Riferimento END AS nodo,
        f.Km_Progressivo AS km
   FROM dbo.TM_WFermate f
-  LEFT JOIN dbo.TM_WLocalita l ON l.Cod = f.localita
+  LEFT JOIN dbo.TM_WLocalita l ON l.Cod = f.[Codice_località]
  WHERE f.Km_Progressivo IS NOT NULL
  ORDER BY f.Codice_linea, f.Identificativo, f.Direzione, f.Num_fermata;
 
 -- polimetrica
-SELECT linea, percorso, direzione, locPartenza AS da, locDestinazione AS a, KmTratta AS km,
+SELECT Concessione AS linea, IdentificativoPercorso AS percorso, DirezionePercorso AS direzione,
+       locPartenza AS da, locDestinazione AS a, KmTratta AS km,
        CodTarBase AS tariffario, RigaTarBase AS fascia, ForzaturaUtente AS forzata
   FROM dbo.PercorsiGlobaleTeste
- ORDER BY linea, percorso, direzione, locPartenza, locDestinazione;
+ ORDER BY 1, 2, 3, 4, 5;
 ```
+
+I nomi delle colonne sono quelli del database vero, visti con il connettore
+l'11/12/2026 (tappa 7.45): gli export del 20/11 li avevano già rinominati.
 
 Si esportano in CSV con l'intestazione, e i valori vuoti come vuoti (non la
 parola `NULL`).
@@ -2358,6 +2362,44 @@ nessuna Watch Path.
 
 **Dopo il deploy**: deploy della web. Nessuna migrazione, nessuna variabile,
 nessuna Watch Path.
+
+**Rollback**: immagine precedente della web.
+
+### Il connettore della bigliettazione: i nomi veri delle colonne (tappa 7.45)
+
+La prima prova del connettore sul database vero si è fermata con «la
+struttura del database non è quella attesa»: le query della 6.34a erano
+state scritte sulle intestazioni degli export del 20/11, che avevano
+rinominato quattro colonne. Nel database:
+
+| Tabella | Colonna che il connettore cercava | Nome vero |
+|---|---|---|
+| `TM_WFermate` | `localita` | `Codice_località` |
+| `PercorsiGlobaleTeste` | `linea` | `Concessione` |
+| `PercorsiGlobaleTeste` | `percorso` | `IdentificativoPercorso` |
+| `PercorsiGlobaleTeste` | `direzione` | `DirezionePercorso` |
+
+Ora il connettore (versione 1.2) e lo script che prepara i file a mano
+cercano prima il nome vero e poi quello vecchio, senza badare a maiuscole e
+accenti. Le letture restano le stesse e restano identiche nei due script (c'è
+un test). Se manca una colonna, il messaggio dice tutti i nomi cercati, per
+esempio «manca la colonna Concessione (o linea)». Corretta anche la query
+della 6.34a qui sotto.
+
+Il database giusto è quello da cui erano usciti gli export del 20/11: stessi
+conteggi (16.857 righe di polimetrica, 2.457 punti con i km). L'altro
+database della bigliettazione sullo stesso server ha le stesse tabelle ma
+meno righe.
+
+Provato con un SQL Server 2022 e PowerShell 7, su tabelle e dati inventati
+con i nomi veri (`Codice_località` con l'accento) e con i nomi vecchi: i due
+file escono identici fra loro e identici a quelli della 7.42. Una tabella a
+cui manca la colonna della linea dà il messaggio giusto.
+
+**Dopo il deploy**: deploy della web. Nessuna migrazione, nessuna variabile,
+nessuna Watch Path. Il connettore va riscaricato dal pannello («Scarica di
+nuovo», o «Crea il connettore» se non è mai stato installato): quello già
+scaricato ha ancora i nomi vecchi.
 
 **Rollback**: immagine precedente della web.
 
