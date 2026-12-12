@@ -5,8 +5,9 @@
  * carica (dal connettore della bigliettazione, tappa 7.43, o da due CSV) e
  * si dice a quale linea dell'import corrisponde ogni sua linea. Cerbero
  * propone, chi lavora alle tariffe conferma, cambia o esclude.
- * Di ogni linea si guarda la scheda grafica (SchedaLinea, tappa 7.46); di una
- * linea abbinata si apre il confronto punto per punto (ConfrontoLinea); il
+ * Le linee si guardano e si affiancano ai percorsi del programma nel banco
+ * delle polimetriche (BancoPolimetriche, tappa 7.50: la scheda grafica della
+ * 7.46 e il confronto punto per punto, fino ai nodi nell'editor); il
  * riepilogo di tutte le linee sta in RiepilogoConfronto. In testa, il
  * percorso guidato dal caricamento al file delle differenze (PercorsoGuidato,
  * tappa 7.48).
@@ -15,16 +16,16 @@
  * I conti in lib/polimetrica-ufficiale.ts.
  */
 import React from "react";
-import { Check, ChevronDown, Download, Eye, FileText, GitCompareArrows, ListChecks, Loader2, Search, Trash2, Upload, Wand2 } from "lucide-react";
+import { Check, ChevronDown, Download, Eye, FileText, GitCompareArrows, LayoutPanelLeft, ListChecks, Loader2, Search, Trash2, Upload, Wand2 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useAzienda } from "@/hooks/use-azienda";
 import { useToast } from "@/hooks/use-toast";
 import type { FasciaKm } from "@/lib/fasce-km";
-import { ConfrontoLinea, type NodiDaApplicare } from "./ConfrontoLinea";
+import { BancoPolimetriche, type SchedaBanco } from "./BancoPolimetriche";
+import type { NodiDaApplicare } from "./ConfrontoLinea";
 import { ConnettoreBigliettazione } from "./ConnettoreBigliettazione";
 import { PercorsoGuidato, type AzionePasso } from "./PercorsoGuidato";
 import { RiepilogoConfronto } from "./RiepilogoConfronto";
-import { SchedaLinea } from "./SchedaLinea";
 import {
   conDecisioni, conteggi, decisioniDalleProposte, ETICHETTE_FILTRO, filtrate, riassuntoCaricamento, senzaCorrispondenza,
   statoDellaLinea, testoProposta, vociPerLinea,
@@ -74,8 +75,9 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
   const [svuotate, setSvuotate] = React.useState(0); // cambia dopo un caricamento: le due caselle dei file tornano vuote
   const [caricando, setCaricando] = React.useState(false);
   const [salvando, setSalvando] = React.useState(false);
-  const [lineaAperta, setLineaAperta] = React.useState<string | null>(null); // la linea di cui si guarda il confronto
-  const [lineaGuardata, setLineaGuardata] = React.useState<string | null>(null); // la linea di cui si guarda la scheda; dal confronto ci si torna
+  /* il banco delle polimetriche: la linea che si guarda e la scheda aperta; si chiude tornando dove si era */
+  const [banco, setBanco] = React.useState<{ linea: string; scheda: SchedaBanco } | null>(null);
+  const apriBanco = (linea: string, scheda: SchedaBanco) => setBanco({ linea, scheda });
   const [riepilogo, setRiepilogo] = React.useState(false); // il riepilogo di tutte le linee; da lì si apre una linea e ci si torna
   /* i percorsi delle linee abbinate, per il percorso guidato; si rileggono quando cambia un abbinamento */
   const [lineeConfronto, setLineeConfronto] = React.useState<DettaglioLinea[] | null>(null);
@@ -153,14 +155,16 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
     }
   };
 
-  if (lineaAperta) {
-    return <ConfrontoLinea importId={importId} linea={lineaAperta} fasce={fasce} onUsaNodi={onUsaNodi} onIndietro={() => { setLineaAperta(null); rileggiConfronto(); }} />;
-  }
-  if (lineaGuardata) {
-    return <SchedaLinea importId={importId} linea={lineaGuardata} fasce={fasce} onIndietro={() => setLineaGuardata(null)} onConfronta={setLineaAperta} />;
+  if (banco && stato) {
+    return (
+      <BancoPolimetriche importId={importId} fasce={fasce} stato={stato} voci={vociConfronto}
+        linea={banco.linea} scheda={banco.scheda} onApri={apriBanco}
+        onChiudi={() => { setBanco(null); rileggiConfronto(); }}
+        onDecidi={decidi} onUsaNodi={onUsaNodi} onCambiato={rileggiConfronto} />
+    );
   }
   if (riepilogo) {
-    return <RiepilogoConfronto importId={importId} fasce={fasce} onIndietro={() => { setRiepilogo(false); rileggiConfronto(); }} onApri={setLineaAperta} />;
+    return <RiepilogoConfronto importId={importId} fasce={fasce} onIndietro={() => { setRiepilogo(false); rileggiConfronto(); }} onApri={(l) => apriBanco(l, "affianca")} />;
   }
   if (errore) return <p role="alert" className="p-6 text-sm text-red-300">{errore}</p>;
   if (!stato) return <div className="h-full flex items-center justify-center text-emerald-400/50"><Loader2 className="w-6 h-6 animate-spin" /></div>;
@@ -176,15 +180,17 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
   });
   const prossimo = vociConfronto?.find((v) => v.stato !== "salvato") ?? null;
   const mostraLinee = (f: Filtro) => { setFiltro(f); setCerca(""); vaiA("polim-ufficiale-linee"); };
+  /* il banco si apre sulla prima linea con dei punti, o sulla prima */
+  const primaLinea = (stato.linee.find((l) => l.punti > 0) ?? stato.linee[0])?.linea ?? null;
   const azioni: Partial<Record<IdPasso, AzionePasso[]>> = {
     aggiorna: [{ etichetta: stato.caricamento ? "Vai al connettore" : "Carica la polimetrica", onClick: () => vaiA("polim-ufficiale-caricamento"), principale: true }],
-    guarda: [{ etichetta: "Vai alle linee", onClick: () => mostraLinee("tutte") }],
+    guarda: primaLinea ? [{ etichetta: "Apri il banco delle polimetriche", onClick: () => apriBanco(primaLinea, "guarda") }] : [],
     abbina: [
       ...(proposte.length ? [{ etichetta: `Accetta le ${proposte.length} proposte`, onClick: () => void decidi(proposte), principale: true, disabilitata: salvando }] : []),
       ...(c.da_abbinare ? [{ etichetta: "Le linee da abbinare", onClick: () => mostraLinee("da_abbinare"), principale: proposte.length === 0 }] : []),
     ],
     rivedi: [
-      ...(prossimo ? [{ etichetta: `Rivedi la linea ${prossimo.linea}`, onClick: () => setLineaAperta(prossimo.linea), principale: true }] : []),
+      ...(prossimo ? [{ etichetta: `Rivedi la linea ${prossimo.linea}`, onClick: () => apriBanco(prossimo.linea, "affianca"), principale: true }] : []),
       { etichetta: "Tutti i percorsi", onClick: () => setRiepilogo(true) },
     ],
     scarica: [{ etichetta: "Riepilogo e file", onClick: () => setRiepilogo(true), principale: true }],
@@ -275,9 +281,14 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
                 className="bg-transparent text-[12px] text-emerald-100 placeholder:text-emerald-500/40 focus:outline-none w-52" />
             </label>
             {salvando && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400/60" aria-label="Salvo" />}
+            <button type="button" onClick={() => primaLinea && apriBanco(visibili[0]?.linea ?? primaLinea, "guarda")} disabled={!primaLinea}
+              title="Tutte le linee della bigliettazione in un elenco: di ognuna si guarda la polimetrica, la si affianca al tuo percorso e si creano i nodi nell'editor."
+              className="ml-auto text-[12px] px-3 py-1.5 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-100 font-semibold hover:bg-sky-500/30 disabled:opacity-40 flex items-center gap-1.5">
+              <LayoutPanelLeft className="w-3.5 h-3.5" /> Apri il banco
+            </button>
             <button type="button" onClick={() => setRiepilogo(true)} disabled={c.abbinata === 0}
               title="Tutte le linee abbinate in una tabella: quali percorsi hanno l'abbinamento salvato, quante coppie cambiano fascia, e un solo file con tutte le differenze."
-              className="ml-auto text-[12px] px-3 py-1.5 rounded-lg bg-emerald-500 text-emerald-950 font-semibold hover:bg-emerald-400 disabled:opacity-40 flex items-center gap-1.5">
+              className="text-[12px] px-3 py-1.5 rounded-lg bg-emerald-500 text-emerald-950 font-semibold hover:bg-emerald-400 disabled:opacity-40 flex items-center gap-1.5">
               <ListChecks className="w-3.5 h-3.5" /> Riepilogo delle differenze
             </button>
             <button type="button" onClick={() => decidi(proposte)} disabled={proposte.length === 0 || salvando}
@@ -299,7 +310,7 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
                 </tr>
               </thead>
               <tbody className="divide-y divide-emerald-900/30">
-                {visibili.map((l) => <RigaLinea key={l.linea} linea={l} stato={stato} onDecidi={decidi} onConfronta={setLineaAperta} onGuarda={setLineaGuardata} />)}
+                {visibili.map((l) => <RigaLinea key={l.linea} linea={l} stato={stato} onDecidi={decidi} onConfronta={(x) => apriBanco(x, "affianca")} onGuarda={(x) => apriBanco(x, "guarda")} />)}
                 {visibili.length === 0 && (
                   <tr><td colSpan={5} className="px-3 py-4 text-emerald-400/50 italic">Nessuna linea per questo filtro.</td></tr>
                 )}
@@ -396,9 +407,9 @@ function RigaLinea({ linea: l, stato, onDecidi, onConfronta, onGuarda }: {
           )}
           {s === "abbinata" && (
             <button type="button" onClick={() => onConfronta(l.linea)}
-              title={`Confronta la linea ${l.linea} con la linea ${l.abbinata}: i punti sulle fermate, i km e le fasce`}
+              title={`Affianca la linea ${l.linea} alla linea ${l.abbinata} del tuo programma: i punti sulle fermate, i km, le fasce e i nodi nell'editor`}
               className="text-[11px] px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30 flex items-center gap-1 whitespace-nowrap">
-              <GitCompareArrows className="w-3 h-3" /> Confronta
+              <GitCompareArrows className="w-3 h-3" /> Affianca
             </button>
           )}
         </div>

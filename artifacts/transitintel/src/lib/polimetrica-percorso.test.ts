@@ -31,7 +31,7 @@ describe("il confronto passo per passo", () => {
     expect(passoDiAdesso(p)).toBe("abbina");
     expect(passo(p, "abbina")).toMatchObject({ testo: "6 linee da abbinare, 3 con la proposta di Cerbero.", avanzamento: { fatti: 4, totale: 10 } });
     expect(passo(p, "aggiorna").testo).toBe("300 punti e 12.000 righe, caricati 5 giorni fa.");
-    expect(passo(p, "guarda").testo).toBe("9 linee hanno i punti tariffari: «Guarda» apre la sua scheda.");
+    expect(passo(p, "guarda").testo).toBe("9 linee hanno i punti tariffari: nel banco delle polimetriche le guardi una per una.");
   });
 
   it("con le linee abbinate si rivedono i percorsi; il file è pronto dal primo percorso salvato", () => {

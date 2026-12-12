@@ -14,6 +14,7 @@ import { ArrowLeft, Download, Loader2, Milestone, RotateCcw, Save } from "lucide
 import { apiFetch } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import type { FasciaKm } from "@/lib/fasce-km";
+import { AffiancaPercorsi } from "./AffiancaPercorsi";
 import { ConfrontoGrafico } from "./ConfrontoGrafico";
 import {
   confronta, corpoDecisione, csvCoppie, csvPunti, ETICHETTE_ESITO, fermateNelVerso, nodiDaiPunti, nomeFile, riassunto, sceltaIniziale, sceltaPerPercorso,
@@ -24,6 +25,8 @@ import {
 export interface NodiDaApplicare {
   lineCode: string; routeId: string; variantId: string; direction: Verso;
   boundaries: number[]; scelte: number[]; nodeNames: Record<number, string>;
+  /** da quale percorso della bigliettazione vengono (tappa 7.50): l'area di lavoro lo dice e ci riporta */
+  origine?: { linea: string; percorso: string; direzione: string };
 }
 
 const km1 = (n: number | null) => (n == null ? "—" : n.toLocaleString("it-IT", { minimumFractionDigits: 1, maximumFractionDigits: 2 }));
@@ -42,10 +45,14 @@ function scarica(nome: string, testo: string) {
   URL.revokeObjectURL(url);
 }
 
-export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi }: {
+export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi, onCambiato, incorporata = false }: {
   importId: string; linea: string; fasce: readonly FasciaKm[];
   onIndietro: () => void;
   onUsaNodi: (n: NodiDaApplicare) => void;
+  /** l'abbinamento dei punti di un percorso è stato salvato o tolto */
+  onCambiato?: () => void;
+  /** dentro il banco delle polimetriche (tappa 7.50): il titolo, il ritorno e la scelta della linea li ha il banco */
+  incorporata?: boolean;
 }) {
   const { toast } = useToast();
   const [dettaglio, setDettaglio] = React.useState<DettaglioLinea | null>(null);
@@ -106,6 +113,7 @@ export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi }
     try {
       await apiFetch("/api/fares/polimetriche/ufficiale/linea/punti", { method: "PUT", body: JSON.stringify(corpoDecisione(importId, dettaglio.linea, percorso, scelta)) });
       setSalvate((prima) => ({ ...prima, [chiave(percorso)]: true }));
+      onCambiato?.();
       toast({ title: "Abbinamento salvato", description: `${riassunto(confronto!).abbinati} punti su ${percorso.punti.length} con la loro fermata` });
     } catch (e: any) {
       toast({ title: "Abbinamento non salvato", description: e?.message || "Errore", variant: "destructive" });
@@ -120,6 +128,7 @@ export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi }
       if (percorso.deciso) {
         const q = new URLSearchParams({ codice: dettaglio.linea, percorso: percorso.percorso, direzione: percorso.direzione });
         await apiFetch(`/api/fares/polimetriche/ufficiale/linea/punti?${q}`, { method: "DELETE" });
+        onCambiato?.();
       }
       await leggi();
     } catch (e: any) {
@@ -130,7 +139,7 @@ export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi }
   if (errore) return (
     <div className="p-6 space-y-3">
       <p role="alert" className="text-sm text-red-300">{errore}</p>
-      <button type="button" onClick={onIndietro} className="text-[12px] text-emerald-300 hover:underline flex items-center gap-1"><ArrowLeft className="w-3.5 h-3.5" /> Indietro</button>
+      {!incorporata && <button type="button" onClick={onIndietro} className="text-[12px] text-emerald-300 hover:underline flex items-center gap-1"><ArrowLeft className="w-3.5 h-3.5" /> Indietro</button>}
     </div>
   );
   if (!dettaglio) return <div className="h-full flex items-center justify-center text-emerald-400/50"><Loader2 className="w-6 h-6 animate-spin" /></div>;
@@ -141,7 +150,7 @@ export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi }
 
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4 text-emerald-50">
-      <div className="flex flex-wrap items-center gap-3">
+      {!incorporata && <div className="flex flex-wrap items-center gap-3">
         <button type="button" onClick={onIndietro}
           className="text-[12px] px-2.5 py-1.5 rounded-lg border border-emerald-700/50 text-emerald-300/80 hover:bg-emerald-500/10 flex items-center gap-1.5">
           <ArrowLeft className="w-3.5 h-3.5" /> Indietro
@@ -150,9 +159,9 @@ export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi }
           Linea <span className="font-mono">{dettaglio.linea}</span> della bigliettazione
           {dettaglio.abbinata && <> <span className="text-emerald-400/60 font-normal">accanto alla linea</span> <span className="font-mono">{dettaglio.abbinata}</span></>}
         </h2>
-      </div>
+      </div>}
 
-      {!dettaglio.abbinata && (
+      {!dettaglio.abbinata && !incorporata && (
         <p role="alert" className="text-[12px] px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200">
           Questa linea non è abbinata a una linea dell'azienda: prima si abbina, dall'elenco delle linee.
         </p>
@@ -210,14 +219,29 @@ export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi }
                 onClick={() => {
                   if (!confronto || !aziendale || !scelta) return;
                   const n = nodiDaiPunti(confronto, fermate);
-                  onUsaNodi({ lineCode: dettaglio.abbinata!, routeId: aziendale.routeId, variantId: aziendale.variantId, direction: scelta.verso, boundaries: n.confini, scelte: n.scelte, nodeNames: n.nomi });
+                  onUsaNodi({
+                    lineCode: dettaglio.abbinata!, routeId: aziendale.routeId, variantId: aziendale.variantId, direction: scelta.verso,
+                    boundaries: n.confini, scelte: n.scelte, nodeNames: n.nomi,
+                    origine: { linea: dettaglio.linea, percorso: percorso.percorso, direzione: percorso.direzione },
+                  });
                 }}
-                title="Apre il percorso nell'area di lavoro con un nodo per ogni punto abbinato: il punto tariffario sulla sua fermata e il nome della bigliettazione. Lì si controlla e si salva."
-                className="ml-auto text-[12px] px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-40 flex items-center gap-1.5">
-                <Milestone className="w-3.5 h-3.5" /> Usa questi punti come nodi del percorso
+                title="Apre il percorso nell'editor delle polimetriche con un nodo per ogni punto abbinato: il punto tariffario sulla sua fermata e il nome della bigliettazione. Lì si controlla e si salva."
+                className="ml-auto text-[12px] px-3 py-1.5 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-100 font-semibold hover:bg-sky-500/30 disabled:opacity-40 flex items-center gap-1.5">
+                <Milestone className="w-3.5 h-3.5" /> Crea i nodi nell'editor
               </button>
             </div>
           </section>
+
+          {/* ── I due percorsi affiancati (tappa 7.50) ── */}
+          {confronto && scelta && aziendale && (
+            <AffiancaPercorsi confronto={confronto} fermate={fermate}
+              titoloSinistra={`Bigliettazione · linea ${dettaglio.linea} · percorso ${percorso.percorso} · direzione ${percorso.direzione}`}
+              titoloDestra={`Il tuo percorso · linea ${dettaglio.abbinata} · ${scelta.verso === "AB" ? `${aziendale.da} → ${aziendale.a}` : `${aziendale.a} → ${aziendale.da}`}`}
+              onScegli={(ordine, stopId) => {
+                const { [ordine]: _tolto, ...come } = scelta.come;
+                cambia({ ...scelta, fermate: { ...scelta.fermate, [ordine]: stopId }, come });
+              }} />
+          )}
 
           {/* ── Il confronto in figura ── */}
           {confronto && scelta && aziendale && (

@@ -2365,6 +2365,48 @@ nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
 
+### Il banco delle polimetriche: guarda, affianca, crea i nodi (tappa 7.50)
+
+Prima le linee della bigliettazione si aprivano una alla volta, in
+schermate separate («Guarda» e «Confronta»), e per passare a un'altra
+linea si tornava ogni volta all'elenco. Ora c'è il **banco delle
+polimetriche**, che mette i quattro passi del lavoro in un posto solo:
+
+1. **consultare tutte le polimetriche della bigliettazione**. A sinistra
+   c'è l'elenco di tutte le linee, con la ricerca, i filtri (da abbinare,
+   abbinate, escluse) e quanti percorsi hanno l'abbinamento salvato. Si
+   passa da una linea all'altra con un clic;
+2. **guardarle**: la scheda «La polimetrica» è la scheda grafica della
+   7.46 (il percorso in fila, la matrice, cosa non torna);
+3. **affiancarle ai tuoi percorsi**: nella scheda «Affianca al tuo
+   percorso» si sceglie la linea del programma (in cima quelle dove Cerbero
+   ritrova più punti, con la proposta in un clic), poi il percorso. Sotto,
+   **«I due percorsi affiancati»** mette in due colonne i punti tariffari
+   della bigliettazione e le fermate del tuo percorso, con una linea da ogni
+   punto alla sua fermata (verde: meno di 1 km di scarto; gialla: 1 km o
+   più; rossa tratteggiata: fuori ordine). Per cambiare un abbinamento si
+   clicca il punto e poi la fermata: si passa da solo al punto dopo. Si
+   salva con «Salva l'abbinamento», come prima;
+4. **creare i nodi nell'editor**: «Crea i nodi nell'editor» apre il percorso
+   nell'editor delle polimetriche con un nodo per ogni punto abbinato. Un
+   avviso azzurro dice da quale linea della bigliettazione vengono i nodi,
+   con «Torna all'affiancamento»: si ritrova il banco com'era, sulla stessa
+   linea.
+
+Il banco si apre con «Apri il banco» sopra l'elenco delle linee, con
+«Guarda» e «Affianca» su ogni riga (prima «Confronta»), dal percorso guidato
+e dal riepilogo. Le tabelle dei punti e delle coppie, il confronto in
+figura e i file CSV restano sotto l'affiancamento.
+
+Nessuna API nuova: le scelte si salvano con le chiamate di sempre
+(abbinamento delle linee e dei punti). Dove va ogni riga delle due colonne
+sta in `lib/polimetrica-affianca.ts`, con i test su dati inventati.
+
+**Dopo il deploy**: deploy della web. Nessuna migrazione, nessuna variabile,
+nessuna Watch Path.
+
+**Rollback**: immagine precedente della web.
+
 ### La polimetrica della bigliettazione: più facile da trovare (tappa 7.49)
 
 La polimetrica della bigliettazione stava dietro un pulsante, «Confronto con
