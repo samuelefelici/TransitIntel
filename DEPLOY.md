@@ -2365,6 +2365,59 @@ nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
 
+### La polimetrica della bigliettazione: la scheda grafica di una linea (tappa 7.46)
+
+Prima di confrontare la polimetrica della bigliettazione col programma,
+bisogna poterla guardare. Nell'elenco delle linee della bigliettazione ogni
+linea ha ora il pulsante **«Guarda»**. Funziona anche per le linee non ancora
+abbinate. Apre la scheda della linea:
+
+- **i percorsi** della linea, uno per volta;
+- **a sinistra, il percorso**: i punti tariffari in fila, distanziati coi
+  loro km. Il pallino pieno è un nodo tariffario, col suo numero nella
+  matrice. Il pallino vuoto è una località che fa capo a un nodo. Il binario
+  prende il colore della fascia contata dal primo punto. Un triangolo segna
+  un punto coi km più bassi del punto prima;
+- **a destra, la matrice a gradoni** delle righe: una casella per ogni coppia
+  di nodi, col numero della fascia. Toccando una casella si vede la sua riga
+  (km, fascia, tariffario, se è scritta a mano) e, nello schema, si accendono
+  i due nodi;
+- **sotto, «Cosa non torna»**: l'elenco delle coppie da guardare, filtrabile
+  per problema. Toccando una voce si apre la casella.
+
+I controlli guardano solo la bigliettazione, non il programma:
+
+| Problema | Quando | Colore |
+|---|---|---|
+| fascia diversa dai suoi km | la fascia della riga non è quella dei suoi km con le fasce chilometriche dell'azienda | rosso |
+| manca la riga | la coppia di nodi non ha una riga | bordo rosso tratteggiato |
+| senza fascia | la riga c'è ma con fascia vuota o 0: la coppia non si vende | righe azzurre |
+| km diversi dai punti | i km della riga e la differenza dei km dei due punti differiscono di 100 m o più | puntino giallo |
+| scritta a mano, fascia diversa dai km | come il primo, ma la riga è forzata a mano: può essere voluta | bordo viola |
+
+Le righe valide per un percorso sono le sue più quelle senza percorso né
+direzione; a parità di coppia vale quella del percorso, come nel confronto
+della 6.34b. Un nodo prende i km del suo punto tariffario; se il percorso ci
+ripassa, vale il primo passaggio. Senza le fasce chilometriche dell'azienda
+le fasce non si controllano (lo dice un avviso), i km sì. Una linea senza
+punti tariffari mostra solo la tabella delle sue righe.
+
+Dalla scheda di una linea abbinata, «Confronta col programma» apre il
+confronto della 6.34b; da lì «Indietro» torna alla scheda.
+
+I conti stanno in `lib/polimetrica-vista.ts`, con i test su dati inventati.
+Nessuna chiamata nuova all'API: la scheda legge
+`GET /api/fares/polimetriche/ufficiale/linea` come il confronto.
+
+È la prima di tre tappe. Le prossime sono il confronto grafico col programma
+(7.47) e il percorso guidato, passo per passo, dal caricamento al file delle
+differenze (7.48).
+
+**Dopo il deploy**: deploy della web. Nessuna migrazione, nessuna variabile,
+nessuna Watch Path.
+
+**Rollback**: immagine precedente della web.
+
 ### Il connettore della bigliettazione: i nomi veri delle colonne (tappa 7.45)
 
 La prima prova del connettore sul database vero si è fermata con «la
