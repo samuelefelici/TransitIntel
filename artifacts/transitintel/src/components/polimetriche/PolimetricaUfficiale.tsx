@@ -5,14 +5,15 @@
  * carica (dal connettore della bigliettazione, tappa 7.43, o da due CSV) e
  * si dice a quale linea dell'import corrisponde ogni sua linea. Cerbero
  * propone, chi lavora alle tariffe conferma, cambia o esclude.
- * Di una linea abbinata si apre il confronto punto per punto (ConfrontoLinea);
- * il riepilogo di tutte le linee sta in RiepilogoConfronto.
+ * Di ogni linea si guarda la scheda grafica (SchedaLinea, tappa 7.46); di una
+ * linea abbinata si apre il confronto punto per punto (ConfrontoLinea); il
+ * riepilogo di tutte le linee sta in RiepilogoConfronto.
  *
  * API: /api/fares/polimetriche/ufficiale (routes/fares-polimetriche-ufficiale.ts).
  * I conti in lib/polimetrica-ufficiale.ts.
  */
 import React from "react";
-import { Check, ChevronDown, Download, FileText, GitCompareArrows, ListChecks, Loader2, Search, Trash2, Upload, Wand2 } from "lucide-react";
+import { Check, ChevronDown, Download, Eye, FileText, GitCompareArrows, ListChecks, Loader2, Search, Trash2, Upload, Wand2 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useAzienda } from "@/hooks/use-azienda";
 import { useToast } from "@/hooks/use-toast";
@@ -20,6 +21,7 @@ import type { FasciaKm } from "@/lib/fasce-km";
 import { ConfrontoLinea, type NodiDaApplicare } from "./ConfrontoLinea";
 import { ConnettoreBigliettazione } from "./ConnettoreBigliettazione";
 import { RiepilogoConfronto } from "./RiepilogoConfronto";
+import { SchedaLinea } from "./SchedaLinea";
 import {
   conDecisioni, conteggi, decisioniDalleProposte, ETICHETTE_FILTRO, filtrate, riassuntoCaricamento, senzaCorrispondenza,
   statoDellaLinea, testoProposta, vociPerLinea,
@@ -62,6 +64,7 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
   const [caricando, setCaricando] = React.useState(false);
   const [salvando, setSalvando] = React.useState(false);
   const [lineaAperta, setLineaAperta] = React.useState<string | null>(null); // la linea di cui si guarda il confronto
+  const [lineaGuardata, setLineaGuardata] = React.useState<string | null>(null); // la linea di cui si guarda la scheda; dal confronto ci si torna
   const [riepilogo, setRiepilogo] = React.useState(false); // il riepilogo di tutte le linee; da lì si apre una linea e ci si torna
 
   const leggi = React.useCallback(async () => {
@@ -124,6 +127,9 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
 
   if (lineaAperta) {
     return <ConfrontoLinea importId={importId} linea={lineaAperta} fasce={fasce} onUsaNodi={onUsaNodi} onIndietro={() => setLineaAperta(null)} />;
+  }
+  if (lineaGuardata) {
+    return <SchedaLinea importId={importId} linea={lineaGuardata} fasce={fasce} onIndietro={() => setLineaGuardata(null)} onConfronta={setLineaAperta} />;
   }
   if (riepilogo) {
     return <RiepilogoConfronto importId={importId} fasce={fasce} onIndietro={() => setRiepilogo(false)} onApri={setLineaAperta} />;
@@ -242,7 +248,7 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
                 </tr>
               </thead>
               <tbody className="divide-y divide-emerald-900/30">
-                {visibili.map((l) => <RigaLinea key={l.linea} linea={l} stato={stato} onDecidi={decidi} onConfronta={setLineaAperta} />)}
+                {visibili.map((l) => <RigaLinea key={l.linea} linea={l} stato={stato} onDecidi={decidi} onConfronta={setLineaAperta} onGuarda={setLineaGuardata} />)}
                 {visibili.length === 0 && (
                   <tr><td colSpan={5} className="px-3 py-4 text-emerald-400/50 italic">Nessuna linea per questo filtro.</td></tr>
                 )}
@@ -282,8 +288,8 @@ function SceltaFile({ id, etichetta, file, onFile }: { id: string; etichetta: st
   );
 }
 
-function RigaLinea({ linea: l, stato, onDecidi, onConfronta }: {
-  linea: LineaUfficiale; stato: StatoUfficiale; onDecidi: (d: Decisione[]) => void; onConfronta: (linea: string) => void;
+function RigaLinea({ linea: l, stato, onDecidi, onConfronta, onGuarda }: {
+  linea: LineaUfficiale; stato: StatoUfficiale; onDecidi: (d: Decisione[]) => void; onConfronta: (linea: string) => void; onGuarda: (linea: string) => void;
 }) {
   const s = statoDellaLinea(l);
   const voci = React.useMemo(() => vociPerLinea(l, stato.lineeAzienda), [l, stato.lineeAzienda]);
@@ -295,7 +301,17 @@ function RigaLinea({ linea: l, stato, onDecidi, onConfronta }: {
   }]);
   return (
     <tr className={s === "esclusa" ? "opacity-60" : ""}>
-      <td className="px-3 py-1.5 font-mono font-semibold text-emerald-100 whitespace-nowrap">{l.linea}</td>
+      <td className="px-3 py-1.5 whitespace-nowrap">
+        <div className="flex items-center gap-2">
+          <span className="font-mono font-semibold text-emerald-100">{l.linea}</span>
+          <button type="button" onClick={() => onGuarda(l.linea)}
+            title={`Guarda la linea ${l.linea} com'è nella bigliettazione: i punti in fila coi loro km, la matrice delle fasce e cosa non torna`}
+            aria-label={`Guarda la linea ${l.linea}`}
+            className="text-[11px] px-1.5 py-0.5 rounded-md border border-emerald-700/50 text-emerald-300/80 hover:bg-emerald-500/10 flex items-center gap-1">
+            <Eye className="w-3 h-3" /> Guarda
+          </button>
+        </div>
+      </td>
       <td className="px-3 py-1.5 text-emerald-200/90">
         {l.da ? <>{l.da} <span className="text-emerald-400/50">→</span> {l.a}</> : <span className="text-emerald-400/40 italic">senza punti tariffari</span>}
         {l.percorsi > 2 && <span className="ml-1.5 text-[10px] text-emerald-400/50">{l.percorsi} percorsi</span>}
