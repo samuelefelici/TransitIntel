@@ -2365,6 +2365,32 @@ nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
 
+### La polimetrica della bigliettazione: più facile da trovare (tappa 7.49)
+
+La polimetrica della bigliettazione stava dietro un pulsante, «Confronto con
+la bigliettazione», che si vedeva solo dopo aver aperto una fotografia. Su
+uno schermo stretto poteva anche finire fuori dalla finestra. Ora:
+
+- **nella prima schermata delle Polimetriche** c'è un riquadro azzurro,
+  «Polimetrica della bigliettazione», che dice dove si apre. Accanto a ogni
+  fotografia c'è il pulsante **«Bigliettazione»**: apre la fotografia già
+  sulla polimetrica della bigliettazione. Senza fotografie, il riquadro dice
+  di farne una con «Fotografa»;
+- **nell'area di lavoro** il pulsante in alto a destra ora si chiama
+  **«Polimetrica della bigliettazione»**, come la sezione, ed è in azzurro
+  perché si noti. Dentro la sezione diventa «Torna ai percorsi»;
+- **i pulsanti in alto vanno a capo** quando la finestra è stretta: non
+  escono più dallo schermo;
+- i messaggi del connettore e dello script di estrazione indicano il nuovo
+  nome («Polimetriche > Polimetrica della bigliettazione»). Il connettore
+  già installato continua a funzionare: cambiano solo le scritte, che
+  arrivano con il prossimo scaricamento.
+
+**Dopo il deploy**: deploy della web. Nessuna migrazione, nessuna variabile,
+nessuna Watch Path.
+
+**Rollback**: immagine precedente della web.
+
 ### La polimetrica della bigliettazione: il confronto passo per passo (tappa 7.48)
 
 In testa alla pagina della polimetrica della bigliettazione c'è ora **«Il

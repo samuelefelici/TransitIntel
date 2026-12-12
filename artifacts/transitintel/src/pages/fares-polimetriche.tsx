@@ -30,7 +30,7 @@ import {
   Camera, CalendarClock, FileArchive, Trash2, Route as RouteIcon, MapPin, Ruler, Save,
   ChevronRight, ChevronDown, Scissors, ArrowLeftRight, Check, Loader2,
   RefreshCw, ArrowRight, ListChecks, X, Milestone, ArrowUp, ArrowDown, Layers,
-  Download, GripHorizontal, Filter,
+  Download, GripHorizontal, Filter, Ticket,
 } from "lucide-react";
 
 const API = () => getApiBase();
@@ -345,7 +345,7 @@ export default function FaresPolimetrichePage() {
       <ProgrammaScreen
         imports={imports}
         onImported={(id) => { refetchImports(); setImportId(id); }}
-        onSelect={setImportId}
+        onSelect={(id, v) => { setImportId(id); setVista(v ?? "lavoro"); }}
         onDelete={(id) => {
           fetch(`${API()}/api/fares/polimetriche/imports/${id}`, { method: "DELETE" })
             .then(() => refetchImports());
@@ -359,7 +359,7 @@ export default function FaresPolimetrichePage() {
   return (
     <div className="h-full flex flex-col text-emerald-50">
       {/* Header import */}
-      <div className="flex items-center gap-3 px-1 pb-3 mb-3 border-b border-emerald-900/40">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-1 pb-3 mb-3 border-b border-emerald-900/40">
         <Milestone className="w-5 h-5 text-emerald-400" />
         <div className="min-w-0">
           <h1 className="text-lg font-bold text-emerald-200 leading-tight">Polimetriche — Area di lavoro</h1>
@@ -369,7 +369,7 @@ export default function FaresPolimetrichePage() {
             {tree?.fonte === "gtfs" ? " · GTFS caricato a mano" : ""} · {tree?.lineCount ?? 0} linee · {tree?.percorsoCount ?? 0} percorsi
           </p>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <span className="text-[11px] text-emerald-300/70 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20">
             <ListChecks className="w-3.5 h-3.5" /> {savedCount}/{flatPercorsi.length} salvati
           </span>
@@ -384,10 +384,12 @@ export default function FaresPolimetrichePage() {
           <button
             onClick={() => setVista(v => v === "lavoro" ? "bigliettazione" : "lavoro")}
             aria-pressed={vista === "bigliettazione"}
-            title="La polimetrica che sta nel sistema di bigliettazione: caricarla e abbinare le sue linee a quelle del programma, per confrontarle."
-            className={`text-[12px] px-3 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5 ${vista === "bigliettazione" ? "bg-emerald-500/25 border-emerald-400/50 text-emerald-50" : "border-emerald-700/50 text-emerald-300/80 hover:bg-emerald-500/10"}`}
+            title="La polimetrica che sta nel sistema di bigliettazione: vederla, abbinare le sue linee a quelle del programma e confrontarle."
+            className={`text-[12px] px-3 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5 ${vista === "bigliettazione" ? "border-emerald-700/50 text-emerald-300/80 hover:bg-emerald-500/10" : "bg-sky-500/15 border-sky-400/50 text-sky-100 font-semibold hover:bg-sky-500/25"}`}
           >
-            <ArrowLeftRight className="w-3.5 h-3.5" /> {vista === "bigliettazione" ? "Torna ai percorsi" : "Confronto con la bigliettazione"}
+            {vista === "bigliettazione"
+              ? <><ArrowLeftRight className="w-3.5 h-3.5" /> Torna ai percorsi</>
+              : <><Ticket className="w-3.5 h-3.5" /> Polimetrica della bigliettazione</>}
           </button>
           <button
             onClick={() => { setImportId(null); setSel(null); setDetail(null); setVista("lavoro"); }}
@@ -487,7 +489,8 @@ function testoDelLavoro(l: EsitoFotografia["lavoro"]): string {
 function ProgrammaScreen({ imports, onImported, onSelect, onDelete, toast }: {
   imports: ImportSummary[];
   onImported: (id: string) => void;
-  onSelect: (id: string) => void;
+  /** apre la fotografia; con "bigliettazione" la apre già sulla polimetrica della bigliettazione */
+  onSelect: (id: string, vista?: "lavoro" | "bigliettazione") => void;
   onDelete: (id: string) => void;
   toast: ReturnType<typeof useToast>["toast"];
 }) {
@@ -529,6 +532,26 @@ function ProgrammaScreen({ imports, onImported, onSelect, onDelete, toast }: {
           le linee extraurbane, le loro varianti, le fermate coi km. Il lavoro fatto (polimetriche salvate, confronto con la
           bigliettazione) passa alla fotografia nuova sui percorsi con le stesse fermate.
         </p>
+      </div>
+
+      {/* Dove si trova la polimetrica della bigliettazione (tappa 7.49) */}
+      <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 px-4 py-3 flex items-start gap-3">
+        <Ticket className="w-5 h-5 text-sky-300 shrink-0 mt-0.5" />
+        <div className="text-[12px] text-sky-100/80 leading-relaxed">
+          <p className="text-sm font-semibold text-sky-100">Polimetrica della bigliettazione</p>
+          {imports.length > 0 ? (
+            <p>
+              Si apre da una fotografia: premi <span className="font-semibold text-sky-100">Bigliettazione</span> accanto
+              alla fotografia qui sotto. Dentro l'area di lavoro c'è anche il pulsante
+              «Polimetrica della bigliettazione» in alto a destra.
+            </p>
+          ) : (
+            <p>
+              Si apre da una fotografia del programma: premi <span className="font-semibold text-sky-100">Fotografa</span> sul
+              programma qui sotto, poi nell'area di lavoro premi «Polimetrica della bigliettazione» in alto a destra.
+            </p>
+          )}
+        </div>
       </div>
 
       {/* I programmi */}
@@ -592,6 +615,12 @@ function ProgrammaScreen({ imports, onImported, onSelect, onDelete, toast }: {
                   <p className="text-[11px] text-emerald-400/50 font-mono">
                     {new Date(im.createdAt).toLocaleString("it-IT")} · {im.lineCount} linee · {im.percorsoCount} percorsi · {quante(im.salvate, "polimetrica salvata", "polimetriche salvate")}
                   </p>
+                </button>
+                <button onClick={() => onSelect(im.id, "bigliettazione")}
+                  title="Apre la fotografia sulla polimetrica della bigliettazione: vederla e confrontarla col programma."
+                  aria-label={`Polimetrica della bigliettazione, con la fotografia ${im.progettoNome ?? im.filename}`}
+                  className="text-[12px] px-3 py-1.5 rounded-lg border border-sky-400/40 text-sky-100 hover:bg-sky-500/15 transition-colors flex items-center gap-1.5">
+                  <Ticket className="w-3.5 h-3.5" /> <span className="hidden sm:inline">Bigliettazione</span>
                 </button>
                 <button onClick={() => onSelect(im.id)}
                   className="text-[12px] px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 transition-colors flex items-center gap-1">

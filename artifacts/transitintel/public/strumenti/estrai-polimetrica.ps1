@@ -5,7 +5,7 @@
 .DESCRIPTION
   Si collega al database della bigliettazione regionale, fa solo letture, e
   scrive in una cartella sul Desktop («Polimetrica per Cerbero») i due file che
-  Cerbero carica in Polimetriche > un import > «Confronto con la bigliettazione»:
+  Cerbero carica in Polimetriche > una fotografia > «Polimetrica della bigliettazione»:
 
     punti.csv        i punti tariffari di ogni linea, nell'ordine, col km
                      (linea, percorso, direzione, ordine, codice, nome, nodo, km)
@@ -293,7 +293,7 @@ if ($doppieRighe -eq 1) { Write-Host '  1 riga ripetuta (stessa coppia di nodi n
 elseif ($doppieRighe) { Write-Host "  $doppieRighe righe ripetute (stessa coppia di nodi nello stesso percorso): tenuta la prima di ognuna" -ForegroundColor Yellow }
 Write-Host ''
 Write-Host "I file sono in: $Cartella"
-Write-Host 'Ora in Cerbero: Polimetriche > apri un import > «Confronto con la bigliettazione»;'
+Write-Host 'Ora in Cerbero: Polimetriche > apri una fotografia > «Polimetrica della bigliettazione»;'
 Write-Host 'in «Punti tariffari» scegli punti.csv, in «Polimetrica» scegli polimetrica.csv, poi «Carica».'
 if ($env:OS -eq 'Windows_NT' -and -not $SenzaPausa) { Invoke-Item $Cartella }
 Pausa
