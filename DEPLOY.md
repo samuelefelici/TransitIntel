@@ -2365,6 +2365,43 @@ nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
 
+### La polimetrica della bigliettazione: il confronto passo per passo (tappa 7.48)
+
+In testa alla pagina della polimetrica della bigliettazione c'è ora **«Il
+confronto passo per passo»**: i cinque passi del lavoro in fila, ognuno coi
+suoi numeri e il pulsante per farlo.
+
+| Passo | Fatto quando | Pulsanti |
+|---|---|---|
+| 1. Aggiorna la polimetrica | c'è una polimetrica caricata; se ha più di 30 giorni lo dice | porta al connettore |
+| 2. Guarda la bigliettazione | facoltativo: le schede della 7.46 | porta all'elenco delle linee |
+| 3. Abbina le linee | nessuna linea da abbinare e almeno una abbinata | accetta le proposte, mostra le linee da abbinare |
+| 4. Rivedi i percorsi | tutti i percorsi delle linee abbinate hanno l'abbinamento salvato | apre la prossima linea da rivedere, o il riepilogo |
+| 5. Scarica le differenze | pronto dal primo percorso salvato: dice quante coppie cambiano fascia | apre il riepilogo coi file |
+
+Il passo su cui lavorare adesso, cioè il primo ancora da fare, è in
+evidenza. I passi che aspettano un passo prima sono in grigio. In alto c'è
+quanti passi sono fatti. Il passo del file conta come fatto solo quando
+tutti i percorsi sono rivisti, perché prima il file avrebbe dentro solo una
+parte dei percorsi. La guida si chiude con «Nascondi»: chiusa, mostra solo
+il passo di adesso. Il browser ricorda se era chiusa.
+
+Niente si salva di nuovo: lo stato di ogni passo esce dai dati che la pagina
+ha già. Per il passo 4 la pagina legge, quando c'è almeno una linea
+abbinata, `GET /api/fares/polimetriche/ufficiale/riepilogo` (la stessa
+lettura del riepilogo della 6.34c, già esistente). La rilegge dopo ogni
+abbinamento di linea e tornando dal confronto di una linea o dal riepilogo.
+Sui dati veri, con tutte le linee abbinate, è la lettura più pesante della
+pagina, e la si fa una volta all'apertura.
+
+I conti stanno in `lib/polimetrica-percorso.ts`, con i test su dati
+inventati.
+
+**Dopo il deploy**: deploy della web. Nessuna migrazione, nessuna variabile,
+nessuna Watch Path.
+
+**Rollback**: immagine precedente della web.
+
 ### La polimetrica della bigliettazione: il confronto col programma in figura (tappa 7.47)
 
 Il confronto di una linea della bigliettazione con la linea del programma

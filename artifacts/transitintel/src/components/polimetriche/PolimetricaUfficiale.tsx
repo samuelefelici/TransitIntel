@@ -7,7 +7,9 @@
  * propone, chi lavora alle tariffe conferma, cambia o esclude.
  * Di ogni linea si guarda la scheda grafica (SchedaLinea, tappa 7.46); di una
  * linea abbinata si apre il confronto punto per punto (ConfrontoLinea); il
- * riepilogo di tutte le linee sta in RiepilogoConfronto.
+ * riepilogo di tutte le linee sta in RiepilogoConfronto. In testa, il
+ * percorso guidato dal caricamento al file delle differenze (PercorsoGuidato,
+ * tappa 7.48).
  *
  * API: /api/fares/polimetriche/ufficiale (routes/fares-polimetriche-ufficiale.ts).
  * I conti in lib/polimetrica-ufficiale.ts.
@@ -20,6 +22,7 @@ import { useToast } from "@/hooks/use-toast";
 import type { FasciaKm } from "@/lib/fasce-km";
 import { ConfrontoLinea, type NodiDaApplicare } from "./ConfrontoLinea";
 import { ConnettoreBigliettazione } from "./ConnettoreBigliettazione";
+import { PercorsoGuidato, type AzionePasso } from "./PercorsoGuidato";
 import { RiepilogoConfronto } from "./RiepilogoConfronto";
 import { SchedaLinea } from "./SchedaLinea";
 import {
@@ -27,6 +30,14 @@ import {
   statoDellaLinea, testoProposta, vociPerLinea,
   type Decisione, type Filtro, type LineaUfficiale, type StatoUfficiale,
 } from "@/lib/polimetrica-ufficiale";
+import { riepilogoLinee, totaliRiepilogo, type DettaglioLinea } from "@/lib/polimetrica-confronto";
+import { passiDelConfronto, type IdPasso } from "@/lib/polimetrica-percorso";
+
+/* porta alla sezione della pagina: è lì che si fa il passo */
+function vaiA(id: string) {
+  const fermo = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  document.getElementById(id)?.scrollIntoView({ behavior: fermo ? "auto" : "smooth", block: "start" });
+}
 
 /* i valori della tendina: vuoto = da abbinare, «esclusa», oppure «linea:» e il codice (un codice non si confonde con le altre due) */
 const ESCLUSA = "esclusa";
@@ -66,6 +77,10 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
   const [lineaAperta, setLineaAperta] = React.useState<string | null>(null); // la linea di cui si guarda il confronto
   const [lineaGuardata, setLineaGuardata] = React.useState<string | null>(null); // la linea di cui si guarda la scheda; dal confronto ci si torna
   const [riepilogo, setRiepilogo] = React.useState(false); // il riepilogo di tutte le linee; da lì si apre una linea e ci si torna
+  /* i percorsi delle linee abbinate, per il percorso guidato; si rileggono quando cambia un abbinamento */
+  const [lineeConfronto, setLineeConfronto] = React.useState<DettaglioLinea[] | null>(null);
+  const [versione, setVersione] = React.useState(0);
+  const rileggiConfronto = () => setVersione((v) => v + 1);
 
   const leggi = React.useCallback(async () => {
     try {
@@ -76,6 +91,18 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
     }
   }, [importId]);
   React.useEffect(() => { void leggi(); }, [leggi]);
+
+  const abbinate = stato ? conteggi(stato.linee).abbinata : 0;
+  const caricata = stato?.caricamento != null;
+  React.useEffect(() => {
+    if (!caricata || abbinate === 0) { setLineeConfronto(null); return; }
+    let vivo = true;
+    apiFetch<{ linee: DettaglioLinea[] }>(`/api/fares/polimetriche/ufficiale/riepilogo?importId=${encodeURIComponent(importId)}`)
+      .then((r) => { if (vivo) setLineeConfronto(r.linee); })
+      .catch(() => { if (vivo) setLineeConfronto(null); });
+    return () => { vivo = false; };
+  }, [importId, caricata, abbinate, versione]);
+  const vociConfronto = React.useMemo(() => (lineeConfronto ? riepilogoLinee(lineeConfronto, fasce) : null), [lineeConfronto, fasce]);
 
   const carica = async () => {
     if (!filePunti || !fileRighe) return;
@@ -117,6 +144,7 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
     setSalvando(true);
     try {
       await apiFetch("/api/fares/polimetriche/ufficiale/abbinamenti", { method: "PUT", body: JSON.stringify({ importId, abbinamenti: decisioni }) });
+      rileggiConfronto();
     } catch (e: any) {
       toast({ title: "Abbinamento non salvato", description: e?.message || "Errore", variant: "destructive" });
       await leggi();
@@ -126,13 +154,13 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
   };
 
   if (lineaAperta) {
-    return <ConfrontoLinea importId={importId} linea={lineaAperta} fasce={fasce} onUsaNodi={onUsaNodi} onIndietro={() => setLineaAperta(null)} />;
+    return <ConfrontoLinea importId={importId} linea={lineaAperta} fasce={fasce} onUsaNodi={onUsaNodi} onIndietro={() => { setLineaAperta(null); rileggiConfronto(); }} />;
   }
   if (lineaGuardata) {
     return <SchedaLinea importId={importId} linea={lineaGuardata} fasce={fasce} onIndietro={() => setLineaGuardata(null)} onConfronta={setLineaAperta} />;
   }
   if (riepilogo) {
-    return <RiepilogoConfronto importId={importId} fasce={fasce} onIndietro={() => setRiepilogo(false)} onApri={setLineaAperta} />;
+    return <RiepilogoConfronto importId={importId} fasce={fasce} onIndietro={() => { setRiepilogo(false); rileggiConfronto(); }} onApri={setLineaAperta} />;
   }
   if (errore) return <p role="alert" className="p-6 text-sm text-red-300">{errore}</p>;
   if (!stato) return <div className="h-full flex items-center justify-center text-emerald-400/50"><Loader2 className="w-6 h-6 animate-spin" /></div>;
@@ -140,6 +168,27 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
   const c = conteggi(stato.linee);
   const visibili = filtrate(stato.linee, filtro, cerca);
   const proposte = decisioniDalleProposte(stato.linee);
+
+  /* ── il percorso guidato ── */
+  const passi = passiDelConfronto({
+    caricamento: stato.caricamento, linee: c, conPunti: stato.linee.filter((l) => l.punti > 0).length,
+    totali: vociConfronto ? totaliRiepilogo(vociConfronto) : null, adesso: new Date(),
+  });
+  const prossimo = vociConfronto?.find((v) => v.stato !== "salvato") ?? null;
+  const mostraLinee = (f: Filtro) => { setFiltro(f); setCerca(""); vaiA("polim-ufficiale-linee"); };
+  const azioni: Partial<Record<IdPasso, AzionePasso[]>> = {
+    aggiorna: [{ etichetta: stato.caricamento ? "Vai al connettore" : "Carica la polimetrica", onClick: () => vaiA("polim-ufficiale-caricamento"), principale: true }],
+    guarda: [{ etichetta: "Vai alle linee", onClick: () => mostraLinee("tutte") }],
+    abbina: [
+      ...(proposte.length ? [{ etichetta: `Accetta le ${proposte.length} proposte`, onClick: () => void decidi(proposte), principale: true, disabilitata: salvando }] : []),
+      ...(c.da_abbinare ? [{ etichetta: "Le linee da abbinare", onClick: () => mostraLinee("da_abbinare"), principale: proposte.length === 0 }] : []),
+    ],
+    rivedi: [
+      ...(prossimo ? [{ etichetta: `Rivedi la linea ${prossimo.linea}`, onClick: () => setLineaAperta(prossimo.linea), principale: true }] : []),
+      { etichetta: "Tutti i percorsi", onClick: () => setRiepilogo(true) },
+    ],
+    scarica: [{ etichetta: "Riepilogo e file", onClick: () => setRiepilogo(true), principale: true }],
+  };
 
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4 text-emerald-50">
@@ -151,8 +200,10 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
         </p>
       </div>
 
+      <PercorsoGuidato passi={passi} azioni={azioni} />
+
       {/* ── Caricamento ── */}
-      <section className="rounded-xl border border-emerald-900/40 bg-emerald-950/30 p-3 space-y-3">
+      <section id="polim-ufficiale-caricamento" className="scroll-mt-4 rounded-xl border border-emerald-900/40 bg-emerald-950/30 p-3 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <FileText className="w-4 h-4 text-emerald-400/70" />
           <p className="text-[12px] text-emerald-100">
@@ -207,7 +258,7 @@ export function PolimetricaUfficiale({ importId, fasce, onUsaNodi }: {
 
       {/* ── Linee ── */}
       {stato.linee.length > 0 && (
-        <section className="space-y-2">
+        <section id="polim-ufficiale-linee" className="scroll-mt-4 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <div role="group" aria-label="Filtra le linee" className="flex gap-1">
               {FILTRI.map((f) => (
