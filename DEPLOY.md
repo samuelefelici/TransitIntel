@@ -2365,6 +2365,48 @@ nessuna Watch Path.
 
 **Rollback**: immagine precedente della web.
 
+### La polimetrica della bigliettazione: il confronto col programma in figura (tappa 7.47)
+
+Il confronto di una linea della bigliettazione con la linea del programma
+(6.34b) era solo in tabella. Ora, appena sotto la scelta del percorso del
+programma, c'è **«Il confronto in figura»**, con tre disegni che si parlano:
+
+- **i due righelli dei km**. In alto c'è dove la bigliettazione mette ogni
+  punto tariffario, in basso dove cade la sua fermata coi km del programma.
+  Una linea unisce i due: più è storta, più i km sono cambiati. Verde: meno
+  di 1 km di differenza. Gialla: 1 km o più, la stessa soglia della tabella
+  dei punti. Rossa tratteggiata: la fermata viene prima di quella del punto
+  precedente. Pallino vuoto: il punto non ha una fermata;
+- **la matrice delle coppie di nodi**, con la fascia nuova in ogni casella e
+  il colore dell'esito, gli stessi della tabella delle coppie. Verde:
+  uguale. Giallo: cambia, con ▴ se la fascia sale e ▾ se scende. Righe
+  azzurre: senza fascia nella bigliettazione. Bordo rosso: manca nella
+  bigliettazione. Righe e colonne portano il numero del punto, lo stesso dei
+  righelli e della tabella;
+- **la mappa del percorso del programma**: il tracciato (o, se non c'è, le
+  fermate unite in linea d'aria), le fermate, i nomi dei due capolinea e i
+  punti tariffari sulle loro fermate, col numero e il colore dei righelli. I
+  punti della bigliettazione non hanno coordinate: sulla mappa vanno solo
+  quelli che hanno una fermata, e la nota sotto dice quanti mancano.
+
+Toccando un punto (sui righelli o sulla mappa) o una casella, si accende la
+stessa cosa negli altri due disegni e sotto compaiono i suoi numeri. Le
+tabelle e i CSV restano com'erano, sotto la figura; cambiando la fermata di
+un punto nella tabella, la figura si aggiorna subito.
+
+La mappa è disegnata da Cerbero, senza mappe esterne: legge fermate con le
+coordinate e tracciato da `GET /api/fares/polimetriche/imports/:id/percorso`,
+che c'era già. Nessuna chiamata nuova all'API. Se la fotografia del programma
+non ha le coordinate delle fermate, la mappa lo dice e il resto funziona.
+
+I conti stanno in `lib/polimetrica-confronto-grafico.ts`, con i test su dati
+inventati.
+
+**Dopo il deploy**: deploy della web. Nessuna migrazione, nessuna variabile,
+nessuna Watch Path.
+
+**Rollback**: immagine precedente della web.
+
 ### La polimetrica della bigliettazione: la scheda grafica di una linea (tappa 7.46)
 
 Prima di confrontare la polimetrica della bigliettazione col programma,

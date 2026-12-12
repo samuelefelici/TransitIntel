@@ -3,7 +3,8 @@
  * abbinata (tappa 6.34b): per ogni suo percorso il percorso dell'azienda, la
  * fermata di ogni punto tariffario, i km nuovi e le fasce nuove. Le
  * differenze si scaricano in CSV: sono l'elenco da ribattere a mano nella
- * bigliettazione.
+ * bigliettazione. Sopra le tabelle, lo stesso confronto in figura
+ * (ConfrontoGrafico, tappa 7.47).
  *
  * API: /api/fares/polimetriche/ufficiale/linea (routes/fares-polimetriche-ufficiale.ts).
  * I conti in lib/polimetrica-confronto.ts.
@@ -13,6 +14,7 @@ import { ArrowLeft, Download, Loader2, Milestone, RotateCcw, Save } from "lucide
 import { apiFetch } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import type { FasciaKm } from "@/lib/fasce-km";
+import { ConfrontoGrafico } from "./ConfrontoGrafico";
 import {
   confronta, corpoDecisione, csvCoppie, csvPunti, ETICHETTE_ESITO, fermateNelVerso, nodiDaiPunti, nomeFile, riassunto, sceltaIniziale, sceltaPerPercorso,
   type DettaglioLinea, type Esito, type PercorsoAzienda, type PercorsoUfficiale, type Scelta, type Verso,
@@ -216,6 +218,11 @@ export function ConfrontoLinea({ importId, linea, fasce, onIndietro, onUsaNodi }
               </button>
             </div>
           </section>
+
+          {/* ── Il confronto in figura ── */}
+          {confronto && scelta && aziendale && (
+            <ConfrontoGrafico importId={importId} confronto={confronto} aziendale={aziendale} fermate={fermate} />
+          )}
 
           {/* ── I punti ── */}
           {confronto && scelta && (
