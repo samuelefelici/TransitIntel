@@ -454,7 +454,7 @@ function Chiedi-Lavoro($imp) {
 function Prepara-Cerbero($imp) {
   $indirizzo = $INDIRIZZO
   if ($indirizzo -like '__*') { $indirizzo = Campo $imp 'indirizzo' }
-  if (-not $indirizzo) { Ferma 'Manca l''indirizzo di Cerbero: scarica il connettore da Cerbero (Polimetriche > Confronto con la bigliettazione).' }
+  if (-not $indirizzo) { Ferma 'Manca l''indirizzo di Cerbero: scarica il connettore da Cerbero (Polimetriche > Polimetrica della bigliettazione).' }
   # la chiave viaggia solo cifrata: https, tranne che verso questo stesso computer (per le prove)
   if ($indirizzo -notmatch '^https://' -and $indirizzo -notmatch '^http://(localhost|127\.0\.0\.1)(:\d+)?/?$') {
     Ferma "L'indirizzo di Cerbero deve cominciare con https:// ($indirizzo)"
@@ -463,7 +463,7 @@ function Prepara-Cerbero($imp) {
   $script:base = $script:indirizzo + '/api/connettore-bigliettazione'
   if ($CHIAVE -match $FORMATO_CHIAVE) { $script:chiave = $CHIAVE }
   elseif (Campo $imp 'chiaveProtetta') { $script:chiave = Testo-Di (Sproteggi (Campo $imp 'chiaveProtetta')) }
-  else { Ferma 'In questo file non c''è la chiave del connettore: scaricalo di nuovo da Cerbero (Polimetriche > Confronto con la bigliettazione).' }
+  else { Ferma 'In questo file non c''è la chiave del connettore: scaricalo di nuovo da Cerbero (Polimetriche > Polimetrica della bigliettazione).' }
   [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
 }
 
@@ -614,7 +614,7 @@ if ($SU_WINDOWS) {
   Write-Host ''
   Write-Host "Fatto. Qui l'avvio automatico non c'è: per tenerlo acceso lancia `"$COPIA`" -Servizio" -ForegroundColor Green
 }
-Write-Host 'In Cerbero, Polimetriche > Confronto con la bigliettazione, ora lo vedi collegato:'
+Write-Host 'In Cerbero, Polimetriche > Polimetrica della bigliettazione, ora lo vedi collegato:'
 Write-Host 'col pulsante «Aggiorna dalla bigliettazione» la polimetrica arriva da sola.'
 Write-Host "Il diario del connettore è in: $DIARIO"
 Pausa
