@@ -59,11 +59,13 @@ function titoloCasella(c: Cella): string {
   return `${c.da.nome} → ${c.a.nome} · ${riga} · fra i punti ${km1(c.kmPunti)} km${c.fasciaDeiKm != null ? ` (fascia ${c.fasciaDeiKm})` : ""}${dettagli}`;
 }
 
-export function SchedaLinea({ importId, linea, fasce, onIndietro, onConfronta }: {
+export function SchedaLinea({ importId, linea, fasce, onIndietro, onConfronta, incorporata = false }: {
   importId: string; linea: string; fasce: readonly FasciaKm[];
   onIndietro: () => void;
   /** apre il confronto con la linea dell'azienda abbinata */
   onConfronta: (linea: string) => void;
+  /** dentro il banco delle polimetriche (tappa 7.50): il titolo e il ritorno li ha il banco */
+  incorporata?: boolean;
 }) {
   const [dettaglio, setDettaglio] = React.useState<DettaglioLinea | null>(null);
   const [errore, setErrore] = React.useState<string | null>(null);
@@ -93,7 +95,7 @@ export function SchedaLinea({ importId, linea, fasce, onIndietro, onConfronta }:
   if (errore) return (
     <div className="p-6 space-y-3">
       <p role="alert" className="text-sm text-red-300">{errore}</p>
-      <button type="button" onClick={onIndietro} className="text-[12px] text-emerald-300 hover:underline flex items-center gap-1"><ArrowLeft className="w-3.5 h-3.5" /> Indietro</button>
+      {!incorporata && <button type="button" onClick={onIndietro} className="text-[12px] text-emerald-300 hover:underline flex items-center gap-1"><ArrowLeft className="w-3.5 h-3.5" /> Indietro</button>}
     </div>
   );
   if (!dettaglio) return <div className="h-full flex items-center justify-center text-emerald-400/50"><Loader2 className="w-6 h-6 animate-spin" /></div>;
@@ -103,7 +105,7 @@ export function SchedaLinea({ importId, linea, fasce, onIndietro, onConfronta }:
 
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4 text-emerald-50">
-      <div className="flex flex-wrap items-center gap-3">
+      {!incorporata && <div className="flex flex-wrap items-center gap-3">
         <button type="button" onClick={onIndietro}
           className="text-[12px] px-2.5 py-1.5 rounded-lg border border-emerald-700/50 text-emerald-300/80 hover:bg-emerald-500/10 flex items-center gap-1.5">
           <ArrowLeft className="w-3.5 h-3.5" /> Indietro
@@ -121,7 +123,7 @@ export function SchedaLinea({ importId, linea, fasce, onIndietro, onConfronta }:
             <GitCompareArrows className="w-3.5 h-3.5" /> Confronta col programma
           </button>
         )}
-      </div>
+      </div>}
       <p className="text-[12px] text-emerald-300/70 max-w-3xl">
         La polimetrica com'è nella bigliettazione. Ogni casella della matrice è una coppia di nodi: il numero è la fascia della sua riga.
         Qui si guarda se le righe tornano fra loro (la fascia coi km, i km coi punti); il confronto col programma viene dopo.

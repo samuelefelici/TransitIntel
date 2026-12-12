@@ -75,7 +75,7 @@ export function passiDelConfronto(d: DatiDelPercorso): Passo[] {
     id: "guarda", titolo: "Guarda la bigliettazione",
     spiegazione: "Ogni linea in figura, e cosa non torna già nella bigliettazione, prima del confronto.",
     stato: caricata ? "facoltativo" : "bloccato",
-    testo: caricata ? `${quanti(d.conPunti, "linea ha", "linee hanno")} i punti tariffari: «Guarda» apre la sua scheda.` : "Prima si carica la polimetrica.",
+    testo: caricata ? `${quanti(d.conPunti, "linea ha", "linee hanno")} i punti tariffari: nel banco delle polimetriche le guardi una per una.` : "Prima si carica la polimetrica.",
     avviso: null, avanzamento: null,
   };
 

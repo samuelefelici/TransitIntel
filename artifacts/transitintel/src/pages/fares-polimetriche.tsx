@@ -30,7 +30,7 @@ import {
   Camera, CalendarClock, FileArchive, Trash2, Route as RouteIcon, MapPin, Ruler, Save,
   ChevronRight, ChevronDown, Scissors, ArrowLeftRight, Check, Loader2,
   RefreshCw, ArrowRight, ListChecks, X, Milestone, ArrowUp, ArrowDown, Layers,
-  Download, GripHorizontal, Filter, Ticket,
+  Download, GripHorizontal, Filter, Ticket, ArrowLeft,
 } from "lucide-react";
 
 const API = () => getApiBase();
@@ -178,11 +178,18 @@ export default function FaresPolimetrichePage() {
   const [vista, setVista] = React.useState<"lavoro" | "bigliettazione">("lavoro");
   // i nodi fatti coi punti della bigliettazione, da mettere nel percorso che si apre (tappa 6.34b)
   const [daApplicare, setDaApplicare] = React.useState<NodiDaApplicare | null>(null);
+  // da quale percorso della bigliettazione vengono i nodi aperti nell'editor: un avviso lo dice e riporta al banco (tappa 7.50)
+  const [provenienza, setProvenienza] = React.useState<NodiDaApplicare | null>(null);
   const usaNodi = React.useCallback((n: NodiDaApplicare) => {
     setDaApplicare(n);
+    setProvenienza(n.origine ? n : null);
     setSel({ lineCode: n.lineCode, routeId: n.routeId, variantId: n.variantId });
     setVista("lavoro");
   }, []);
+  // la sezione della bigliettazione, una volta aperta, resta montata: tornando dall'editor il banco è com'era (tappa 7.50)
+  const [bigliettazioneDi, setBigliettazioneDi] = React.useState<string | null>(null);
+  React.useEffect(() => { if (vista === "bigliettazione" && importId) setBigliettazioneDi(importId); }, [vista, importId]);
+  const montaBigliettazione = importId != null && (vista === "bigliettazione" || bigliettazioneDi === importId);
 
   // larghezza ridimensionabile della sidebar linee
   const [railWidth, setRailWidth] = React.useState(300);
@@ -392,7 +399,7 @@ export default function FaresPolimetrichePage() {
               : <><Ticket className="w-3.5 h-3.5" /> Polimetrica della bigliettazione</>}
           </button>
           <button
-            onClick={() => { setImportId(null); setSel(null); setDetail(null); setVista("lavoro"); }}
+            onClick={() => { setImportId(null); setSel(null); setDetail(null); setVista("lavoro"); setProvenienza(null); }}
             className="text-[12px] px-3 py-1.5 rounded-lg border border-emerald-700/50 text-emerald-300/80 hover:bg-emerald-500/10 transition-colors"
           >
             Cambia fotografia
@@ -406,11 +413,27 @@ export default function FaresPolimetrichePage() {
         </div>
       )}
 
-      {vista === "bigliettazione" && (
-        <div className="flex-1 min-h-0 rounded-xl border border-emerald-900/40 bg-emerald-950/20 overflow-hidden">
+      {montaBigliettazione && (
+        <div className={vista === "bigliettazione" ? "flex-1 min-h-0 rounded-xl border border-emerald-900/40 bg-emerald-950/20 overflow-hidden" : "hidden"}>
           {fasce
-            ? <PolimetricaUfficiale importId={importId} fasce={fasce} onUsaNodi={usaNodi} />
+            ? <PolimetricaUfficiale key={importId} importId={importId} fasce={fasce} onUsaNodi={usaNodi} />
             : <div className="h-full flex items-center justify-center text-emerald-400/50"><Loader2 className="w-6 h-6 animate-spin" /></div>}
+        </div>
+      )}
+
+      {vista === "lavoro" && provenienza?.origine && sel?.routeId === provenienza.routeId && sel?.variantId === provenienza.variantId && (
+        <div role="status" className="mb-3 px-3 py-2 rounded-lg border border-sky-500/40 bg-sky-500/10 text-[12px] text-sky-100 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <Ticket className="w-4 h-4 shrink-0 text-sky-300" />
+          <span className="min-w-0 flex-1">
+            Nodi presi dalla linea <span className="font-mono font-semibold">{provenienza.origine.linea}</span> della bigliettazione
+            (percorso {provenienza.origine.percorso}, direzione {provenienza.origine.direzione}): controllali qui sotto e salva la polimetrica.
+          </span>
+          <button type="button" onClick={() => setVista("bigliettazione")}
+            className="text-[12px] px-2.5 py-1 rounded-lg border border-sky-400/50 text-sky-100 hover:bg-sky-500/15 flex items-center gap-1.5">
+            <ArrowLeft className="w-3.5 h-3.5" /> Torna all'affiancamento
+          </button>
+          <button type="button" onClick={() => setProvenienza(null)} aria-label="Chiudi l'avviso"
+            className="p-1 rounded-md text-sky-200/80 hover:bg-sky-500/15"><X className="w-3.5 h-3.5" /></button>
         </div>
       )}
 
